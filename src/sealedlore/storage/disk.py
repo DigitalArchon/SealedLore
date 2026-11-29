@@ -164,16 +164,34 @@ def _remote_on_windows(path: str) -> bool:
         return False
 
 
+# The kernel's mount table, read again after this long: a picture list asks
+# for each of its files.
+_TABLE_SECONDS = 2.0
+_table: tuple[float, str] | None = None
+
+
+def _mount_table() -> str | None:
+    global _table
+    now = time.monotonic()
+    if _table is not None and now - _table[0] < _TABLE_SECONDS:
+        return _table[1]
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return None
+    _table = (now, text)
+    return text
+
+
 def remote(path: str | os.PathLike[str], mountinfo: str | None = None) -> bool:
     """Whether `path` is on a network share (or a FUSE one): by the mount it
     is under, read from the system's own table, never from the disk."""
     if sys.platform == "win32":
         return _remote_on_windows(str(path))
     if mountinfo is None:
-        try:
-            with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as handle:
-                mountinfo = handle.read()
-        except OSError:
+        mountinfo = _mount_table()
+        if mountinfo is None:
             return False
     full = os.path.normpath(os.path.abspath(str(path)))
     best, kind = "", ""

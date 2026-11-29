@@ -629,15 +629,23 @@ def test_the_phones_server_is_the_only_one_in_src():
 
 
 def test_tor_is_the_only_program_sealedlore_starts():
-    """Phone access runs tor (gui/tor_service.py); nothing else is started."""
+    """Phone access runs tor (gui/tor_service.py); nothing else is started
+    but SealedLore's own Python, isolated, to read and write a file on a
+    network share that may have gone (storage/disk.py: a process can be
+    ended where a thread waiting on a share can't, the DA apps' rule since
+    Nov 2026), and only ever with the standard library's code it is given."""
     source = Path(__file__).resolve().parents[1] / "src" / "sealedlore"
     starts = ("QProcess", "subprocess", "os.system(", "os.exec", "os.spawn", "Popen(")
     offenders = {
         str(path.relative_to(source)): [s for s in starts if s in path.read_text(encoding="utf-8")]
         for path in sorted(source.rglob("*.py"))
-        if path.name != "tor_service.py"
+        if path.name != "tor_service.py" and path != source / "storage" / "disk.py"
     }
     assert {name: found for name, found in offenders.items() if found} == {}
+    disk = (source / "storage" / "disk.py").read_text(encoding="utf-8")
+    started = disk.count("subprocess.Popen(")
+    assert started == disk.count('[sys.executable, "-I", "-S", "-c", _CHILD'), "only itself"
+    assert "shell=True" not in disk and "os.system" not in disk
 
 
 def test_an_onion_address_is_no_exception_to_https_going_out():
