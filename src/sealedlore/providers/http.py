@@ -30,7 +30,11 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import sys
+import threading
 import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlparse
 
@@ -39,6 +43,7 @@ import httpx
 from sealedlore.models.config import is_local_host, is_loopback_host
 from sealedlore.providers.base import ProviderError
 from sealedlore.storage.atomic import outside_json
+from sealedlore.threads import BackgroundThread
 
 # The httpcore trace events that complete with the stream a request will be
 # read from, whatever opened it: "connection." for a direct connection,
@@ -60,6 +65,65 @@ def traced_socket(event_name: str, info: dict[str, Any]) -> socket.socket | None
     extra = getattr(stream, "get_extra_info", None)
     sock = extra("socket") if callable(extra) else None
     return sock if isinstance(sock, socket.socket) else None
+
+
+def shut_down(sock: socket.socket | None) -> None:
+    """Wake whatever is blocked reading `sock`: shutting a socket down does,
+    closing it doesn't (but on Windows, where Winsock wakes no read on a
+    socket shut down: there it is closed too)."""
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # already closed, or never connected
+    if sys.platform == "win32":
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+# How often a request made under `shut_when` looks whether it was stopped.
+STOP_POLL_SECONDS = 0.1
+
+
+@contextmanager
+def shut_when(stopped: Callable[[], bool] | None) -> Iterator[dict[str, Any]]:
+    """The extensions for one request (httpx's `extensions=`) whose socket is
+    shut down as soon as `stopped()` says so, while the block lasts: for a
+    request no provider's `cancel` reaches (a TEE reply's record, fetched
+    after the reply). Without `stopped`, or with it saying so already as the
+    request begins (it is made all the same, as asked), none."""
+    if stopped is None or stopped():
+        yield {}
+        return
+    lock = threading.Lock()
+    held: list[socket.socket] = []
+    over = threading.Event()
+
+    def trace(event_name: str, info: dict[str, Any]) -> None:
+        sock = traced_socket(event_name, info)
+        if sock is None:
+            return
+        with lock:
+            held[:] = [sock]
+        if stopped():
+            shut_down(sock)
+
+    def watch() -> None:
+        while not over.wait(STOP_POLL_SECONDS):
+            if stopped():
+                with lock:
+                    sock = held[0] if held else None
+                shut_down(sock)
+                return
+
+    BackgroundThread(target=watch, name="shut-when").start()
+    try:
+        yield {"trace": trace}
+    finally:
+        over.set()
 
 
 def is_local(url: str) -> bool:

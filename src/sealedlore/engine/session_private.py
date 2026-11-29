@@ -59,7 +59,13 @@ from sealedlore.models.node import NARRATOR_SPEAKER_ID, Node, NodeMeta, Usage
 from sealedlore.models.private import PrivateKeep, PrivateSpan, TeeUpstream
 from sealedlore.models.route import ROUTE_ROLES
 from sealedlore.models.summary import Summary
-from sealedlore.providers.base import ChatProvider, ChatRequest, ProviderError, why_not_whole
+from sealedlore.providers.base import (
+    ChatProvider,
+    ChatRequest,
+    ProviderError,
+    StreamCancelled,
+    why_not_whole,
+)
 from sealedlore.providers.privacy import (
     NANOGPT_PRIVATE,
     NONE,
@@ -77,6 +83,7 @@ from sealedlore.providers.privacy import (
     rank,
     record_of,
 )
+from sealedlore.threads import BackgroundThread
 
 # Fewer than this many recent messages left in a private prompt, and the
 # story is too big for the private model: offer the handoff. Live, a 16k
@@ -106,6 +113,14 @@ _REATTESTING = threading.Lock()
 # marked (a passage, an aside, the scene's summary: `_checked_where_marked`),
 # so the watch every other reply goes through (`_watch_tee`) leaves it.
 _MARKED_HERE = threading.local()
+# How often a request waiting for its TEE/ model's attestation looks whether
+# it was stopped (`_attest_again`).
+STOP_POLL_SECONDS = 0.1
+
+
+def _always() -> bool:
+    """A Stop that stays (`TeeClient.stopped` of an attestation let go of)."""
+    return True
 
 
 # In the words that say a scene's server changed: a scene saved before its
@@ -230,31 +245,81 @@ class PrivateRuntime:
 
     def _attest_again(self, tee: Any) -> None:
         """Attest a TEE/ model again before the request that found its
-        attestation old, on that request's thread (a job's, never the
-        window's), as the window attested it first: everything else that
-        would reach the model refuses meanwhile (`tee_block`), and a refusal
-        stands until the window attests it anew (Try again). Without this a
-        TEE/ model was attested only as a scene or chat began or its model
-        changed: an instance Chutes started later, whose replies are signed
-        by none, was never checked, nor a revocation seen."""
-        from sealedlore.providers.tee import TeeRefused, failure_words
+        attestation old, for that request (a job's, never the window's), as
+        the window attested it first: everything else that would reach the
+        model refuses meanwhile (`tee_block`), and a refusal stands until the
+        window attests it anew (Try again). Without this a TEE/ model was
+        attested only as a scene or chat began or its model changed: an
+        instance Chutes started later, whose replies are signed by none, was
+        never checked, nor a revocation seen.
+
+        It runs on a thread of its own, and a Stop ends the request's wait for
+        it at once (`stop_pressed`): it used to be up to ATTEMPT_SECONDS that
+        Stop couldn't reach. Let go of so, the attestation ends at its next
+        step (`TeeClient.stopped`) and nothing it found is kept; until it has
+        ended, nothing goes to the model. One that timed out, or couldn't
+        reach what it needed, is said as that, not as a refusal."""
+        from sealedlore.providers.tee import TeeRefused, failure_words, unreached
 
         with _REATTESTING:
             if self.tee_block:
                 raise TeeRefused(f"{self.tee_block}; nothing was sent")
             if self.private_tee is not tee or not tee.due():
                 return  # attested again, or replaced, meanwhile
-            self.tee_block = f"{tee.model}'s enclave is still being attested"
+            attesting = f"{tee.model}'s enclave is still being attested"
+            self.tee_block = attesting
             self.tee_attesting = True
+        stopped = self.stop_pressed
+        outcome: dict[str, Any] = {}
+        done = threading.Event()
+        waiting = [True]
+
+        def attest() -> None:
+            try:
+                outcome["attestation"] = tee.attest()
+            except BaseException as exc:  # noqa: BLE001 - handed to whoever waits
+                outcome["error"] = exc
+            finally:
+                with _REATTESTING:
+                    done.set()
+                    if not waiting[0]:
+                        # Let go of by a Stop: what it found isn't used.
+                        tee.stopped = None
+                        if self.tee_block == attesting:
+                            self.tee_block = None
+                        self.tee_attesting = False
+
+        tee.stopped = stopped
+        BackgroundThread(target=attest, name="tee-reattest").start()
+        while not done.wait(STOP_POLL_SECONDS):
+            if not stopped():
+                continue
+            with _REATTESTING:
+                if not done.is_set():
+                    waiting[0] = False
+                    tee.stopped = _always  # stays stopped, whatever the next job resets
+                    raise StreamCancelled()
+            break
+        tee.stopped = None
         try:
-            attestation = tee.attest()
-        except Exception as exc:  # refused, or out of reach: either way nothing goes
-            reason = failure_words(exc)
-            self.tee_block = f"The attestation was refused: {reason}"
-            self._reattested = ("refused", reason)
-            raise TeeRefused(f"{self.tee_block}; nothing was sent") from exc
+            if "error" in outcome:
+                exc = outcome["error"]
+                if isinstance(exc, StreamCancelled):
+                    self.tee_block = None if self.tee_block == attesting else self.tee_block
+                    raise exc
+                reason = failure_words(exc)
+                kind = unreached(exc)
+                if kind == "timed out":
+                    self.tee_block = f"The attestation timed out: {reason}"
+                elif kind is not None:
+                    self.tee_block = f"The attestation couldn't be done: {reason}"
+                else:
+                    self.tee_block = f"The attestation was refused: {reason}"
+                self._reattested = (kind or "refused", reason)
+                raise TeeRefused(f"{self.tee_block}; nothing was sent") from exc
         finally:
             self.tee_attesting = False
+        attestation = outcome["attestation"]
         span = self.open_span
         if span is not None:
             span.attestation = attestation
@@ -263,6 +328,13 @@ class PrivateRuntime:
             self.settle_chat_privacy()
         self._reattested = ("attested", attestation)
         self.tee_block = None
+
+    def stop_pressed(self) -> bool:
+        """Whether Stop was pressed for the job under way: a cancel standing on
+        the provider it talks to (the story's, or a private scene's), which
+        stays until the next job begins."""
+        providers = (self.provider, getattr(self, "private_provider", None))
+        return any(bool(getattr(p, "_cancelled", False)) for p in providers if p is not None)
 
     def take_reattestation(self) -> tuple[str, Any] | None:
         """What attesting a TEE/ model again last found, once: ("attested",

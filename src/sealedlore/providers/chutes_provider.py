@@ -74,6 +74,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -134,6 +135,7 @@ from sealedlore.providers.tee import (
     MEASUREMENTS_LISTED,
     NO_GPU_EVIDENCE,
     REATTEST_SECONDS,
+    TIMED_OUT,
     WORKLOAD_UNMEASURED,
     TeeClient,
     TeeRefused,
@@ -142,7 +144,7 @@ from sealedlore.providers.tee import (
 )
 from sealedlore.providers.wire import build_chat_payload, to_wire_messages
 from sealedlore.storage.atomic import outside_json
-from sealedlore.threads import thread_pool
+from sealedlore.threads import Stopped, thread_pool
 
 CHUTES_ORIGIN = CHUTES_E2EE_ORIGIN
 MEASUREMENTS_URL = CHUTES_ORIGIN + "/servers/tdx/measurements"
@@ -168,6 +170,11 @@ INSTANCE_LEVEL_MOST = 2
 EVIDENCE_WAIT_DEFAULT_SECONDS = 5.0
 # What Chutes writes in refusing, as much as is said of it.
 SAID_CHARS = 200
+# A request waiting while another client of the endpoint attests (one at a
+# time: `ChutesState.attesting`) waits as long as that one may take and this
+# much more, looking this often whether it was stopped.
+ATTESTING_SLACK_SECONDS = 30.0
+STOP_POLL_SECONDS = 0.1
 # What a sealed request carries of the body the app builds (the rest is dropped
 # before sealing): what vLLM's chat route takes and SealedLore sends.
 ALLOWED_FIELDS = frozenset(
@@ -667,15 +674,42 @@ class ChutesE2EEProvider(StreamingHttpProvider):
             clock=self.state.clock,
         )
 
+    @contextmanager
+    def _attesting(self, model: str) -> Iterator[None]:
+        """The state's one attestation at a time, waited for while a sibling or
+        a detached client attests: until a Stop (`cancel`), or for as long as
+        that one may take. The lock was waited on with no limit, where Stop
+        couldn't reach: a background chapter attesting held the author's turn."""
+        deadline = time.monotonic() + ATTEMPT_SECONDS + ATTESTING_SLACK_SECONDS
+        while not self.state.attesting.acquire(timeout=STOP_POLL_SECONDS):
+            if self._cancelled:
+                raise StreamCancelled()
+            if time.monotonic() >= deadline:
+                refusal = TeeRefused(
+                    f"{model}'s attestation for another request was still under way after "
+                    f"{(ATTEMPT_SECONDS + ATTESTING_SLACK_SECONDS) / 60:g} minutes; nothing was "
+                    "sent, and this may pass if tried again"
+                )
+                refusal.unreached = TIMED_OUT
+                raise refusal
+        try:
+            yield
+        finally:
+            self.state.attesting.release()
+
+    def _was_cancelled(self) -> bool:
+        return self._cancelled
+
     def _attest_pool(self, model: str, pool: _Pool) -> Attestation:
         """Every instance of `pool` attested, or left out and said; the record."""
         state = self.state
-        with state.attesting:
+        with self._attesting(model):
             needing = [i for i in pool.instances if state.fresh(i) is None]
             left_out: dict[str, str] = dict(pool.unusable)
             if needing:
                 deadline = time.monotonic() + ATTEMPT_SECONDS
                 tee = self._tee(model)
+                tee.stopped = self._was_cancelled  # a Stop ends its checks too
                 try:
                     with tee.attempt(deadline):
                         left_out.update(self._attest(tee, model, pool.chute_id, needing, deadline))
@@ -747,13 +781,17 @@ class ChutesE2EEProvider(StreamingHttpProvider):
                 continue
             found[instance.instance_id] = (item, nonce)
         checkable = [i for i in needing if i.instance_id in found]
-        with thread_pool(max(1, min(8, len(checkable)))) as pool:
-            results = list(
-                pool.map(
-                    lambda i: self._check(tee, i, *found[i.instance_id], sets, deadline),
-                    checkable,
+        try:
+            with thread_pool(max(1, min(8, len(checkable)))) as pool:
+                results = list(
+                    pool.map(
+                        lambda i: self._check(tee, i, *found[i.instance_id], sets, deadline),
+                        checkable,
+                        stopped=self._was_cancelled,
+                    )
                 )
-            )
+        except Stopped as exc:
+            raise StreamCancelled() from exc
         with state.lock:
             for instance, result in zip(checkable, results, strict=True):
                 if isinstance(result, str):

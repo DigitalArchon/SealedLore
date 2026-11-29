@@ -451,3 +451,244 @@ def test_the_vocabulary_is_the_one_tiktoken_names():
     url, sha = VOCABULARIES[DEFAULT_ENCODING]
     source = _Path(openai_public.__file__).read_text(encoding="utf-8")
     assert f'"{url}",\n        expected_hash="{sha}"' in source
+
+
+# --- attestations a Stop reaches --------------------------------------------------------
+
+
+def _in_thread(work):
+    """`work()` on a thread: (the thread, what it returned or raised)."""
+    outcome: dict = {}
+
+    def run():
+        try:
+            outcome["value"] = work()
+        except BaseException as exc:  # noqa: BLE001 - looked at by the test
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def test_a_private_mode_attestation_has_a_deadline_and_a_stop_ends_its_wait(monkeypatch):
+    """It ran under the lock every client of the endpoint shares, with no
+    deadline, before any socket a Stop could shut: a background chapter
+    attesting held the author's turn, and Stop couldn't reach it."""
+    from sealedlore.models.config import ProviderConfig
+    from sealedlore.providers import sealed_ehbp
+    from sealedlore.providers.base import ProviderError, StreamCancelled
+    from sealedlore.providers.private_mode import PrivateModeProvider
+    from sealedlore.providers.sealed_ehbp import Enclave
+    from sealedlore.providers.tee import TIMED_OUT, unreached
+    from tests.test_private_mode import FakeEnclave, record
+
+    gate = threading.Event()
+    calls: list[str] = []
+    fake = FakeEnclave()
+
+    def verifier(relay, secret):
+        calls.append(relay)
+        gate.wait(30)
+        return record(fake)
+
+    config = ProviderConfig(name="NanoGPT", base_url="https://nano-gpt.com/api/v1", api_key="k")
+    enclave = Enclave("https://nano-gpt.com/api/v1/private/tinfoil", verifier=verifier)
+    turn = PrivateModeProvider(config, enclave=enclave)
+    chapter = turn.detached()
+    background, _ = _in_thread(chapter.attest)  # a background chapter attesting
+    waiting, outcome = _in_thread(turn.attest)  # the author's turn, waiting behind it
+    time.sleep(0.2)
+    began = time.monotonic()
+    turn.cancel()
+    waiting.join(2)
+    assert not waiting.is_alive() and time.monotonic() - began < 1
+    assert isinstance(outcome.get("error"), StreamCancelled)
+    gate.set()
+    background.join(5)
+    assert calls == ["https://nano-gpt.com/api/v1/private/tinfoil"], "attested once for both"
+
+    # Past its deadline: given up, said as a timeout, and its result never used.
+    gate.clear()
+    calls.clear()
+    monkeypatch.setattr(sealed_ehbp, "ATTEMPT_SECONDS", 0.3)
+    late = Enclave("https://nano-gpt.com/api/v1/private/tinfoil", verifier=verifier)
+    with pytest.raises(ProviderError, match="wasn't attested within") as given_up:
+        late.current()
+    assert unreached(given_up.value) == TIMED_OUT
+    gate.set()
+    time.sleep(0.1)
+    assert late.attestation is None
+    late.current()
+    assert len(calls) == 2, "attested anew, the late one let go of"
+
+
+class _SilentServer:
+    """A server on this computer that takes connections and never answers."""
+
+    def __init__(self) -> None:
+        import socket
+
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen()
+        self.port = self.server.getsockname()[1]
+        self.accepted = threading.Event()
+        self.held: list = []
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                return
+            self.held.append(connection)
+            self.accepted.set()
+
+    def close(self) -> None:
+        for connection in self.held:
+            connection.close()
+        self.server.close()
+
+
+def test_a_stop_shuts_the_private_mode_check_down_at_once():
+    """nano-gpt's check before a sealed request waited out its own timeout:
+    no Stop reached its socket."""
+    import httpx
+
+    from sealedlore.models.config import ProviderConfig
+    from sealedlore.providers.base import ChatRequest, StreamCancelled
+    from sealedlore.providers.private_mode import PrivateModeProvider
+    from sealedlore.providers.sealed_ehbp import Enclave
+    from tests.test_private_mode import FakeEnclave, record
+
+    silent = _SilentServer()
+
+    class Here(httpx.HTTPTransport):
+        def handle_request(self, request):
+            request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=silent.port)
+            return super().handle_request(request)
+
+    fake = FakeEnclave()
+    provider = PrivateModeProvider(
+        ProviderConfig(name="NanoGPT", base_url="https://nano-gpt.com/api/v1", api_key="k"),
+        enclave=Enclave(
+            "https://nano-gpt.com/api/v1/private/tinfoil", verifier=lambda *a: record(fake)
+        ),
+        preflight_client=httpx.Client(transport=Here(), timeout=30),
+    )
+    request = ChatRequest(model="private/glm-5-3", messages=[])
+    thread, outcome = _in_thread(lambda: list(provider.stream(request)))
+    try:
+        assert silent.accepted.wait(10)
+        began = time.monotonic()
+        provider.cancel()
+        thread.join(5)
+        assert not thread.is_alive() and time.monotonic() - began < 2
+        assert isinstance(outcome.get("error"), StreamCancelled)
+    finally:
+        silent.close()
+
+
+def test_a_stop_ends_the_wait_for_another_requests_chutes_attestation():
+    from sealedlore.providers.base import StreamCancelled
+    from tests.test_chutes_provider import FakeChutes, provider
+
+    chutes = provider(FakeChutes())
+    chutes.state.attesting.acquire()  # a sibling attesting
+    try:
+        thread, outcome = _in_thread(lambda: chutes._attesting("m").__enter__())
+        time.sleep(0.2)
+        began = time.monotonic()
+        chutes.cancel()
+        thread.join(2)
+        assert not thread.is_alive() and time.monotonic() - began < 1
+        assert isinstance(outcome.get("error"), StreamCancelled)
+    finally:
+        chutes.state.attesting.release()
+
+
+def test_a_stop_ends_the_wait_for_a_tee_models_attestation_and_keeps_nothing(tmp_path):
+    """Attested again every fifteen minutes on the request's thread, up to
+    three minutes that Stop couldn't reach."""
+    import httpx
+
+    from sealedlore.providers.base import StreamCancelled
+    from sealedlore.providers.tee import REATTEST_SECONDS, TeeClient
+    from tests.test_private import _attestation, build, enter
+
+    session, _main, _held = build(tmp_path)
+    enter(session)
+    gate = threading.Event()
+    clock = [1000.0]
+    attested: list = []
+
+    class Client(TeeClient):
+        def _attest(inner):
+            if attested:
+                while not gate.wait(0.02):
+                    inner._left()  # where an attestation looks for its Stop
+            attested.append(1)
+            return _attestation()
+
+    tee = Client(
+        "https://nano-gpt.com/api/v1",
+        "k",
+        "TEE/x",
+        client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
+        clock=lambda: clock[0],
+    )
+    tee.attest()
+    session.private_tee = tee
+    clock[0] += REATTEST_SECONDS
+    thread, outcome = _in_thread(lambda: session._attest_again(tee))
+    time.sleep(0.2)
+    began = time.monotonic()
+    session.private_provider.cancel()
+    thread.join(2)
+    assert not thread.is_alive() and time.monotonic() - began < 1
+    assert isinstance(outcome.get("error"), StreamCancelled)
+    # The attestation ends at its next step, and nothing it found is kept.
+    session.private_provider.reset_cancel()  # the next job
+    deadline = time.monotonic() + 5
+    while session.tee_attesting and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not session.tee_attesting and session.tee_block is None
+    assert tee.due(), "still to be attested: the one let go of left nothing"
+    assert session.take_reattestation() is None
+    gate.set()
+
+
+def test_an_attestation_that_timed_out_is_said_so_not_as_refused(tmp_path):
+    from sealedlore.engine.attestation_check import _refused
+    from sealedlore.providers.base import ProviderError
+    from sealedlore.providers.tee import REATTEST_SECONDS, TIMED_OUT, TeeRefused
+    from tests.test_private import AttestedTee, build, enter, play, turn
+
+    timed_out = TeeRefused("TEE/x's attestation wasn't done within 3 minutes")
+    timed_out.unreached = TIMED_OUT
+    session, _main, held = build(tmp_path)
+    enter(session)
+    clock = [1000.0]
+    AttestedTee(session, clock, [_attestation_for_test(), timed_out])
+    clock[0] += REATTEST_SECONDS
+    with pytest.raises(TeeRefused, match="timed out"):
+        play(session, turn(held, "Two."))
+    assert session.tee_block.startswith("The attestation timed out: ")
+    assert session.take_reattestation()[0] == "timed out"
+
+    # Test attestation: a network that failed is no refusal of the enclave's.
+    import httpx
+
+    unreachable = ProviderError("the private model's enclave couldn't be attested: no route")
+    unreachable.__cause__ = httpx.ConnectError("no route to host")
+    assert _refused(unreachable).outcome == "error"
+    assert _refused(timed_out).headline.startswith("The check timed out")
+    assert _refused(TeeRefused("Intel has revoked it")).outcome == "refused"
+
+
+def _attestation_for_test():
+    from tests.test_private import _attestation
+
+    return _attestation()

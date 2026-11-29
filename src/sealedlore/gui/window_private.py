@@ -645,7 +645,9 @@ class PrivateWindow:
         if found is None:
             return
         kind, value = found
-        self._tee_state = "⚠ refused" if kind == "refused" else self._attested_state(value)
+        # Timed out, or out of reach: not the enclave's refusal, and not said as one.
+        failed = {"refused": "⚠ refused", "timed out": "⚠ timed out", "out of reach": "⚠ unchecked"}
+        self._tee_state = failed.get(kind) or self._attested_state(value)
         self._refresh_model_button()
 
     def _say_tee_failures(self) -> None:

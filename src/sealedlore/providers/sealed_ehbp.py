@@ -33,6 +33,15 @@ request once it is `MAX_AGE_SECONDS` old (laptop sleep, a key rotated
 underneath us), on a clock that runs on while the machine sleeps
 (`dcap.since_boot`), and once more when the enclave says the key has changed
 (a 422).
+
+An attestation runs on a thread of its own and is given ATTEMPT_SECONDS in
+all, as every attestation of the app's is; whoever needs the key waits for
+it, and a Stop ends their wait at once (`Enclave.current(stopped=)`). It used
+to run under the lock the provider, its siblings and its detached clients
+share, with no deadline: a background chapter attesting held the author's
+turn on that lock, where Stop couldn't reach it (there was no socket yet to
+shut). One that runs past its deadline is let go of: nothing it brings back
+is used.
 """
 
 from __future__ import annotations
@@ -42,6 +51,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -51,14 +61,27 @@ import httpx
 
 from sealedlore.models.config import ProviderConfig, is_local_host, require_https, without_password
 from sealedlore.models.private import Attestation
-from sealedlore.providers.base import ChatRequest, ProviderError, StreamEvent, relay_said
+from sealedlore.providers.base import (
+    ChatRequest,
+    ProviderError,
+    StreamCancelled,
+    StreamEvent,
+    relay_said,
+)
 from sealedlore.providers.dcap import since_boot
 from sealedlore.providers.http import environment_proxy, make_client
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from sealedlore.providers.privacy import NANOGPT_PRIVATE
+from sealedlore.threads import BackgroundThread
 
 ROUTER_REPO = "tinfoilsh/confidential-model-router"
 MAX_AGE_SECONDS = 5 * 60
+# The whole of one attestation (the bundle, the vendors' collateral,
+# Sigstore's record), as every attestation of the app's is given
+# (providers/tee.py, providers/tinfoil_direct.py).
+ATTEMPT_SECONDS = 180.0
+# How often whoever waits for an attestation looks whether they were stopped.
+STOP_POLL_SECONDS = 0.1
 # What a relay or service writes in an error, as much as is said of it
 # (`relay_said`: on one line, without what a reader can't see).
 RELAY_SAID_CHARS = 200
@@ -270,13 +293,60 @@ def attestation_record(
 Verifier = Callable[[str, str], Verified]
 
 
+class _Attempt:
+    """One attestation, on a thread of its own, given ATTEMPT_SECONDS."""
+
+    def __init__(self, work: Callable[[], Verified]) -> None:
+        self.deadline = time.monotonic() + ATTEMPT_SECONDS
+        self.done = threading.Event()
+        self.verified: Verified | None = None
+        self.error: BaseException | None = None
+        # Finished after its deadline: let go of, its result never used.
+        self.late = False
+        BackgroundThread(target=self._run, args=(work,), name="enclave-attest").start()
+
+    def _run(self, work: Callable[[], Verified]) -> None:
+        try:
+            self.verified = work()
+        except BaseException as exc:  # noqa: BLE001 - handed to whoever waits
+            self.error = exc
+        finally:
+            self.late = time.monotonic() > self.deadline
+            self.done.set()
+
+    @property
+    def given_up(self) -> bool:
+        return self.late or (not self.done.is_set() and time.monotonic() >= self.deadline)
+
+
+def _not_attested(exc: BaseException) -> ProviderError:
+    """An attestation's failure, as said."""
+    if isinstance(exc, ProviderError):
+        return exc
+    # The SDK's own errors can quote the bundle, which came through the relay.
+    # A redirect the guard refused says why, where sigstore says only "Failed
+    # to refresh TUF metadata".
+    from sealedlore.providers.sdk_guard import not_followed
+
+    refused = not_followed(exc)
+    why = f" ({relay_said(refused, 500)})" if refused and refused not in str(exc) else ""
+    error = ProviderError(
+        "the private model's enclave couldn't be attested: "
+        f"{relay_said(str(exc), 500)}{why}; nothing was sent"
+    )
+    error.__cause__ = exc
+    return error
+
+
 class Enclave:
     """The attested enclave one provider and its siblings seal to.
 
     Shared by `sibling()` and `detached()`, so a background summary is sealed
     to the same attested key as the turn it follows. Thread-safe: a background
-    chapter and a turn may ask for the key at once. `relay`: where the
-    attestation bundle is fetched (NanoGPT's relay, or Tinfoil's ATC).
+    chapter and a turn may ask for the key at once, and wait for the one
+    attestation under way (`_Attempt`), each as long as they may: until their
+    own Stop, or its deadline. `relay`: where the attestation bundle is
+    fetched (NanoGPT's relay, or Tinfoil's ATC).
     """
 
     def __init__(
@@ -297,39 +367,50 @@ class Enclave:
         self._lock = threading.Lock()
         self._verified: Verified | None = None
         self._at = 0.0
+        self._attempt: _Attempt | None = None
 
     @property
     def attestation(self) -> Attestation | None:
         return self._verified.attestation if self._verified is not None else None
 
-    def current(self) -> Verified:
-        """The attested key, attesting first if there is none or it has aged."""
+    def current(self, stopped: Callable[[], bool] | None = None) -> Verified:
+        """The attested key, attesting first if there is none or it has aged.
+        `stopped`, asked while the attestation is waited for, ends the wait
+        with StreamCancelled (the attestation goes on, for whoever asks next
+        within its time)."""
         with self._lock:
             fresh = self._verified is not None and 0 <= self._clock() - self._at < MAX_AGE_SECONDS
-            if not fresh:
-                self._verified = None
-                try:
-                    self._verified = self._verifier(self.relay, self.cache_secret)
-                except ProviderError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - the SDK's own errors
-                    # They can quote the bundle, which came through the relay.
-                    # A redirect the guard refused says why, where sigstore
-                    # says only "Failed to refresh TUF metadata".
-                    from sealedlore.providers.sdk_guard import not_followed
+            if fresh:
+                return self._verified
+            self._verified = None
+            attempt = self._attempt
+            if attempt is None or attempt.given_up:
+                attempt = self._attempt = _Attempt(
+                    lambda: self._verifier(self.relay, self.cache_secret)
+                )
+        while not attempt.done.wait(STOP_POLL_SECONDS):
+            if stopped is not None and stopped():
+                raise StreamCancelled()
+            if attempt.given_up:
+                break
+        with self._lock:
+            if self._attempt is attempt and (attempt.done.is_set() or attempt.given_up):
+                self._attempt = None
+                if attempt.verified is not None and not attempt.given_up:
+                    self._verified, self._at = attempt.verified, self._clock()
+        if attempt.given_up:
+            from sealedlore.providers.tee import TIMED_OUT
 
-                    refused = not_followed(exc)
-                    why = (
-                        f" ({relay_said(refused, 500)})"
-                        if refused and refused not in str(exc)
-                        else ""
-                    )
-                    raise ProviderError(
-                        "the private model's enclave couldn't be attested: "
-                        f"{relay_said(str(exc), 500)}{why}; nothing was sent"
-                    ) from exc
-                self._at = self._clock()
-            return self._verified
+            failure = ProviderError(
+                "the private model's enclave wasn't attested within "
+                f"{ATTEMPT_SECONDS / 60:g} minutes, and was given up; nothing was sent"
+            )
+            failure.unreached = TIMED_OUT
+            raise failure
+        if attempt.error is not None:
+            raise _not_attested(attempt.error)
+        assert attempt.verified is not None
+        return attempt.verified
 
     def invalidate(self, verified: Verified | None = None) -> None:
         """Forget the key (it was rotated): the next request attests again."""
@@ -431,9 +512,13 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
 
     def attest(self, model: str = "") -> Attestation:
         """Attest now (a worker thread): the window shows what was proved. The
-        enclave is the router's, whatever `model` (Chutes' takes one)."""
+        enclave is the router's, whatever `model` (Chutes' takes one). A Stop
+        (`cancel`) ends the wait."""
         self._before_attest()
-        return self.enclave.current().attestation
+        return self.enclave.current(stopped=self._was_cancelled).attestation
+
+    def _was_cancelled(self) -> bool:
+        return self._cancelled
 
     # --- one request ---------------------------------------------------------------
 
@@ -446,7 +531,8 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
         )
 
     def _get_client(self) -> httpx.Client:
-        verified = self.enclave.current()
+        # Attested before anything is sent: a Stop meanwhile ends the wait.
+        verified = self.enclave.current(stopped=self._was_cancelled)
         # The proxy is read at each request, as httpx reads it for every other
         # client of the app's, so the sealed one goes where they go.
         route = environment_proxy(self.sealed_url)

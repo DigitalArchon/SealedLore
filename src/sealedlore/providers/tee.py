@@ -78,9 +78,9 @@ from sealedlore.models.private import Attestation, TeeUpstream
 from sealedlore.providers import dcap, nras
 from sealedlore.providers.base import ProviderError, StreamCancelled, checked_key, relay_said
 from sealedlore.providers.ethsig import keccak256, recover_personal
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.http import make_client, reply_json, shut_when
 from sealedlore.storage.atomic import outside_json
-from sealedlore.threads import thread_pool
+from sealedlore.threads import Stopped, thread_pool
 
 NRAS_URL = "https://nras.attestation.nvidia.com/v3/attest/gpu"
 TIMEOUT_SECONDS = 30.0
@@ -607,6 +607,38 @@ class TeeRefused(ProviderError):
     """The enclave's attestation doesn't hold: nothing may be sent to it."""
 
 
+# What `unreached` says of an attestation that wasn't refused but couldn't be
+# had: it ran out of time, or what it needed couldn't be reached.
+TIMED_OUT = "timed out"
+OUT_OF_REACH = "out of reach"
+
+
+def unreached(exc: BaseException) -> str | None:
+    """TIMED_OUT or OUT_OF_REACH when `exc`, an attestation's failure, is no
+    refusal of the enclave's (the evidence never came, in time or at all);
+    None when the evidence was had and didn't hold. A timeout used to read as
+    "refused", the enclave's fault, where it was the network's."""
+    seen: set[int] = set()
+    found: str | None = None
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        marked = getattr(exc, "unreached", None)
+        if marked:
+            return marked
+        if (
+            isinstance(exc, (httpx.TimeoutException, TimeoutError))
+            or "Timeout" in type(exc).__name__
+        ):
+            return TIMED_OUT
+        if found is None and (
+            isinstance(exc, (httpx.TransportError, ConnectionError))
+            or "ConnectionError" in type(exc).__name__
+        ):
+            found = OUT_OF_REACH
+        exc = exc.__cause__ or exc.__context__
+    return found
+
+
 # As much of why an attestation failed as is said (DA Toolkit's engine, Nov 2026).
 FAILURE_CHARS = 700
 
@@ -689,6 +721,11 @@ class TeeClient:
         # When the attestation under way must be over (time.monotonic;
         # ATTEMPT_SECONDS), else None.
         self._deadline: float | None = None
+        # Asked before each step of an attestation, and while each request
+        # of one is out (its socket shut down at once): a Stop, which ends
+        # it (StreamCancelled), and nothing it found is kept. None: no Stop
+        # reaches it (the window's own attestation, which nothing waits on).
+        self.stopped: Callable[[], bool] | None = None
 
     def close(self) -> None:
         if self._owns:
@@ -712,14 +749,18 @@ class TeeClient:
         or what is left of ATTEMPT_SECONDS when that is less. Refuses once it
         has passed: asked before each request, and before Intel's and NVIDIA's
         checks. Outside an attestation (a reply's check), `wanted`."""
+        if self.stopped is not None and self.stopped():
+            raise StreamCancelled()
         if self._deadline is None:
             return wanted
         left = self._deadline - time.monotonic()
         if left <= 0:
-            raise TeeRefused(
+            refusal = TeeRefused(
                 f"{self.model}'s attestation wasn't done within {ATTEMPT_SECONDS / 60:g} "
                 "minutes, and was given up; this may pass if tried again"
             )
+            refusal.unreached = TIMED_OUT
+            raise refusal
         return min(wanted, left)
 
     def _get(
@@ -729,7 +770,13 @@ class TeeClient:
         *,
         route: str | None = None,
         timeout: float | None = None,
+        stopped: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
+        """`path`'s JSON from the first address that has it. `stopped` (or,
+        in an attestation, `self.stopped`) shuts the request's socket down the
+        moment it says so: StreamCancelled. (Said before the request, it is
+        made all the same: a reply's record that is ready is still read.)"""
+        stopped = stopped or self.stopped
         headers = (
             {"Authorization": f"Bearer {checked_key(self.api_key, 'nano-gpt')}"}
             if self.api_key
@@ -740,19 +787,25 @@ class TeeClient:
             headers["X-TEE-Verification-Route"] = route
         last: str = ""
         last_status: int | None = None
+        timed_out = False
         for base in [self._base] if self._base else _bases(self.base_url):
             if self._deadline is not None:
                 # Of an attestation: each address waits only for what is left.
                 timeout = self._left(TIMEOUT_SECONDS if timeout is None else timeout)
             try:
-                response = self._client.get(
-                    f"{base}{path}",
-                    params=params,
-                    headers=headers,
-                    **({"timeout": timeout} if timeout is not None else {}),
-                )
+                with shut_when(stopped) as extensions:
+                    response = self._client.get(
+                        f"{base}{path}",
+                        params=params,
+                        headers=headers,
+                        extensions=extensions,
+                        **({"timeout": timeout} if timeout is not None else {}),
+                    )
             except httpx.HTTPError as exc:
+                if stopped is not None and stopped():
+                    raise StreamCancelled() from exc
                 last, last_status = str(exc), None
+                timed_out = timed_out or isinstance(exc, httpx.TimeoutException)
                 continue
             if response.status_code == 404:
                 last, last_status = f"{base}{path}: 404", 404
@@ -775,7 +828,10 @@ class TeeClient:
                 raise ProviderError(f"{base}{path} returned {type(body).__name__}")
             self._base = base
             return body
-        raise ProviderError(f"no TEE endpoint answered ({last})", status_code=last_status)
+        failure = ProviderError(f"no TEE endpoint answered ({last})", status_code=last_status)
+        if last_status is None:
+            failure.unreached = TIMED_OUT if timed_out else OUT_OF_REACH
+        raise failure
 
     def attest(self) -> Attestation:
         """Check the enclave now, with a fresh nonce (network; a worker thread).
@@ -834,6 +890,9 @@ class TeeClient:
             ) from exc
         finally:
             self._deadline = None
+        if self.stopped is not None and self.stopped():
+            # Stopped as it ended: let go of, so nothing it found is kept.
+            raise StreamCancelled()
         self.attested_at = started
         return attestation
 
@@ -928,11 +987,15 @@ class TeeClient:
                 + hint
             )
         if exc.status_code is not None and exc.status_code >= 500:
-            return TeeRefused(
+            refusal = TeeRefused(
                 f"nano-gpt couldn't fetch {self.model}'s attestation just now ({exc}); "
                 "this is on the provider's side, and may pass if tried again"
             )
-        return TeeRefused(f"{self.model}'s attestation couldn't be fetched: {exc}")
+            refusal.unreached = TIMED_OUT if exc.status_code == 504 else OUT_OF_REACH
+            return refusal
+        refusal = TeeRefused(f"{self.model}'s attestation couldn't be fetched: {exc}")
+        refusal.unreached = unreached(exc)
+        return refusal
 
     def _attest_gateway(self) -> tuple[_Gateway | None, str]:
         """RedPill's gateway, attested for our nonce (`report=aci`, nano-gpt,
@@ -1181,8 +1244,17 @@ class TeeClient:
             )
         if not instances:
             raise TeeRefused(f"{self.model}'s attestation listed no instances")
-        with thread_pool(min(8, len(instances))) as pool:
-            results = list(pool.map(lambda item: self._check_instance(item, nonce), instances))
+        try:
+            with thread_pool(min(8, len(instances))) as pool:
+                results = list(
+                    pool.map(
+                        lambda item: self._check_instance(item, nonce),
+                        instances,
+                        stopped=self.stopped,
+                    )
+                )
+        except Stopped as exc:
+            raise StreamCancelled() from exc
         check = _Checks(
             f"each of {len(instances)} instances' keys, bound into its TDX quote, signed our nonce"
         )
@@ -1546,7 +1618,11 @@ class TeeClient:
         deadline = time.monotonic() + (RECEIPT_WAIT_SECONDS if wait else 0)
         while True:
             try:
-                return self._get(path, params, route=route)
+                return self._get(
+                    path, params, route=route, stopped=stop.is_set if stop is not None else None
+                )
+            except StreamCancelled:
+                raise
             except ProviderError as exc:
                 # By the status, never the words: an error that merely says
                 # "404" (a receipt id, the gateway's own message) isn't one.

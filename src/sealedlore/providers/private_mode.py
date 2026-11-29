@@ -58,7 +58,7 @@ from sealedlore.models.config import (
     require_https,  # noqa: F401 - the rule the SDK's redirects are held to, by this name
     shown,
 )
-from sealedlore.providers.base import ChatRequest, ProviderError, relay_said
+from sealedlore.providers.base import ChatRequest, ProviderError, StreamCancelled, relay_said
 from sealedlore.providers.http import make_client, reply_json
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from sealedlore.providers.private_catalog import fetch_private_ids, offered, offers_private_mode
@@ -235,8 +235,13 @@ class PrivateModeProvider(SealedEhbpProvider):
                 json={"model": model, "requestBodyBytes": body_bytes},
                 headers=self._headers(),
                 timeout=PREFLIGHT_TIMEOUT_SECONDS,
+                # Its socket is the request's while it is out: Stop shuts it
+                # down (`cancel`), where it used to wait out the check's timeout.
+                extensions={"trace": self._trace},
             )
         except httpx.HTTPError as exc:
+            if self._cancelled:
+                raise StreamCancelled() from exc
             raise ProviderError(f"nano-gpt's Private Mode check failed: {exc}") from exc
         finally:
             if self._preflight_client is None:

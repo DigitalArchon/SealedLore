@@ -24,8 +24,10 @@ from sealedlore.providers.privacy import (
     privacy_for,
 )
 from sealedlore.providers.tee import (
+    TIMED_OUT,
     TeeRefused,
     failure_words,
+    unreached,
     what_was_attested,
 )
 
@@ -63,6 +65,21 @@ def _with_level(check: AttestationCheck, privacy: Privacy) -> AttestationCheck:
         return check
     detail = "\n\n".join(p for p in (level_line(privacy), check.detail, PRIVACY_LEVELS) if p)
     return AttestationCheck(check.outcome, check.headline, detail)
+
+
+def _refused(exc: BaseException) -> AttestationCheck:
+    """An attestation that didn't hold, said as that; or one that never got
+    its evidence (timed out, or out of reach), said as a check that couldn't
+    run: a network that failed used to read as "✗ Refused", the enclave's
+    fault."""
+    kind = unreached(exc)
+    if kind == TIMED_OUT:
+        return AttestationCheck("error", f"The check timed out: {failure_words(exc)}")
+    if kind is not None:
+        return AttestationCheck("error", f"The check couldn't run: {failure_words(exc)}")
+    return AttestationCheck(
+        "refused", f"✗ Refused: {failure_words(exc)}", "Nothing would be sent to it."
+    )
 
 
 def _check(settings: ProviderConfig) -> AttestationCheck:
@@ -115,9 +132,7 @@ def _check(settings: ProviderConfig) -> AttestationCheck:
     try:
         attestation = tee.attest()
     except TeeRefused as exc:
-        return AttestationCheck(
-            "refused", f"✗ Refused: {failure_words(exc)}", "Nothing would be sent to it."
-        )
+        return _refused(exc)
     except Exception as exc:  # noqa: BLE001 - shown: the check couldn't run
         return AttestationCheck("error", f"The check couldn't run: {failure_words(exc)}")
     finally:
@@ -158,9 +173,7 @@ def _check_tinfoil(settings: ProviderConfig, model: str) -> AttestationCheck:
             )
         attestation = provider.attest()
     except ProviderError as exc:
-        return AttestationCheck(
-            "refused", f"✗ Refused: {failure_words(exc)}", "Nothing would be sent to it."
-        )
+        return _refused(exc)
     finally:
         provider.close()
     older = attestation.latest_release
@@ -192,9 +205,7 @@ def _check_chutes(settings: ProviderConfig, model: str) -> AttestationCheck:
             "Chutes offers only its confidential-compute models end to end; choose one of them.",
         )
     except TeeRefused as exc:
-        return AttestationCheck(
-            "refused", f"✗ Refused: {failure_words(exc)}", "Nothing would be sent to it."
-        )
+        return _refused(exc)
     except ProviderError as exc:
         return AttestationCheck("error", f"The check couldn't run: {failure_words(exc)}")
     finally:
