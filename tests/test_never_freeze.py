@@ -982,6 +982,7 @@ MOUNTINFO = """\
 """
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux's mount table (Windows': the next test)")
 def test_a_network_share_is_told_by_its_mount_never_by_asking_it():
     from sealedlore.storage import disk
 

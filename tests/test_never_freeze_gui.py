@@ -445,7 +445,9 @@ def test_a_listing_that_never_comes_is_given_up_on(app, monkeypatch):
     catalog = ModelCatalog()
     catalog.ensure(lambda: (Silent(), "https://x.example/v1", False))
     assert catalog.loading
-    monkeypatch.setattr(workers, "FETCH_GIVE_UP_SECONDS", 0.0)
+    # Below nothing: Windows' clock moves in steps of about 16 ms, and a
+    # limit of 0.0 measured in the same step wasn't passed yet.
+    monkeypatch.setattr(workers, "FETCH_GIVE_UP_SECONDS", -1.0)
     assert not catalog.loading, "given up on"
     catalog.ensure(lambda: (Silent(), "https://x.example/v1", False), force=True)
     assert len(asked) == 2, "another began"
