@@ -165,13 +165,22 @@ from sealedlore.gui.window_tavern_firing import TavernFiringWindow
 from sealedlore.gui.window_text import TextSizeWindow
 from sealedlore.gui.window_videos import VideosWindow
 from sealedlore.gui.worker import GenerationWorker
-from sealedlore.gui.workers import LET_GO_MS, WorkerThread, lending, lent, let_go
+from sealedlore.gui.workers import (
+    LET_GO_MS,
+    WorkerThread,
+    lending,
+    lent,
+    let_go,
+    post,
+    run_detached,
+)
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.ids import utc_now_iso
 from sealedlore.models.authoring import SettingsChange, SettingsReview
 from sealedlore.models.character import Character
 from sealedlore.models.config import (
     RECOMMENDED_TEXT_MODELS,
+    Config,
     model_label,
     on_nanogpt,
     recommended_reference,
@@ -210,12 +219,16 @@ from sealedlore.storage.prompt_sets import PROMPT_SET_SUFFIX
 from sealedlore.storage.repository import (
     StoryBundle,
     config_newer,
+    copy_config,
     copy_story,
     iter_api_log,
+    keep_refilled,
+    keys_held_back,
     load_config_or_recover,
     load_story_bundle,
     read_api_log,
     read_api_log_since,
+    refill_keys,
     save_config,
     save_over_newer,
     save_story_bundle,
@@ -530,6 +543,14 @@ class MainWindow(
         self._refresh_plot_panel()
         self.reload_transcript()
         self._update_controls()
+        # The Settings dialog while it is open (Unlock's answer goes to it too),
+        # and whether the keys Unlock let through are being read.
+        self._settings_dialog: SettingsDialog | None = None
+        self._refilling = False
+        if keys_held_back(self.config, root):
+            # The start's note offers Unlock beside it, and it stays there
+            # until the keys are read: a note alone said "restart".
+            self.unlock_button.show()
         if config_notice:
             self.statusBar().showMessage(config_notice, 30000)
 
@@ -828,6 +849,18 @@ class MainWindow(
         bar.add_left(self.status_strip.budget_label)
         bar.add_left(self.status_strip.bar, 1)
         bar.end_left()
+        # Unlock, while a locked keychain holds the saved keys back: beside the
+        # start's note, which says so, and after it (`unlock_keychain`).
+        self.unlock_button = QToolButton()
+        self.unlock_button.setObjectName("unlockButton")
+        self.unlock_button.setText("Unlock keychain…")
+        self.unlock_button.setToolTip(
+            "The keychain is locked, so the API keys kept in it couldn't be read. Click to "
+            "have your desktop ask for its password: the keys are read once it is given."
+        )
+        self.unlock_button.clicked.connect(self.unlock_keychain)
+        self.unlock_button.hide()
+        bar.addPermanentWidget(self.unlock_button)
         # First of the permanent widgets, so a notice never hides it.
         self.phone_status = PhoneStatusButton()
         self.phone_status.clicked.connect(self.open_phone_devices)
@@ -6018,11 +6051,13 @@ class MainWindow(
             video_catalog=self.video_catalog,
             fetch_models=not self.use_mock,
             root=self.root,
+            unlock=self.unlock_keychain,
         )
         if tab:
             for index in range(dialog.tabs.count()):
                 if dialog.tabs.tabText(index) == tab:
                     dialog.tabs.setCurrentIndex(index)
+        self._settings_dialog = dialog
 
         def applied() -> None:
             # Save, the dialog staying open: everything a Save and Close does,
@@ -6031,12 +6066,96 @@ class MainWindow(
             model_before[0] = self.session.model if self.session else None
 
         dialog.saved.connect(applied)
-        accepted = dialog.exec() == SettingsDialog.Accepted
+        try:
+            accepted = dialog.exec() == SettingsDialog.Accepted
+        finally:
+            self._settings_dialog = None
         # Freed once closed: kept as the window's child, every Settings opened
         # stayed, each holding in its fields the keys typed there, Cancel too.
         dialog.deleteLater()
         if accepted:
             self._settings_saved(story, model_before[0])
+
+    # --- Unlock -----------------------------------------------------------------
+
+    def unlock_keychain(self) -> None:
+        """Unlock (the status bar's, Settings'): the keychain asks for its
+        password where the desktop asks, once, with nothing waiting for it here
+        (keychain.unlock), so Cancel, Close and Quit stay the author's. Once
+        it is given, the keys it held back are read (`_keychain_answered`)."""
+        said = keychain.unlock(lambda unlocked: post(self, self._keychain_answered, unlocked))
+        if said == keychain.OPEN_ALREADY:
+            self._keychain_answered(True)
+            return
+        self.unlock_button.setEnabled(False)
+        self.statusBar().showMessage(
+            "The keychain asks for its password: enter it where your desktop asks for it, "
+            "and the API keys are read then.",
+            20000,
+        )
+
+    def _keychain_answered(self, unlocked: bool) -> None:
+        """The prompt was answered. Unlocked: the keys read off this thread
+        (`refill_keys`, each read with the keychain's own limit), then put in
+        (`_keys_refilled`). Left locked: Unlock offered again."""
+        dialog = self._settings_dialog
+        if dialog is not None:
+            dialog.keychain_answered(unlocked)
+        if not unlocked:
+            self.unlock_button.setEnabled(True)
+            self.statusBar().showMessage(
+                "The keychain stayed locked: its password wasn't given. Unlock keychain… "
+                "asks again.",
+                20000,
+            )
+            return
+        if self._refilling:
+            return  # Unlock pressed twice, one prompt answered: read once
+        self._refilling = True
+        copy = copy_config(self.config)
+        run_detached(
+            self, lambda: refill_keys(copy, self.root), self._keys_refilled, name="keys-refill"
+        )
+
+    def _keys_refilled(self, result: tuple[Config, str | None] | None, error: str | None) -> None:
+        self._refilling = False
+        if error is not None or result is None:
+            self.unlock_button.setEnabled(True)
+            self.statusBar().showMessage(f"The API keys couldn't be read: {error}", 20000)
+            return
+        refilled, note = result
+        filled = keep_refilled(self.config, refilled)
+        held = keys_held_back(self.config, self.root)
+        self.unlock_button.setEnabled(True)
+        self.unlock_button.setVisible(held)
+        dialog = self._settings_dialog
+        if dialog is not None:
+            dialog.keys_read()
+        if filled:
+            self._keys_renewed()
+        said = "The API keys kept in the keychain are read." if filled else ""
+        message = " ".join(x for x in (said, note or "") if x)
+        if message:
+            self.statusBar().showMessage(message, 20000)
+
+    def _keys_renewed(self) -> None:
+        """The keys read after Unlock, in use: the provider and embeddings made
+        again with them (as a Settings save does), once no job holds them."""
+        if self._busy or self._settings_dialog is not None:
+            # A job uses the provider until it ends, and Settings' own Save
+            # renews it: looked at again shortly.
+            QTimer.singleShot(1000, self, self._keys_renewed)
+            return
+        self._discard_provider()
+        self._renew_collection_provider()
+        if self.session is not None:
+            self.session.provider = self._current_provider()
+            self.session.embeddings = self._current_embeddings()
+            self.lore_panel.set_embeddings_available(self.session.embeddings is not None)
+        else:
+            # The first-run welcome gives way, or says what is still missing.
+            self.reload_transcript()
+        self._update_controls()
 
     def _settings_saved(self, story: Story | None, model_before: str | None) -> None:
         """What saving Settings does: the settings written, the provider, keys and

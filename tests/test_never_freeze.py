@@ -295,7 +295,7 @@ def test_the_start_and_the_saves_after_it_raise_no_unlock_prompt(prompting, tmp_
     config, notice = load_config_or_recover(root=tmp_path)
     assert time.monotonic() - began < 0.3 and prompting.prompts == []
     assert config.providers[0].api_key == ""
-    assert "couldn't be read (it is locked). Unlock it and restart" in notice
+    assert "which is locked, so they couldn't be read: Unlock keychain… asks" in notice
     config.providers[0].api_key = "sk-typed-elsewhere"
     save_config(config, root=tmp_path)  # a save after anything but Settings
     assert prompting.prompts == []

@@ -368,6 +368,13 @@ def _fill_keys(config: Config, root: Path | None) -> str | None:
     address was since edited to another place is said, never sent there."""
     try:
         notes = [_fill_api_keys(config, root), _fill_addresses(config, root)]
+    except keychain.Locked:
+        # Not asked to unlock by the start (its prompt would stay up): the
+        # window offers Unlock beside this, which reads them with no restart.
+        notes = [
+            f"Your API keys are kept in {keychain.where()}, which is locked, so they "
+            "couldn't be read: Unlock keychain… asks for its password, and reads them."
+        ]
     except keychain.KeychainError as exc:
         notes = [
             f"Your API keys are kept in {keychain.where()}, which couldn't be read "
@@ -376,6 +383,56 @@ def _fill_keys(config: Config, root: Path | None) -> str | None:
     bind_unbound_keys(config)
     notes.append(_withheld_note(config))
     return " ".join(note for note in notes if note) or None
+
+
+def keys_held_back(config: Config, root: Path | None) -> bool:
+    """Keys or an address's password this run couldn't read because the
+    keychain is locked: listed as kept there, and not known."""
+    return keychain.found_locked() and any(
+        slot in config.keychain_slots and not keychain.known(slot, root)
+        for slot, _holder in (*keychain.slots(config), *keychain.address_slots(config))
+    )
+
+
+def copy_config(config: Config) -> Config:
+    """A copy of `config` nothing else holds (its listings shared, as a save's
+    copy has them): made on the window's thread, for `refill_keys`."""
+    return _copy_of(config)
+
+
+def refill_keys(copy: Config, root: Path | None) -> tuple[Config, str | None]:
+    """The keys the keychain held back at the start, read now that it is
+    unlocked (Unlock): put into `copy` (`copy_config`) as the start would
+    have (`_fill_keys`), with what went wrong, if anything. Off the window's
+    thread (each read is the keychain's, ANSWER_SECONDS at most);
+    `keep_refilled` puts them into the config in use."""
+    return copy, _fill_keys(copy, root)
+
+
+def keep_refilled(config: Config, refilled: Config) -> list[str]:
+    """On the window's thread: each key `refill_keys` read into the config in
+    use, where its field is still empty (a key typed meanwhile stands), and
+    each address's password where the address is still the one it was typed
+    for, less it. The slots filled."""
+    filled = []
+    found = dict(keychain.slots(refilled))
+    for slot, holder in keychain.slots(config):
+        if slot in config.keychain_slots and not holder.api_key and slot in found:
+            if found[slot].api_key:
+                holder.api_key = found[slot].api_key
+                filled.append(slot)
+    addresses = dict(keychain.address_slots(refilled))
+    for slot, holder in keychain.address_slots(config):
+        stored = addresses[slot].base_url if slot in addresses else ""
+        if (
+            slot in config.keychain_slots
+            and stored != holder.base_url
+            and without_password(stored) == holder.base_url
+        ):
+            holder.base_url = stored
+            filled.append(slot)
+    bind_unbound_keys(config)
+    return filled
 
 
 def _withheld_note(config: Config) -> str | None:

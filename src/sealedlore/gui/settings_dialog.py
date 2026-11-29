@@ -144,7 +144,7 @@ from sealedlore.providers.privacy import (
     privacy_of,
 )
 from sealedlore.providers.tinfoil_direct import tinfoil_context
-from sealedlore.storage import keychain
+from sealedlore.storage import keychain, repository
 from sealedlore.storage.paths import config_file
 
 UNSET = -1.0
@@ -433,12 +433,27 @@ class SettingsDialog(QDialog):
         video_catalog: VideoCatalog | None = None,
         fetch_models: bool = False,
         root: Path | None = None,
+        unlock: Callable[[], object] | None = None,
     ) -> None:
         """`fetch_models`: load the endpoint's model list on opening (the
         window, never a test), to know which models have a choice of host.
-        `root`: the data folder, to say where config.json is."""
+        `root`: the data folder, to say where config.json is. `unlock`: the
+        window's Unlock, offered while a locked keychain holds the keys back
+        (the window tells the dialog its answer: `keychain_answered`,
+        `keys_read`)."""
         super().__init__(parent)
         self._root = root
+        self._unlock = unlock
+        # The keys (and addresses' passwords) the keychain held back as the
+        # dialog opened: each field shows it blank (or the address without
+        # it). Unlocked meanwhile, the key is read into the config in use, and
+        # a Save that finds the field as it was keeps it (`_keep_read_meanwhile`):
+        # taken as emptied, it would have been deleted.
+        self._unread_at_open = {
+            slot
+            for slot, _holder in (*keychain.slots(config), *keychain.address_slots(config))
+            if slot in config.keychain_slots and not keychain.known(slot, root)
+        }
         # Detect, Check the server and Find a server ask on a daemon thread
         # (`_ask_server`): the one asked last of each, and whether the dialog
         # has closed since, when what is answered is dropped.
@@ -1142,6 +1157,29 @@ class SettingsDialog(QDialog):
         form.addRow(every)
         form.addRow("Keep API keys in", self.key_storage)
         form.addRow(self._key_note())
+        # A locked keychain held the saved keys back: Unlock asks for its
+        # password, and they are read then (the window's `unlock_keychain`).
+        self.unlock_note = _note_label()
+        self.unlock_button = QPushButton("Unlock…")
+        self.unlock_button.setAutoDefault(False)
+        self.unlock_button.setToolTip(
+            "Asks for the keychain's password where your desktop asks for it; the saved "
+            "keys are read once it is given"
+        )
+        self.unlock_button.clicked.connect(self._unlock_pressed)
+        unlock_row = QHBoxLayout()
+        unlock_row.addWidget(self.unlock_note, 1)
+        unlock_row.addWidget(self.unlock_button)
+        form.addRow(unlock_row)
+        held = self._unlock is not None and repository.keys_held_back(self.config, self._root)
+        self.unlock_note.setText(
+            f"{keychain.where(opening=True)} is locked, so the keys saved in it couldn't be "
+            "read: Unlock asks for its password, and they are read then."
+            if held
+            else ""
+        )
+        self.unlock_note.setVisible(held)
+        self.unlock_button.setVisible(held)
         caching = Fold(form, "Prompt caching (advanced)")
         caching.add_row("Prompt caching", self.cache_mode)
         caching.add_row("Cache lifetime", self.cache_ttl)
@@ -1248,6 +1286,85 @@ class SettingsDialog(QDialog):
         text = self._key_place()
         for label in self._key_notes:
             label.setText(text)
+
+    def _unlock_pressed(self) -> None:
+        """Unlock: the window asks the keychain, and nothing here waits for
+        it (Close and Cancel stay the author's)."""
+        self.unlock_button.setEnabled(False)
+        self.unlock_note.setText(
+            "Waiting for the keychain's password: enter it where your desktop asks for it."
+        )
+        if self._unlock is not None:
+            self._unlock()
+
+    def keychain_answered(self, unlocked: bool) -> None:
+        """The window's word that the prompt was answered: unlocked (the keys
+        follow, `keys_read`) or left locked (Unlock offered again)."""
+        if unlocked:
+            self.unlock_note.setText("The keychain is unlocked: reading the saved keys…")
+            return
+        self.unlock_button.setEnabled(True)
+        self.unlock_note.setText(
+            "The keychain stayed locked: its password wasn't given. Unlock asks again."
+        )
+
+    def keys_read(self) -> None:
+        """The keys the keychain held back are in the config now (the window
+        read them after Unlock): each key field still empty as it opened
+        shows its key, and Save keeps them."""
+        unchanged = self._opened is not None and self._state() == self._opened
+        config = self.config
+        endpoints = self._endpoints_as_typed()
+        by_name = {p.name: p for p in config.providers}
+        for index, copy in enumerate(endpoints):
+            origin = self._origins[index] if index < len(self._origins) else None
+            saved = by_name.get(origin) if origin else None
+            if (
+                saved is not None
+                and not copy.api_key
+                and f"provider:{origin}" in self._unread_at_open
+                and saved.api_key
+            ):
+                endpoints[index] = copy.model_copy(update={"api_key": saved.api_key})
+        if self._selected is not None:
+            self._load_endpoint_fields()
+        for slot, field, holder in (
+            ("embeddings", self.embed_api_key, config.embedding_provider),
+            ("images", self.image_key, config.image_endpoint),
+            ("videos", self.video_key, config.video_endpoint),
+            ("private", self.private_key, config.private_provider),
+        ):
+            if (
+                slot in self._unread_at_open
+                and holder is not None
+                and holder.api_key
+                and not field.text()
+            ):
+                field.setText(holder.api_key)
+        if unchanged:
+            self._opened = self._state()  # nothing typed yet: Close asks about nothing
+        self.unlock_button.hide()
+        self.unlock_note.setText("The keychain is unlocked: the saved keys are read.")
+
+    def _keep_read_meanwhile(self, typed: Config) -> None:
+        """A key (or an address's password) the keychain held back as the
+        dialog opened and gave since (Unlock), its field left as it was: the
+        key in use is kept. Taken as emptied, Save would have deleted it."""
+        current = dict(keychain.slots(self.config))
+        for slot, holder in keychain.slots(typed):
+            now = current.get(slot)
+            if slot in self._unread_at_open and not holder.api_key and now is not None:
+                holder.api_key = now.api_key
+        addresses = dict(keychain.address_slots(self.config))
+        for slot, holder in keychain.address_slots(typed):
+            now = addresses.get(slot)
+            if (
+                slot in self._unread_at_open
+                and now is not None
+                and now.base_url != holder.base_url
+                and without_password(now.base_url) == holder.base_url
+            ):
+                holder.base_url = now.base_url
 
     def _route_endpoint(self, model: str) -> str | None:
         """The address of the endpoint a model's reference resolves to, as
@@ -3497,6 +3614,7 @@ class SettingsDialog(QDialog):
             self._check_addresses(endpoints, embed_url)
             self._carry_keys(endpoints)
             typed = self._as_typed(endpoints, embed_url)
+            self._keep_read_meanwhile(typed)
             self._check_keys(typed)
             # Where each key is for, and a saved key's move to an edited
             # address asked about, before asking what goes unencrypted: a key

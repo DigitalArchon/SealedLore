@@ -56,6 +56,12 @@ property, which raises no prompt), and a call that may not unlock it fails at
 once (Locked): the start says the keychain is locked instead. While one prompt
 waits for its password, the calls after it fail at once (Unlocking): never a
 second.
+
+**Unlock** (`unlock`, from the start's note and Settings): the prompt raised
+on the keychain's thread with nobody waiting for it, so the window's thread
+never does, and `answered` told once the author has given the password (or
+cancelled): the keys are read then, with no restart (`repository.refill_keys`).
+One already up is waited for instead of raising a second.
 """
 
 from __future__ import annotations
@@ -226,6 +232,10 @@ class _Call:
         self.error: BaseException | None = None
         self.given_up = False
         self.unlocking = False  # it found the keychain locked, and asked it to unlock
+        # Made though nobody waits for it (`unlock`), and told when answered:
+        # called on the keychain's thread with whether it is unlocked now.
+        self.keep = False
+        self.answered: list[Callable[[bool], object]] = []
 
 
 # The calls waiting for the keychain's thread, which takes them one at a
@@ -248,7 +258,7 @@ def _answer(calls: queue.SimpleQueue[_Call]) -> None:
             except queue.Empty:
                 _asker = None
                 return
-            if call.given_up:
+            if call.given_up and not call.keep:
                 continue  # its caller went on without it: never made late
             _current = call
         try:
@@ -259,12 +269,26 @@ def _answer(calls: queue.SimpleQueue[_Call]) -> None:
             if _current is call:
                 _current = None
             late = call.given_up
+            told = list(call.answered)
         if late and call.error is None:
             # It answers again (unlocked at last): what it refused while it
             # didn't may be asked again. What this call brought is let go.
             with _lock:
                 _refused.clear()
         call.done.set()
+        if told:
+            # Whether it is unlocked now: asked again, without unlocking it (a
+            # cancelled prompt leaves it locked).
+            try:
+                state = _seen[0] = _state(_keyring())
+            except Exception:  # noqa: BLE001 - as if still locked
+                state = LOCKED
+            unlocked = state != LOCKED
+            for answered in told:
+                try:
+                    answered(unlocked)
+                except Exception as exc:  # noqa: BLE001 - never this thread's end
+                    print(f"[keychain] {exc!r}", file=sys.stderr)
 
 
 def _ask(work: Callable[[], Any]) -> Any:
@@ -345,13 +369,25 @@ def _state(backend: Any) -> str:
         bus.close()
 
 
+_seen = [UNKNOWN]  # what _state last found
+
+
+def found_locked() -> bool:
+    """Whether the keychain was found locked the last time it was looked at,
+    or asks for its password now (asks nothing)."""
+    with _asking:
+        if _current is not None and _current.unlocking:
+            return True
+    return _seen[0] == LOCKED
+
+
 def _may_ask(unlock: bool, making: bool = False) -> str:
     """On the keychain's thread, before a call that would unlock a locked
     keychain: what its collection was found to be. Raises Locked when it is
     locked (or, `making` an entry, not there yet: making one asks for a
     password too) and the call may not unlock it; marks the call as unlocking
     when it may."""
-    state = _state(_keyring())
+    state = _seen[0] = _state(_keyring())
     if state == LOCKED or (state == NONE and making):
         if not unlock:
             raise Locked()
@@ -359,6 +395,50 @@ def _may_ask(unlock: bool, making: bool = False) -> str:
             if _current is not None:
                 _current.unlocking = True
     return state
+
+
+ASKED, WAITING, OPEN_ALREADY = "asked", "waiting", "open"
+_unlocking: _Call | None = None  # the last Unlock's call
+
+
+def unlock(answered: Callable[[bool], object]) -> str:
+    """Unlock, the author's own doing: the keychain asked to unlock on its own
+    thread, raising its prompt for the password, with nobody waiting for it
+    (never on the window's thread). `answered(unlocked)` is called on the
+    keychain's thread once the prompt is answered: unlocked, or cancelled.
+    WAITING when a prompt is up already (its answer is told too, and no second
+    is raised), OPEN_ALREADY when it isn't locked (the keys can be read now:
+    `answered` isn't called), else ASKED."""
+    global _asker, _unlocking
+    with _asking:
+        if _unlocking is not None and not _unlocking.done.is_set():
+            _unlocking.answered.append(answered)  # Unlock pressed again
+            return WAITING
+        if _current is not None and (_current.unlocking or _current.given_up):
+            _current.answered.append(answered)
+            return WAITING
+        if _seen[0] != LOCKED:
+            return OPEN_ALREADY
+        call = _unlocking = _Call(_unlock_now)
+        # Nobody waits for it: the calls after it fail at once while its
+        # prompt is up (Unlocking), as after any call given up on.
+        call.given_up = call.keep = True
+        call.answered.append(answered)
+        _calls.put(call)
+        if _asker is None:
+            _asker = BackgroundThread(target=_answer, args=(_calls,), name="keychain")
+            _asker.start()
+    return ASKED
+
+
+def _unlock_now() -> None:
+    """On the keychain's thread: the collection the keys are kept in asked to
+    unlock, if it is locked (keyring's own unlock: the prompt, waited for)."""
+    if _may_ask(True) != LOCKED:
+        return
+    backend = _keyring()
+    collection = backend.get_preferred_collection()
+    collection.connection.close()
 
 
 def _get(name: str, unlock: bool) -> str | None:
@@ -402,10 +482,11 @@ def _keyring() -> Any:
 def use_backend(backend: Any) -> None:
     """Put another backend in place (tests: never the real keychain). A call
     the last one still hasn't answered is left to it."""
-    global _backend, _problem, _calls, _asker, _current
+    global _backend, _problem, _calls, _asker, _current, _unlocking
     with _asking:
         _backend, _problem = backend, None
-        _calls, _asker, _current = queue.SimpleQueue(), None, None
+        _calls, _asker, _current, _unlocking = queue.SimpleQueue(), None, None, None
+        _seen[0] = UNKNOWN
     forget()
 
 

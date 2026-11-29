@@ -4328,11 +4328,15 @@ password out of the address takes it out of the keychain. An address is
 never shown with its password, in a message or by the command line. A key
 the keychain can't give back is never deleted: when it is locked, the key
 is looked for again at the next start. SealedLore never asks a locked
-keychain for its password by itself: the start says it is locked (unlock it,
-with your desktop's KDE Wallet Manager or Passwords and Keys, and start
-SealedLore again), and only saving Settings, or a command you type, asks for
-it, once. A password prompt stays on the screen until it is answered, after
-SealedLore has gone too, so one raised at every start would pile up.
+keychain for its password by itself: the start says it is locked, and
+**Unlock keychain…** at the right of the status bar (and **Unlock…** on
+Settings → Endpoints) has your desktop ask for it, once. Once you give it, the
+keys are read, with no restart; Cancel the prompt and it stays locked, and
+Unlock asks again. Saving Settings, or a command you type, asks too. Nothing
+in the window waits for the prompt: Settings closes and SealedLore quits as
+usual while it is up. A password prompt stays on the screen until it is
+answered, after SealedLore has gone too, so one raised at every start would
+pile up.
 SealedLore gives the keychain two seconds to answer: one that is locked and
 waiting for its password (a prompt you don't answer, or one nobody sees) is
 taken as locked rather than waited for, so the window still opens, and a key
