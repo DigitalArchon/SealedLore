@@ -3665,4 +3665,7 @@ class SettingsDialog(QDialog):
         # Settings" for one that needs none any more, so it is no longer said
         # at every start. One it couldn't be asked about stays looked for.
         keychain.let_go_of_gone(self.config, self._root)
+        # A key the keychain refused (or didn't answer for) earlier is asked
+        # for once more by the save that follows, not by every save after it.
+        keychain.try_again()
         return True

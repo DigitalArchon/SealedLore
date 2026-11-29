@@ -23,24 +23,58 @@ the address as typed, under the slot's name with "address:" before it.
 that one less its password, so a password goes to no address but the one it
 was typed for, whatever the file is edited to. (DA Assistant's, Nov 2026:
 until then the address went into config.json as typed, password and all.)
+
+**The keychain is never waited for long.** A locked one asks for its
+password and waits for the answer (keyring's Secret Service unlock: a
+prompt with no timeout), for good when nobody is there to give it: no
+prompt shown (an autologin session, a desktop whose keychain isn't its own)
+or one nobody sees. It is asked from the window's thread, before the window
+shows and at nearly every save. So the keychain is asked on a thread of its
+own, one call at a time (`_ask`), and a call it hasn't answered in
+ANSWER_SECONDS fails as a locked keychain does: the keys stay where the
+answer would have left them (unread keys listed and never deleted, a key
+that couldn't be written kept in config.json for that save). While a call
+it hasn't answered still waits, the calls after it fail at once rather than
+wait behind it; one given up before it began is never made late; and what a
+given-up call brings back is never used. A write the keychain refused (or
+didn't answer) isn't asked again with every later save, which would put its
+prompt up again after every action: only once it has answered something
+since, or when Settings is saved (`try_again`). (DA Media Browser's creds.py,
+Nov 2026.)
 """
 
 from __future__ import annotations
 
+import queue
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
 from sealedlore.models.config import Config, without_password
 from sealedlore.storage.paths import data_home
+from sealedlore.threads import BackgroundThread
 
 SERVICE = "SealedLore"
 
 
 class KeychainError(Exception):
     """The keychain is missing, locked and not unlocked, or refused."""
+
+
+# How long the keychain is given to answer one call (see the module's note).
+ANSWER_SECONDS = 2.0
+
+
+class NotAnswering(KeychainError):
+    """The keychain didn't answer in time: as good as locked."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"it didn't answer within {ANSWER_SECONDS:g} seconds, and may be locked, "
+            "waiting for its password"
+        )
 
 
 class HasKey(Protocol):
@@ -117,8 +151,87 @@ _absent: set[str] = set()
 _lock = threading.Lock()
 
 
+# What this process asked to write and the keychain refused, or didn't
+# answer, account → (key, why): not asked again (`write`) until it has
+# answered something since, or Settings is saved (`try_again`).
+_refused: dict[str, tuple[str, str]] = {}
+
+
 _backend: Any = None
 _problem: tuple[str | None] | None = None
+
+
+class _Call:
+    """One call for the keychain's own thread to make."""
+
+    def __init__(self, work: Callable[[], Any]) -> None:
+        self.work = work
+        self.done = threading.Event()
+        self.value: Any = None
+        self.error: BaseException | None = None
+        self.given_up = False
+
+
+# The calls waiting for the keychain's thread, which takes them one at a
+# time and ends once there are none (`_answer`); the one it is making.
+_asking = threading.Lock()
+_calls: queue.SimpleQueue[_Call] = queue.SimpleQueue()
+_asker: BackgroundThread | None = None
+_current: _Call | None = None
+
+
+def _answer(calls: queue.SimpleQueue[_Call]) -> None:
+    """The keychain's thread: each call in turn, until none is waiting."""
+    global _asker, _current
+    while True:
+        with _asking:
+            if calls is not _calls:
+                return  # another backend put in meanwhile (tests)
+            try:
+                call = calls.get_nowait()
+            except queue.Empty:
+                _asker = None
+                return
+            if call.given_up:
+                continue  # its caller went on without it: never made late
+            _current = call
+        try:
+            call.value = call.work()
+        except BaseException as exc:  # noqa: BLE001 - handed to the caller
+            call.error = exc
+        with _asking:
+            if _current is call:
+                _current = None
+            late = call.given_up
+        if late and call.error is None:
+            # It answers again (unlocked at last): what it refused while it
+            # didn't may be asked again. What this call brought is let go.
+            with _lock:
+                _refused.clear()
+        call.done.set()
+
+
+def _ask(work: Callable[[], Any]) -> Any:
+    """`work()` on the keychain's own thread: what it returned or raised, or
+    NotAnswering when it hasn't answered in ANSWER_SECONDS, or a call before
+    it is still waiting for an answer."""
+    global _asker
+    call = _Call(work)
+    with _asking:
+        if _current is not None and _current.given_up:
+            raise NotAnswering()
+        _calls.put(call)
+        if _asker is None:
+            _asker = BackgroundThread(target=_answer, args=(_calls,), name="keychain")
+            _asker.start()
+    if not call.done.wait(ANSWER_SECONDS):
+        with _asking:
+            call.given_up = True
+        if not call.done.is_set():
+            raise NotAnswering()
+    if call.error is not None:
+        raise call.error
+    return call.value
 
 
 def _keyring() -> Any:
@@ -144,19 +257,29 @@ def _keyring() -> Any:
 
 
 def use_backend(backend: Any) -> None:
-    """Put another backend in place (tests: never the real keychain)."""
-    global _backend, _problem
-    _backend, _problem = backend, None
+    """Put another backend in place (tests: never the real keychain). A call
+    the last one still hasn't answered is left to it."""
+    global _backend, _problem, _calls, _asker, _current
+    with _asking:
+        _backend, _problem = backend, None
+        _calls, _asker, _current = queue.SimpleQueue(), None, None
     forget()
 
 
 def problem() -> str | None:
-    """Why no keychain can be used here, or None when one can. Asked once a
-    process: the Secret Service's answer opens a connection each time."""
+    """Why no keychain can be used here, or None when one can (or may: one
+    that doesn't answer). Asked once a process: the Secret Service's answer
+    opens a connection each time."""
     global _problem
     if _problem is None:
         try:
-            priority = _keyring().priority
+            priority = _ask(lambda: _keyring().priority)
+        except NotAnswering:
+            # There, but not answering: each key's own call then fails at
+            # once and says so, leaving that key where it was (a key known
+            # to be in the keychain stays there, never written out to the
+            # file). Not remembered: once it answers, it is asked again.
+            return None
         except Exception as exc:  # noqa: BLE001 - any backend failure is reportable
             _problem = (f"no system keychain was found ({exc})",)
         else:
@@ -194,10 +317,13 @@ def read(slot: str, root: Path | None) -> str | None:
     """The key, or None when the keychain has none. Raises KeychainError."""
     name = account(slot, root)
     try:
-        value = _keyring().get_password(SERVICE, name)
+        value = _ask(lambda: _keyring().get_password(SERVICE, name))
+    except KeychainError:
+        raise
     except Exception as exc:  # noqa: BLE001 - keyring raises many kinds
         raise KeychainError(str(exc) or type(exc).__name__) from exc
     with _lock:
+        _refused.clear()  # it answers: what it refused may be asked again
         if value is None:
             _absent.add(name)
         else:
@@ -207,18 +333,29 @@ def read(slot: str, root: Path | None) -> str | None:
 
 
 def write(slot: str, root: Path | None, value: str) -> None:
-    """Raises KeychainError. Nothing is sent when the keychain has it already."""
+    """Raises KeychainError. Nothing is sent when the keychain has it already,
+    nor when it refused this very key this run and hasn't answered anything
+    since (`try_again`): its refusal is raised again at once."""
     name = account(slot, root)
     with _lock:
         if _known.get(name) == value:
             return
+        refused = _refused.get(name)
+        if refused is not None and refused[0] == value:
+            raise KeychainError(refused[1])
     try:
-        _keyring().set_password(SERVICE, name, value)
-    except Exception as exc:  # noqa: BLE001
-        raise KeychainError(str(exc) or type(exc).__name__) from exc
+        _ask(lambda: _keyring().set_password(SERVICE, name, value))
+    except Exception as exc:  # noqa: BLE001 - keyring raises many kinds
+        why = str(exc) or type(exc).__name__
+        with _lock:
+            _refused[name] = (value, why)
+        if isinstance(exc, KeychainError):
+            raise
+        raise KeychainError(why) from exc
     with _lock:
         _known[name] = value
         _absent.discard(name)
+        _refused.pop(name, None)
 
 
 def remove(slot: str, root: Path | None) -> None:
@@ -226,10 +363,18 @@ def remove(slot: str, root: Path | None) -> None:
     name = account(slot, root)
     with _lock:
         _known.pop(name, None)
+        _refused.pop(name, None)
     try:
-        _keyring().delete_password(SERVICE, name)
+        _ask(lambda: _keyring().delete_password(SERVICE, name))
     except Exception:  # noqa: BLE001, S110 - absent already, or unreachable
         pass
+
+
+def try_again() -> None:
+    """The author saved Settings: a write the keychain refused earlier this
+    run is asked again at the next save, once."""
+    with _lock:
+        _refused.clear()
 
 
 def forget() -> None:
@@ -237,6 +382,7 @@ def forget() -> None:
     with _lock:
         _known.clear()
         _absent.clear()
+        _refused.clear()
 
 
 # Not a key the author types: tor made it, and only Phone devices… → New

@@ -129,3 +129,164 @@ def test_a_process_ends_with_a_pools_thread_still_at_work():
         timeout=30,
     )
     assert printed.strip() == "left"
+
+
+# --- the keychain -----------------------------------------------------------------------
+
+
+class _Silent:
+    """A keychain that asks for its password and gets no answer until
+    `answer` is set (keyring's unlock prompt, which waits for good)."""
+
+    priority = 5
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.answer = threading.Event()
+        self.asked: list[str] = []
+        self.silent = {"get_password", "set_password", "delete_password"}
+
+    def _wait(self, what: str) -> None:
+        self.asked.append(what)
+        if what in self.silent:
+            self.answer.wait(30)
+
+    def get_password(self, service, name):
+        self._wait("get_password")
+        return self.inner.get_password(service, name)
+
+    def set_password(self, service, name, value):
+        self._wait("set_password")
+        self.inner.set_password(service, name, value)
+
+    def delete_password(self, service, name):
+        self._wait("delete_password")
+        self.inner.delete_password(service, name)
+
+
+@pytest.fixture
+def silent_keychain(memory_keychain, monkeypatch):
+    from sealedlore.storage import keychain
+
+    monkeypatch.setattr(keychain, "ANSWER_SECONDS", 0.3)
+    silent = _Silent(memory_keychain)
+    keychain.use_backend(silent)
+    yield silent
+    silent.answer.set()
+    deadline = time.monotonic() + 5
+    while keychain._asker is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def _keyed_config():
+    from sealedlore.models.config import Config, ProviderConfig
+
+    return Config(
+        providers=[
+            ProviderConfig(name="default", base_url="https://nano-gpt.com/api/v1", api_key="sk-1")
+        ],
+        active_provider_name="default",
+    )
+
+
+def test_a_keychain_that_doesnt_answer_is_given_up_on_and_then_not_waited_for(silent_keychain):
+    from sealedlore.storage import keychain
+
+    began = time.monotonic()
+    with pytest.raises(keychain.KeychainError, match="didn't answer"):
+        keychain.read("provider:default", None)
+    assert time.monotonic() - began < 1.5
+    # Still waiting for its password: the next call doesn't wait behind it.
+    began = time.monotonic()
+    with pytest.raises(keychain.NotAnswering):
+        keychain.read("embeddings", None)
+    assert time.monotonic() - began < 0.2
+    assert silent_keychain.asked == ["get_password"], "nothing more was put to it"
+    # Answered at last: it is asked again as before, and what the call given
+    # up brought is never used.
+    silent_keychain.answer.set()
+    deadline = time.monotonic() + 5
+    while keychain._current is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not keychain.known("provider:default", None)
+    silent_keychain.silent.clear()
+    assert keychain.read("embeddings", None) is None
+
+
+def test_settings_load_with_a_silent_keychain_and_lose_no_key(silent_keychain, tmp_path):
+    """Before the window shows, the keys are read: a keychain waiting for its
+    password held the app off the screen for good."""
+    from sealedlore.storage import keychain
+    from sealedlore.storage.repository import load_config_or_recover, save_config
+
+    silent_keychain.silent.clear()
+    save_config(_keyed_config(), root=tmp_path)
+    keychain.forget()
+    silent_keychain.silent.add("get_password")
+    began = time.monotonic()
+    config, notice = load_config_or_recover(root=tmp_path)
+    assert time.monotonic() - began < 1.5
+    assert config.providers[0].api_key == ""
+    assert "didn't answer" in notice and "Unlock it" in notice
+    # Saved meanwhile: the key stays listed and in the keychain.
+    save_config(config, root=tmp_path)
+    assert "provider:default" in config.keychain_slots
+    assert ("SealedLore", keychain.account("provider:default", tmp_path)) in (
+        silent_keychain.inner.store
+    )
+
+
+def test_a_write_it_didnt_answer_is_not_asked_again_at_every_save(silent_keychain, tmp_path):
+    """The window saves after nearly everything: each save waited on the
+    keychain's prompt again."""
+    import json
+
+    from sealedlore.storage import keychain
+    from sealedlore.storage.repository import save_config
+
+    def written() -> dict:
+        return json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+
+    config = _keyed_config()
+    began = time.monotonic()
+    save_config(config, root=tmp_path)
+    assert time.monotonic() - began < 1.5
+    assert written()["providers"][0]["api_key"] == "sk-1", "kept in the file this time"
+    assert "didn't answer" in keychain.last_problem
+    asked = len(silent_keychain.asked)
+    began = time.monotonic()
+    for _ in range(3):
+        save_config(config, root=tmp_path)
+    assert time.monotonic() - began < 0.5
+    assert len(silent_keychain.asked) == asked, "nothing more was put to it"
+    # Unlocked at last: the next save moves the key out of the file.
+    silent_keychain.silent.clear()
+    silent_keychain.answer.set()
+    deadline = time.monotonic() + 5
+    while keychain._current is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    save_config(config, root=tmp_path)
+    assert written()["providers"][0]["api_key"] == ""
+    assert written()["keychain_slots"] == ["provider:default"]
+
+
+def test_a_refused_write_is_not_asked_again_until_it_answers(memory_keychain, tmp_path):
+    from sealedlore.storage import keychain
+    from sealedlore.storage.repository import save_config
+
+    asked: list[str] = []
+
+    def refuse(*args):
+        asked.append("set")
+        raise RuntimeError("Prompt dismissed")
+
+    memory_keychain.set_password = refuse
+    config = _keyed_config()
+    for _ in range(4):
+        save_config(config, root=tmp_path)
+        assert "Prompt dismissed" in keychain.last_problem
+    assert asked == ["set"]
+    # Settings saved: asked once more.
+    keychain.try_again()
+    save_config(config, root=tmp_path)
+    assert asked == ["set", "set"]
