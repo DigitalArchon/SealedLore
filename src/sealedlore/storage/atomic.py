@@ -18,6 +18,7 @@ on one line. Other processes are kept out by the data folder's lock
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -33,7 +34,59 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO
 
-_LOCK = threading.Lock()
+# One lock a file (`_held`), not one for every file of the app's: a story's
+# save fsyncs, and a picture, a backup, a card exported to a folder of the
+# author's (which may be a network share) all waited behind any other write,
+# the window's config.json among them, on its thread. Two writes to one file
+# still go one at a time.
+_LOCKS_LOCK = threading.Lock()
+_LOCKS: dict[str, list[Any]] = {}  # path → [its lock, how many hold or wait for it]
+# The temp files being written now, by path: `sweep_temps` leaves them.
+_WRITING: set[str] = set()
+
+
+@contextmanager
+def _held(*paths: Path) -> Iterator[None]:
+    """Each path's own lock, taken in one order (two at once never wait on
+    each other), for as long as the block runs."""
+    keys = sorted({os.path.abspath(path) for path in paths})
+    with _LOCKS_LOCK:
+        entries = []
+        for key in keys:
+            entry = _LOCKS.setdefault(key, [threading.Lock(), 0])
+            entry[1] += 1
+            entries.append((key, entry))
+    taken = []
+    try:
+        for _key, entry in entries:
+            entry[0].acquire()
+            taken.append(entry)
+        yield
+    finally:
+        for entry in reversed(taken):
+            entry[0].release()
+        with _LOCKS_LOCK:
+            for key, entry in entries:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    del _LOCKS[key]
+
+
+def _writing(path: Path, add: bool) -> None:
+    with _LOCKS_LOCK:
+        if add:
+            _WRITING.add(os.path.abspath(path))
+        else:
+            _WRITING.discard(os.path.abspath(path))
+
+
+def _let_go() -> bool:
+    """Whether the thread asking was let go of (`threads.let_go_of`): a job
+    the window couldn't stop in time, whose writes are dropped."""
+    from sealedlore.threads import let_go_here
+
+    return let_go_here()
+
 
 # Deeper than anything SealedLore keeps nests: a card's own JSON is taken to
 # 100 levels (tavern_cards.MAX_NESTING), and sits a few levels down in a
@@ -309,21 +362,27 @@ def atomic_stream(path: Path) -> Iterator[BinaryIO]:
     what is too big to make in memory first (a story backup holds the whole
     log and every picture). An error in the block leaves `path` as it was,
     and the temp file is removed. Readable by its owner alone."""
+    if _let_go():
+        yield io.BytesIO()  # a job let go of writes nothing
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=TEMP_SUFFIX, dir=path.parent)
     tmp_path = Path(tmp_name)
+    _writing(tmp_path, True)
     try:
         with os.fdopen(fd, "wb", buffering=_COPY_PIECE) as handle:
             yield handle
             if DURABLE:
                 handle.flush()
                 os.fsync(handle.fileno())
-        with _LOCK:
+        with _held(path):
             replace(tmp_path, path)
             _KNOWN.pop(os.path.abspath(path), None)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+    finally:
+        _writing(tmp_path, False)
     if DURABLE:
         sync_folder(path.parent)
 
@@ -342,25 +401,28 @@ def sweep_temps(folder: Path, *, recursive: bool = True) -> list[Path]:
     a power cut before the swap), removed; which.
 
     Only for a process holding the data folder's lock (storage/folder_lock.py),
-    so no other process is writing there, and under the writers' lock, so
-    nothing here is: every temp file found was left by a writer gone. Our own
+    so no other process is writing there; one this process is writing now
+    (`_WRITING`) is left: every other temp file found was left by a writer
+    gone. Our own
     are told by `TEMP_SUFFIX`; older versions' by the file they stood in
     for, there beside them (`p.png.tmp`, `nodes.json.bak.tmp`,
     `story.json.k3j4h5g6.tmp`), except among a card's own files, which keep
     the names the card gave them ("notes" and "notes.tmp" may both be the
     card's). Any other file is left alone."""
     removed: list[Path] = []
-    with _LOCK:
-        found = folder.rglob("*.tmp") if recursive else folder.glob("*.tmp")
-        for path in found:
-            if not _left_by_a_write(path, among_card_files=_card_file(folder, path)):
+    found = folder.rglob("*.tmp") if recursive else folder.glob("*.tmp")
+    for path in found:
+        with _LOCKS_LOCK:
+            if os.path.abspath(path) in _WRITING:
                 continue
-            try:
-                if path.is_file() and not path.is_symlink():
-                    path.unlink()
-                    removed.append(path)
-            except OSError:
-                continue  # in use, or not ours to remove: left for next time
+        if not _left_by_a_write(path, among_card_files=_card_file(folder, path)):
+            continue
+        try:
+            if path.is_file() and not path.is_symlink():
+                path.unlink()
+                removed.append(path)
+        except OSError:
+            continue  # in use, or not ours to remove: left for next time
     return removed
 
 
@@ -416,12 +478,15 @@ def _write_atomic(
     (`_unchanged`), nor its backup moved on: the backup stays the version
     before the last change. Returns the bytes' digest."""
     digest = hashlib.sha256(data).digest()
-    with _LOCK:
+    if _let_go():
+        return digest  # a job let go of writes nothing
+    with _held(path):
         if _unchanged(path, digest, mode):
             return digest
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=TEMP_SUFFIX, dir=path.parent)
         tmp_path = Path(tmp_name)
+        _writing(tmp_path, True)
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
@@ -437,6 +502,8 @@ def _write_atomic(
             tmp_path.unlink(missing_ok=True)
             _KNOWN.pop(os.path.abspath(path), None)
             raise
+        finally:
+            _writing(tmp_path, False)
         if DURABLE:
             sync_folder(path.parent)
         try:
@@ -532,7 +599,9 @@ def append_jsonl(path: Path, record: Any) -> None:
     short (no newline after it) gets one first: written straight on, the
     record would join that half line and be lost with it to every reader."""
     line = utf8(json.dumps(record, ensure_ascii=False) + "\n")
-    with _LOCK:
+    if _let_go():
+        return  # a job let go of writes nothing
+    with _held(path):
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = open_private(path, os.O_RDWR | os.O_APPEND)
         with os.fdopen(fd, "r+b", buffering=0) as handle:
@@ -551,11 +620,13 @@ def append_jsonl_file(path: Path, source: Path) -> None:
     stands, byte for byte: a story's log copied with the story. A piece at a
     time, never held whole (read and appended record by record, a 54 MB log
     took 0.7 s and 240 MB, and a line that wasn't JSON was dropped without a
-    word), and under the writers' lock, so that no record being appended to
+    word), and under both files' locks, so that no record being appended to
     either is caught half written. A last line a crash cut short in `path`
     is ended first, as `append_jsonl` ends one; one in `source` is copied as
     it is, and the next record appended ends it."""
-    with _LOCK:
+    if _let_go():
+        return  # a job let go of writes nothing
+    with _held(path, source):
         try:
             reader = open(source, "rb")
         except FileNotFoundError:

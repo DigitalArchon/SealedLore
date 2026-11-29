@@ -143,6 +143,31 @@ def collect_young() -> bool:
     return True
 
 
+# The threads let go of (`let_go_of`), by ident: whatever they still write
+# is dropped (storage/atomic.py asks `let_go_here`).
+_let_go: set[int] = set()
+
+
+def let_go_of(ident: int | None) -> None:
+    """The thread `ident` is let go of: a job a Stop or a Close couldn't end
+    in time, left to finish (or to the process's end) on its own. Nothing it
+    writes from now on reaches the disk, so nothing it brings back is saved."""
+    if ident is not None:
+        with _lock:
+            _let_go.add(ident)
+
+
+def let_go_here() -> bool:
+    """Whether the thread asking has been let go of."""
+    return threading.get_ident() in _let_go
+
+
+def forget_let_go(ident: int | None) -> None:
+    """The thread `ident` has ended: its ident may be another's next."""
+    with _lock:
+        _let_go.discard(ident)
+
+
 class BackgroundThread(threading.Thread):
     """A `threading.Thread` that is counted while it lives (see the module's
     note). Built and used exactly as one."""

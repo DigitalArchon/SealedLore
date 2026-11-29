@@ -898,3 +898,74 @@ def test_a_stop_ends_the_wait_for_the_lore_pick(tmp_path, story, cast):
     list(session._finish_lore_pick(pick))
     assert time.monotonic() - began < 1.5
     gate.set()
+
+
+# --- writes ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stuck_write(monkeypatch, tmp_path):
+    """A write to `slow.json` that hangs as it is swapped in (a folder of the
+    author's on a share that has gone, a disk that stalls in its fsync)."""
+    from sealedlore.storage import atomic
+
+    gate = threading.Event()
+    inside = threading.Event()
+    replacing = atomic.replace
+    slow = tmp_path / "slow.json"
+
+    def replace(source, target):
+        if Path(target) == slow:
+            inside.set()
+            gate.wait(30)
+        replacing(source, target)
+
+    monkeypatch.setattr(atomic, "replace", replace)
+    thread = threading.Thread(target=atomic.atomic_write_json, args=(slow, {"a": 1}), daemon=True)
+    thread.start()
+    assert inside.wait(5)
+    yield slow
+    gate.set()
+    thread.join(5)
+
+
+def test_a_write_that_hangs_holds_up_no_other_file(stuck_write, tmp_path):
+    """One lock for every write of the app's, held through each fsync: a
+    card exported to a share that had gone held the window's next save of
+    config.json, on its thread."""
+    from sealedlore.storage.atomic import append_jsonl, atomic_write_json
+
+    began = time.monotonic()
+    atomic_write_json(tmp_path / "config.json", {"b": 2})
+    append_jsonl(tmp_path / "api_log.jsonl", {"c": 3})
+    assert time.monotonic() - began < 1
+
+
+def test_a_temp_file_being_written_is_never_swept(stuck_write, tmp_path):
+    from sealedlore.storage.atomic import TEMP_SUFFIX, sweep_temps
+
+    writing = [p for p in tmp_path.iterdir() if p.name.endswith(TEMP_SUFFIX)]
+    assert writing, "the write under way has its temp file"
+    sweep_temps(tmp_path)
+    assert all(p.exists() for p in writing)
+
+
+def test_a_thread_let_go_of_writes_nothing(tmp_path):
+    from sealedlore import threads
+    from sealedlore.storage.atomic import append_jsonl, atomic_write_bytes, atomic_write_json
+
+    def late() -> None:
+        threads.let_go_of(threading.get_ident())
+        try:
+            atomic_write_json(tmp_path / "story.json", {"late": True})
+            atomic_write_bytes(tmp_path / "picture.png", b"png")
+            append_jsonl(tmp_path / "api_log.jsonl", {"late": True})
+        finally:
+            threads.forget_let_go(threading.get_ident())
+
+    thread = threading.Thread(target=late)
+    thread.start()
+    thread.join(5)
+    assert list(tmp_path.iterdir()) == []
+    atomic_write_json(tmp_path / "story.json", {"now": True})
+    assert (tmp_path / "story.json").exists(), "only that thread's writes are dropped"
