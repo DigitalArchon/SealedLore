@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from sealedlore.call_log import CALLS
+from sealedlore.engine import background
 from sealedlore.engine.archival import (
     PathSplit,
     build_summary_messages,
@@ -320,6 +321,9 @@ def _stale(price: ModelPrice) -> bool:
 # a long story or a lowered budget can legitimately take several chunks at
 # once — the cap is against runaway spending, not against a deep catch-up.
 MAX_AUTO_ARCHIVE_ROUNDS = 8
+# How long closing a story waits, at most, for the jobs still out in the
+# background (`close`): all of them together, on the window's thread.
+CLOSE_WAIT_SECONDS = 2.0
 # The notes kept under one message (`_kept_notice`): the latest, a retake
 # or a resent turn can repeat its warnings.
 MAX_NOTES = 6
@@ -5420,20 +5424,33 @@ class StorySession(
             return
         save_story_bundle(self.bundle_to_save(), root=self.root)
 
-    def close(self, *, wait_seconds: float = 5.0) -> None:
+    def close(self, *, wait_seconds: float = CLOSE_WAIT_SECONDS) -> None:
         """Before the story is left (another opened, the window closed).
 
         Chapters and merges written in the background are paid for whether
         or not a turn ever adopts them; without this they were abandoned on
         their daemon threads and the API log, the story's cost record, never
-        saw them. A job still out gets `wait_seconds` to finish (on the GUI
-        thread, so switching stories passes 0: a chapter takes ~40s, and the
-        wait mostly froze the window), then whatever it has is logged as not
-        adopted.
+        saw them. The jobs still out share `wait_seconds` to finish (on the
+        GUI thread, so switching stories passes 0: a chapter takes ~40s, and
+        the wait mostly froze the window), all of them together: it was five
+        seconds for each in turn, some 25 at quit. Then every call still out
+        is stopped (engine/background.py), and whatever each job has is
+        logged as not adopted.
         """
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+
+        def left() -> float:
+            return max(0.0, deadline - time.monotonic())
+
+        jobs = [self._archive_job, self._merge_job, self._rebuild_job, self._condense_job]
+        for waiting in jobs:
+            if waiting is not None:
+                waiting.done.wait(left())
+        for waiting in jobs:
+            if waiting is not None and not waiting.done.is_set():
+                background.stop(waiting.clients)
         job = self._archive_job
         if job is not None:
-            job.done.wait(wait_seconds)
             self._archive_job = None
             reason = "not adopted: the story was closed"
             for chapter in job.chapters:
@@ -5448,7 +5465,6 @@ class StorySession(
                 self._log_dropped("story_suggestions", job.suggest, reason)
         merge = self._merge_job
         if merge is not None:
-            merge.done.wait(wait_seconds)
             self._merge_job = None
             log_ref = self._log(
                 "merge_request",
@@ -5476,16 +5492,12 @@ class StorySession(
                         "dropped": "not adopted: the story was closed",
                     },
                 )
-        rebuild = self._rebuild_job
-        if rebuild is not None:
-            rebuild.done.wait(wait_seconds)
+        if self._rebuild_job is not None:
             self._drop_rebuild("not adopted: the story was closed")
-        condensing = self._condense_job
-        if condensing is not None:
-            condensing.done.wait(wait_seconds)
+        if self._condense_job is not None:
             self._drop_condensing("not adopted: the story was closed")
         # The lore's vectors made ahead: stopped, and what was made kept.
-        self._drop_lore_vectors(wait_seconds)
+        self._drop_lore_vectors(left())
         if self._memory_pictures is not None:
             # A memory-only chat's pictures go with it.
             self._memory_pictures.close()

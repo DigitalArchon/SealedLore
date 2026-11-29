@@ -692,3 +692,110 @@ def _attestation_for_test():
     from tests.test_private import _attestation
 
     return _attestation()
+
+
+# --- background jobs ----------------------------------------------------------------------
+
+
+class _Stalled:
+    """A detached client whose calls never come back until cancelled (an
+    endpoint that stalls, trickling, inside each read's timeout)."""
+
+    def __init__(self) -> None:
+        self.cancelled = threading.Event()
+        self.closed = False
+
+    def complete(self, request):
+        from sealedlore.providers.base import StreamCancelled
+
+        self.cancelled.wait(30)
+        raise StreamCancelled()
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+
+    def build_payload(self, request):
+        return {"model": request.model}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_a_background_call_has_a_limit(monkeypatch):
+    from sealedlore.engine import background
+    from sealedlore.providers.base import ChatRequest, ProviderError
+
+    stalled = _Stalled()
+    began = time.monotonic()
+    with pytest.raises(ProviderError, match="no reply within"):
+        background.complete_within(stalled, ChatRequest(model="m", messages=[]), 0.2)
+    assert stalled.cancelled.is_set() and time.monotonic() - began < 1.5
+
+
+def test_a_stalled_background_job_ends_and_frees_its_slot(monkeypatch, tmp_path, story, cast):
+    """Its slot stayed taken until the story was closed: nothing else of its
+    kind could start meanwhile."""
+    from sealedlore.engine import background
+    from sealedlore.engine.session import StorySession
+    from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+    from sealedlore.models.config import Config
+    from sealedlore.providers.mock import MockChatProvider
+    from sealedlore.storage.repository import StoryBundle
+
+    monkeypatch.setattr(background, "CALL_SECONDS", 0.3)
+
+    class Detaching(MockChatProvider):
+        def detached(self):
+            return _Stalled()
+
+    session = StorySession(
+        StoryBundle(story=story, cast=cast),
+        Config(),
+        Detaching(["ok"]),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+    )
+    assert session.start_condensing([cast[0]])
+    job = session._condense_job
+    assert job.done.wait(5)
+    assert "no reply within" in job.items[0].error
+    session.adopt_condensed()
+    assert session._condense_job is None, "free for the next"
+
+
+def test_closing_a_story_waits_for_its_background_jobs_together_and_stops_the_rest(
+    tmp_path, story, cast
+):
+    """Five seconds for each job in turn, on the window's thread: some 25 at
+    quit, and what was still out went on."""
+    from sealedlore.engine.session import CLOSE_WAIT_SECONDS, StorySession
+    from sealedlore.engine.session_archival import _ArchiveJob
+    from sealedlore.engine.session_cast import _CondenseJob
+    from sealedlore.engine.session_merge import _MergeJob
+    from sealedlore.engine.session_rebuild import _RebuildJob
+    from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+    from sealedlore.models.config import Config
+    from sealedlore.providers.base import ChatRequest
+    from sealedlore.providers.mock import MockChatProvider
+    from sealedlore.storage.repository import StoryBundle
+
+    session = StorySession(
+        StoryBundle(story=story, cast=cast),
+        Config(),
+        MockChatProvider(["ok"]),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+    )
+    clients = [_Stalled() for _ in range(4)]
+    request = ChatRequest(model="m", messages=[])
+    session._archive_job = _ArchiveJob(chapters=[], scan=None, clients=[clients[0]])
+    session._merge_job = _MergeJob(
+        run_ids=[], contents=[], request=request, model="m", clients=[clients[1]]
+    )
+    session._rebuild_job = _RebuildJob(items=[], clients=[clients[2]])
+    session._condense_job = _CondenseJob(items=[], clients=[clients[3]])
+    began = time.monotonic()
+    session.close()
+    assert time.monotonic() - began < CLOSE_WAIT_SECONDS + 1
+    assert all(client.cancelled.is_set() for client in clients), "every call still out stopped"
+    assert session._archive_job is None and session._merge_job is None

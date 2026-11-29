@@ -19,6 +19,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from sealedlore.engine import background
 from sealedlore.engine.archival import (
     build_merge_messages,
     plan_merge,
@@ -44,6 +45,8 @@ class _MergeJob:
     reply: tuple[str, Any] | None = None
     error: str | None = None
     done: threading.Event = field(default_factory=threading.Event)
+    # Its detached client: stopped when the story is left (engine/background.py).
+    clients: list[Any] = field(default_factory=list)
 
 
 class MergeRuntime:
@@ -82,10 +85,11 @@ class MergeRuntime:
             return False
         job = self._merge_job_for(run)
         side = make_client()
+        job.clients = [side]
 
         def call() -> None:
             try:
-                job.reply = side.complete(job.request)
+                job.reply = background.complete_within(side, job.request)
             except Exception as exc:  # noqa: BLE001 - reported at adoption
                 job.error = str(exc) or type(exc).__name__
             finally:

@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from sealedlore.engine import background as calls
 from sealedlore.engine.card_condense import (
     CONDENSE_LEAST_WORDS,
     CONDENSE_MAX_TOKENS,
@@ -60,6 +61,8 @@ class _Condense:
 class _CondenseJob:
     items: list[_Condense]
     done: threading.Event = field(default_factory=threading.Event)
+    # Its detached client: stopped when the story is left (engine/background.py).
+    clients: list[Any] = field(default_factory=list)
 
 
 class CastRuntime:
@@ -176,7 +179,10 @@ class CastRuntime:
             try:
                 for item in items:
                     try:
-                        item.reply = provider.complete(item.request)
+                        if provider is client:
+                            item.reply = calls.complete_within(provider, item.request)
+                        else:
+                            item.reply = provider.complete(item.request)
                     except Exception as exc:  # noqa: BLE001 - reported at adoption
                         item.error = str(exc) or type(exc).__name__
             finally:
@@ -186,6 +192,7 @@ class CastRuntime:
         if client is None:
             run(self.provider)
             return True
+        job.clients = [client]
 
         def background() -> None:
             try:

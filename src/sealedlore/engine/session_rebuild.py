@@ -24,6 +24,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from sealedlore.engine import background
 from sealedlore.engine.archival import (
     build_merge_messages,
     build_summary_messages,
@@ -69,6 +70,8 @@ class _Rebuild:
 class _RebuildJob:
     items: list[_Rebuild]
     done: threading.Event = field(default_factory=threading.Event)
+    # Its detached client: stopped when the story is left (engine/background.py).
+    clients: list[Any] = field(default_factory=list)
 
 
 class RebuildRuntime:
@@ -171,6 +174,7 @@ class RebuildRuntime:
         merged_from = {item.summary_id: list(by_id[item.summary_id].merged_from) for item in items}
         job = _RebuildJob(items=items)
         client = self.provider.detached()
+        job.clients = [client]
 
         def run() -> None:
             written: dict[str, str] = {}
@@ -215,7 +219,7 @@ class RebuildRuntime:
                         purpose="merge_request" if item.is_part else "summary_request",
                     )
                     try:
-                        item.reply = client.complete(item.request)
+                        item.reply = background.complete_within(client, item.request)
                     except Exception as exc:  # noqa: BLE001 - reported at adoption
                         item.error = str(exc) or type(exc).__name__
                         continue

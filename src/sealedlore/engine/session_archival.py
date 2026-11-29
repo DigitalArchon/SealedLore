@@ -28,6 +28,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from sealedlore.engine import background
 from sealedlore.engine.archival import (
     build_summary_messages,
     characters_in,
@@ -92,6 +93,8 @@ class _ArchiveJob:
     done: threading.Event = field(default_factory=threading.Event)
     ready: list[_Chapter] = field(default_factory=list)
     error: str | None = None
+    # Its detached clients: stopped when the story is left (engine/background.py).
+    clients: list[Any] = field(default_factory=list)
 
 
 def plan_chunks(
@@ -251,6 +254,7 @@ class ArchivalRuntime:
         chat = self.story.chat
         use_ledger = self.config.story_ledger and not chat
         clients = [self.provider.detached(), self.provider.detached()]
+        job.clients = clients
 
         def run() -> None:
             """Each chapter's summary and ledger side by side, one chapter after another:
@@ -642,7 +646,7 @@ class ArchivalRuntime:
 
 def _call(client, call: _Call) -> None:  # noqa: ANN001
     try:
-        call.reply = client.complete(call.request)
+        call.reply = background.complete_within(client, call.request)
     except ProviderError as exc:
         call.error = str(exc)
     except Exception as exc:  # noqa: BLE001 - a background call must never escape
