@@ -4327,11 +4327,17 @@ together again only while `config.json` still has that address. Taking the
 password out of the address takes it out of the keychain. An address is
 never shown with its password, in a message or by the command line. A key
 the keychain can't give back is never deleted: when it is locked, the key
-is looked for again at the next start. SealedLore gives the keychain two
-seconds to answer: one that is locked and waiting for its password (a prompt
-you don't answer, or one nobody sees) is taken as locked rather than waited
-for, so the window still opens, and a key it didn't take stays in
-`config.json` until it answers again or you save Settings. When the keychain answers that it has
+is looked for again at the next start. SealedLore never asks a locked
+keychain for its password by itself: the start says it is locked (unlock it,
+with your desktop's KDE Wallet Manager or Passwords and Keys, and start
+SealedLore again), and only saving Settings, or a command you type, asks for
+it, once. A password prompt stays on the screen until it is answered, after
+SealedLore has gone too, so one raised at every start would pile up.
+SealedLore gives the keychain two seconds to answer: one that is locked and
+waiting for its password (a prompt you don't answer, or one nobody sees) is
+taken as locked rather than waited for, so the window still opens, and a key
+it didn't take stays in `config.json` until it answers again or you save
+Settings. When the keychain answers that it has
 no such key (deleted outside SealedLore), the app says so at every start
 until you enter it again in Settings; for an endpoint that needs no key any
 more, save Settings with the field left blank and it stops asking. A key

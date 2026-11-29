@@ -236,6 +236,133 @@ def test_settings_load_with_a_silent_keychain_and_lose_no_key(silent_keychain, t
     )
 
 
+class _Prompting(_Silent):
+    """keyring's Secret Service backend over a collection that is `locked`:
+    any call then raises the desktop's unlock prompt (`prompts`), which stays
+    up, queued behind the others, after the app has given up on it and quit
+    (KDE Wallet, GNOME Keyring), and waits for its password (`answer`).
+    keychain._state, standing in for the Locked property, says what `locked`
+    is (the `prompting` fixture): neither prompts."""
+
+    def __init__(self, inner) -> None:
+        super().__init__(inner)
+        self.silent = set()
+        self.locked = True
+        self.prompts: list[str] = []
+
+    def _wait(self, what: str) -> None:
+        self.asked.append(what)
+        if self.locked:
+            self.prompts.append(what)
+            self.answer.wait(30)
+            self.locked = False
+
+
+@pytest.fixture
+def prompting(memory_keychain, monkeypatch):
+    from sealedlore.storage import keychain
+
+    monkeypatch.setattr(keychain, "ANSWER_SECONDS", 0.3)
+    ring = _Prompting(memory_keychain)
+    keychain.use_backend(ring)
+    monkeypatch.setattr(
+        keychain,
+        "_state",
+        lambda b: (
+            (keychain.LOCKED if b.locked else keychain.OPEN) if b is ring else keychain.UNKNOWN
+        ),
+    )
+    yield ring
+    ring.answer.set()
+    deadline = time.monotonic() + 5
+    while keychain._asker is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_the_start_and_the_saves_after_it_raise_no_unlock_prompt(prompting, tmp_path):
+    """The start read the keys, and a read of a locked KDE Wallet raised its
+    unlock prompt, which stayed after the app had given up on it and quit: one
+    for every start, one after another. Nor does the move of an older file's
+    keys, a save made by itself once the window is up."""
+    from sealedlore.storage import keychain
+    from sealedlore.storage.repository import load_config_or_recover, save_config
+
+    prompting.locked = False
+    save_config(_keyed_config(), root=tmp_path)
+    keychain.forget()
+    prompting.locked, prompting.prompts = True, []
+    began = time.monotonic()
+    config, notice = load_config_or_recover(root=tmp_path)
+    assert time.monotonic() - began < 0.3 and prompting.prompts == []
+    assert config.providers[0].api_key == ""
+    assert "couldn't be read (it is locked). Unlock it and restart" in notice
+    config.providers[0].api_key = "sk-typed-elsewhere"
+    save_config(config, root=tmp_path)  # a save after anything but Settings
+    assert prompting.prompts == []
+    assert keychain.last_problem == "the keychain refused the key (it is locked)"
+
+
+def test_settings_saved_asks_for_the_password_once(prompting, tmp_path):
+    from sealedlore.storage import keychain
+    from sealedlore.storage.repository import save_config
+
+    config = _keyed_config()
+    began = time.monotonic()
+    with keychain.users_own():  # as Settings' Save, and a command in a terminal
+        save_config(config, root=tmp_path)
+        assert keychain.last_problem and "asks for its password" in keychain.last_problem
+        with pytest.raises(keychain.Unlocking):
+            keychain.read("embeddings", tmp_path)
+    assert time.monotonic() - began < 1 and prompting.prompts == ["set_password"], "never a second"
+    prompting.answer.set()  # its password given
+    deadline = time.monotonic() + 5
+    while keychain._current is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    keychain.try_again()
+    save_config(config, root=tmp_path)
+    assert "provider:default" in config.keychain_slots and keychain.last_problem is None
+
+
+def test_whether_the_keychain_is_locked_is_asked_without_unlocking_it(monkeypatch):
+    import secretstorage
+    from keyring.backends import SecretService
+    from secretstorage.exceptions import ItemNotFoundException
+
+    from sealedlore.storage import keychain
+
+    asked = []
+
+    class Bus:
+        def close(self):
+            asked.append("closed")
+
+    class Collection:
+        locked = True
+
+        def __init__(self, bus, path):
+            asked.append(path)
+            if path == "/gone":
+                raise ItemNotFoundException("No such object")
+
+        def is_locked(self):
+            return Collection.locked
+
+        def unlock(self):
+            raise AssertionError("never asked to unlock")
+
+    monkeypatch.setattr(secretstorage, "dbus_init", Bus)
+    monkeypatch.setattr(secretstorage, "Collection", Collection)
+    backend = SecretService.Keyring()
+    assert keychain._state(backend) == keychain.LOCKED
+    assert asked == [keychain.DEFAULT_COLLECTION, "closed"]
+    Collection.locked = False
+    assert keychain._state(backend) == keychain.OPEN
+    backend.preferred_collection = "/gone"
+    assert keychain._state(backend) == keychain.NONE
+    asked.clear()
+    assert keychain._state(_Silent(None)) == keychain.UNKNOWN and asked == []
+
+
 def test_a_write_it_didnt_answer_is_not_asked_again_at_every_save(silent_keychain, tmp_path):
     """The window saves after nearly everything: each save waited on the
     keychain's prompt again."""

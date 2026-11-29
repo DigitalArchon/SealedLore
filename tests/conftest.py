@@ -473,6 +473,22 @@ def _no_network():
 
 
 @pytest.fixture(autouse=True)
+def no_secret_service(monkeypatch):
+    """Never ask the desktop's own Secret Service whether it is locked
+    (keychain._state): xvfb and offscreen hide windows only, the session bus is
+    still the real one. A test asks a stand-in of its own."""
+    try:
+        import secretstorage
+    except ImportError:
+        return
+
+    def no_bus(*a, **k):
+        raise secretstorage.exceptions.SecretServiceNotAvailableException("not in tests")
+
+    monkeypatch.setattr(secretstorage, "dbus_init", no_bus)
+
+
+@pytest.fixture(autouse=True)
 def memory_keychain():
     from sealedlore.storage import keychain
 

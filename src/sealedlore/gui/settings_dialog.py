@@ -3485,7 +3485,12 @@ class SettingsDialog(QDialog):
     def _write(self) -> bool:
         """Every field into the settings, once what they hold is checked and the
         questions about keys asked: True when written, False (the problem said
-        on its page) when not."""
+        on its page) when not. The author's own doing: a locked keychain is
+        asked for its password here (keychain.users_own), once."""
+        with keychain.users_own():
+            return self._write_fields()
+
+    def _write_fields(self) -> bool:
         endpoints = self._endpoints_as_typed()
         embed_url = self.embed_base_url.text().strip()
         try:

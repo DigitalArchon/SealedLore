@@ -6044,7 +6044,10 @@ class MainWindow(
         controls brought up to date. On Save and Close, and on Save, which keeps
         the dialog open."""
         if self._may_save_settings():
-            save_config(self.config, root=self.root)
+            # the author's own doing: a locked keychain is asked for its password
+            # here, once (keychain.users_own), and never by a save after anything else
+            with keychain.users_own():
+                save_config(self.config, root=self.root)
         if keychain.last_problem and self.config.key_storage == "keychain":
             self.statusBar().showMessage(
                 f"API keys are in config.json for now: {keychain.last_problem}.", 20000

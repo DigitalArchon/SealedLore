@@ -1122,17 +1122,20 @@ WRITERS = frozenset(
 
 
 def run_command(args: argparse.Namespace) -> int:
-    if args.func not in WRITERS:
-        return int(args.func(args))
-    try:
-        lock = folder_lock.hold(args.data_dir)
-    except folder_lock.FolderInUse as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    try:
-        return int(args.func(args))
-    finally:
-        lock.release()
+    # A command typed in a terminal is the author's own doing: a locked keychain
+    # is asked for its password, once (keychain.users_own).
+    with keychain.users_own():
+        if args.func not in WRITERS:
+            return int(args.func(args))
+        try:
+            lock = folder_lock.hold(args.data_dir)
+        except folder_lock.FolderInUse as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        try:
+            return int(args.func(args))
+        finally:
+            lock.release()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
