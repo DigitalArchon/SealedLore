@@ -13,7 +13,7 @@ serves both.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -22,8 +22,14 @@ import httpx
 from sealedlore.call_log import CALLS, EMBEDDINGS, plain_protection
 from sealedlore.models.config import EmbeddingProviderConfig
 from sealedlore.models.node import Usage
-from sealedlore.providers.base import ProviderError, checked_key, stated_cost, stated_count
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.base import (
+    ProviderError,
+    StreamCancelled,
+    checked_key,
+    stated_cost,
+    stated_count,
+)
+from sealedlore.providers.http import make_client, reply_json, shut_when
 from sealedlore.providers.privacy import EMBEDDINGS_WAY_OUT, plain_refusal
 
 
@@ -39,6 +45,23 @@ class EmbeddingBackend(Protocol):
     """What retrieval needs from an embeddings endpoint."""
 
     def embed(self, texts: Sequence[str], *, as_query: bool = False) -> EmbeddingResult: ...
+
+
+def embed_or_stop(
+    backend: EmbeddingBackend,
+    texts: Sequence[str],
+    *,
+    as_query: bool = False,
+    stopped: Callable[[], bool] | None = None,
+) -> EmbeddingResult:
+    """`backend.embed(texts)`, ended by `stopped` where the backend can be
+    (`stoppable`: its request's socket shut down at once, StreamCancelled);
+    otherwise as it is, `stopped` asked before it begins."""
+    if stopped is not None and getattr(backend, "stoppable", False):
+        return backend.embed(texts, as_query=as_query, stopped=stopped)  # type: ignore[call-arg]
+    if stopped is not None and stopped():
+        raise StreamCancelled()
+    return backend.embed(texts, as_query=as_query)
 
 
 def build_embedding_payload(
@@ -123,10 +146,17 @@ class OpenAICompatibleEmbeddings:
         self._client = client
         self._owns_client = client is None
 
+    # A Stop reaches it (`embed(stopped=)`): `embed_or_stop`.
+    stoppable = True
+
     def _get_client(self) -> httpx.Client:
         if self._client is None:
             self._client = make_client(
-                self.config.base_url, timeout=httpx.Timeout(self.config.timeout_seconds)
+                self.config.base_url,
+                timeout=httpx.Timeout(self.config.timeout_seconds),
+                # A fresh connection per request, as the chat client keeps, so
+                # each one's socket is seen opening and a Stop can shut it.
+                limits=httpx.Limits(max_keepalive_connections=0),
             )
         return self._client
 
@@ -152,8 +182,18 @@ class OpenAICompatibleEmbeddings:
             headers["Authorization"] = f"Bearer {checked_key(self.config.api_key, 'embeddings')}"
         return headers
 
-    def embed(self, texts: Sequence[str], *, as_query: bool = False) -> EmbeddingResult:
-        """Embed a batch, in order, prefixed if the model wants it."""
+    def embed(
+        self,
+        texts: Sequence[str],
+        *,
+        as_query: bool = False,
+        stopped: Callable[[], bool] | None = None,
+    ) -> EmbeddingResult:
+        """Embed a batch, in order, prefixed if the model wants it. `stopped`,
+        asked before each request and while it is out (its socket shut down
+        the moment it says so), ends it: StreamCancelled. A Stop reached no
+        embedding before: a lorebook's ran on to the end of each request, and
+        a turn's waited out its timeout."""
         if not texts:
             return EmbeddingResult(vectors=(), model=self.config.model, dimensions=0)
 
@@ -164,8 +204,10 @@ class OpenAICompatibleEmbeddings:
         usage = Usage()
         size = max(self.config.batch_size, 1)
         for start in range(0, len(prepared), size):
+            if stopped is not None and stopped():
+                raise StreamCancelled()
             batch = prepared[start : start + size]
-            body = self._post(batch)
+            body = self._post(batch, stopped)
             vectors.extend(parse_embedding_response(body, expected=len(batch)))
             usage = _add_usage(usage, body.get("usage"))
 
@@ -176,7 +218,9 @@ class OpenAICompatibleEmbeddings:
             usage=usage,
         )
 
-    def _post(self, batch: Sequence[str]) -> dict[str, Any]:
+    def _post(
+        self, batch: Sequence[str], stopped: Callable[[], bool] | None = None
+    ) -> dict[str, Any]:
         # Never to an end-to-end encrypted endpoint, nor one of Chutes' TEE
         # models (providers/privacy.py): the text to embed would go to it in
         # the clear.
@@ -199,7 +243,7 @@ class OpenAICompatibleEmbeddings:
             protection=plain_protection(self.endpoint),
         )
         try:
-            body = self._sent(payload)
+            body = self._sent(payload, stopped)
         except Exception as exc:
             CALLS.finish(call, "failed", detail=str(exc).splitlines()[0] if str(exc) else "")
             raise
@@ -214,10 +258,17 @@ class OpenAICompatibleEmbeddings:
         )
         return body
 
-    def _sent(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _sent(
+        self, payload: dict[str, Any], stopped: Callable[[], bool] | None = None
+    ) -> dict[str, Any]:
         try:
-            response = self._get_client().post(self.endpoint, json=payload, headers=self._headers())
+            with shut_when(stopped) as extensions:
+                response = self._get_client().post(
+                    self.endpoint, json=payload, headers=self._headers(), extensions=extensions
+                )
         except httpx.HTTPError as exc:
+            if stopped is not None and stopped():
+                raise StreamCancelled() from exc
             raise ProviderError(f"{self.endpoint} unreachable: {exc}") from exc
 
         if response.status_code >= 400:

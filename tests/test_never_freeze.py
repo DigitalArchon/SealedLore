@@ -799,3 +799,102 @@ def test_closing_a_story_waits_for_its_background_jobs_together_and_stops_the_re
     assert time.monotonic() - began < CLOSE_WAIT_SECONDS + 1
     assert all(client.cancelled.is_set() for client in clients), "every call still out stopped"
     assert session._archive_job is None and session._merge_job is None
+
+
+# --- embeddings and the lore pick ---------------------------------------------------------
+
+
+def _embeddings_here(port: int):
+    from sealedlore.models.config import EmbeddingProviderConfig
+    from sealedlore.providers.embeddings import OpenAICompatibleEmbeddings
+
+    return OpenAICompatibleEmbeddings(
+        EmbeddingProviderConfig(base_url=f"http://127.0.0.1:{port}/v1", model="bge-m3")
+    )
+
+
+def test_a_stop_shuts_an_embedding_request_down_at_once():
+    """Embeddings had no cancel: a turn embedding its query waited out the
+    request's timeout, and a lorebook's embedding each request's."""
+    from sealedlore.providers.base import StreamCancelled
+
+    silent = _SilentServer()
+    stop = threading.Event()
+    backend = _embeddings_here(silent.port)
+    thread, outcome = _in_thread(lambda: backend.embed(["a", "b"], stopped=stop.is_set))
+    try:
+        assert silent.accepted.wait(10)
+        began = time.monotonic()
+        stop.set()
+        thread.join(5)
+        assert not thread.is_alive() and time.monotonic() - began < 2
+        assert isinstance(outcome.get("error"), StreamCancelled)
+    finally:
+        silent.close()
+        backend.close()
+
+
+def test_a_stop_ends_embedding_in_batches_with_what_was_done_kept(tmp_path, story, cast):
+    from sealedlore.engine import session_recall
+    from sealedlore.engine.session import StorySession
+    from sealedlore.engine.session_recall import EmbeddingStopped
+    from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+    from sealedlore.models.config import Config
+    from sealedlore.providers.mock import MockChatProvider
+    from sealedlore.storage.repository import StoryBundle
+
+    silent = _SilentServer()
+    session = StorySession(
+        StoryBundle(story=story, cast=cast),
+        Config(),
+        MockChatProvider(["ok"]),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+        embeddings=_embeddings_here(silent.port),
+    )
+    stop = threading.Event()
+    texts = ["word " * session_recall.EMBED_BATCH_TOKENS for _ in range(4)]  # a batch each
+    thread, outcome = _in_thread(lambda: session.embed_in_batches(texts, stopped=stop.is_set))
+    try:
+        assert silent.accepted.wait(10)
+        began = time.monotonic()
+        stop.set()
+        thread.join(5)
+        assert not thread.is_alive() and time.monotonic() - began < 2
+        assert isinstance(outcome.get("error"), EmbeddingStopped)
+        assert outcome["error"].vectors == {}
+    finally:
+        silent.close()
+
+
+def test_a_stop_ends_the_wait_for_the_lore_pick(tmp_path, story, cast):
+    """Waited for up to a minute after the passage, out of Stop's reach."""
+    from types import SimpleNamespace
+
+    from sealedlore.engine.session import StorySession
+    from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+    from sealedlore.models.config import Config
+    from sealedlore.models.node import Node
+    from sealedlore.providers.mock import MockChatProvider
+    from sealedlore.storage.repository import StoryBundle
+
+    session = StorySession(
+        StoryBundle(story=story, cast=cast),
+        Config(),
+        MockChatProvider(["ok"]),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+    )
+    gate = threading.Event()
+    pick_thread = threading.Thread(target=gate.wait, args=(30,), daemon=True)
+    pick_thread.start()
+    pick = SimpleNamespace(
+        thread=pick_thread,
+        request=None,
+        node=Node(kind="assistant", speaker_id="narrator", content="x"),
+    )
+    threading.Timer(0.2, session.provider.cancel).start()
+    began = time.monotonic()
+    list(session._finish_lore_pick(pick))
+    assert time.monotonic() - began < 1.5
+    gate.set()

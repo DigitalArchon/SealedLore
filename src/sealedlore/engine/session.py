@@ -324,6 +324,8 @@ MAX_AUTO_ARCHIVE_ROUNDS = 8
 # How long closing a story waits, at most, for the jobs still out in the
 # background (`close`): all of them together, on the window's thread.
 CLOSE_WAIT_SECONDS = 2.0
+# How often a wait a job makes on a thread of its own looks for its Stop.
+STOP_POLL_SECONDS = 0.1
 # The notes kept under one message (`_kept_notice`): the latest, a retake
 # or a resent turn can repeat its warnings.
 MAX_NOTES = 6
@@ -1484,7 +1486,25 @@ class StorySession(
         if pick.thread is None:
             self._run_lore_pick(pick, self.provider, False)
         else:
-            pick.thread.join(LORE_PICK_WAIT_SECONDS)
+            # Waited for up to LORE_PICK_WAIT_SECONDS, and no longer than a
+            # Stop: it was the whole minute, the worker unable to take its
+            # Stop until the wait was over.
+            waited_until = time.monotonic() + LORE_PICK_WAIT_SECONDS
+            while pick.thread.is_alive() and time.monotonic() < waited_until:
+                pick.thread.join(STOP_POLL_SECONDS)
+                if self.stop_pressed():
+                    break
+            if pick.thread.is_alive() and self.stop_pressed():
+                if pick.request is not None:
+                    self._log(
+                        "lore_pick_request",
+                        {
+                            "node_id": pick.node.id,
+                            "payload": self.provider.build_payload(pick.request),
+                            "stopped": True,
+                        },
+                    )
+                return
             if pick.thread.is_alive():
                 # The call is out and will be paid for; its reply arrives to
                 # nobody. The request at least is on record.
@@ -1591,7 +1611,8 @@ class StorySession(
         job embedded the same entries. With whether any of `entries` is still
         being made: the turn never waits for it."""
         leave, making = self.take_lore_vectors_made()
-        vectors = self.ensure_lore_vectors(leave=leave)
+        # A Stop ends the embedding (the turn stops with it), keeping what was made.
+        vectors = self.ensure_lore_vectors(leave=leave, stopped=self.stop_pressed)
         return vectors, any(entry.id in making and entry.id not in vectors for entry in entries)
 
     def _turn_ranking(

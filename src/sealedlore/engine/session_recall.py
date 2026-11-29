@@ -27,6 +27,7 @@ from sealedlore.engine.retrieval import content_hash, cosine_scores
 from sealedlore.models.embedding import EmbeddingCacheEntry
 from sealedlore.models.node import Node
 from sealedlore.providers.base import ProviderError, StreamCancelled
+from sealedlore.providers.embeddings import embed_or_stop
 
 RECALL_KIND = "recall"
 # What one embeddings request may hold, by estimate (see `embed_in_batches`).
@@ -59,7 +60,10 @@ class RecallRuntime:
         self._query_vectors = memo
         key = (query, model)
         if key not in memo:
-            result = self.embeddings.embed([query], as_query=True)
+            # Stop ends it: the turn it is for stops with it.
+            result = embed_or_stop(
+                self.embeddings, [query], as_query=True, stopped=self.stop_pressed
+            )
             if not result.vectors:
                 return None
             if len(memo) > 8:
@@ -147,8 +151,9 @@ class RecallRuntime:
         One at a time, a 320-entry lorebook was some twenty requests and most
         of a minute before its story's first turn (Nov 20 2026).
 
-        `stopped` is asked before each request: once it says so, no more are
-        sent and `EmbeddingStopped` carries what was done. Stop never reached
+        `stopped` is asked before each request and while each is out (the
+        endpoint's client shuts its socket down: `embed_or_stop`): once it
+        says so, no more are sent and `EmbeddingStopped` carries what was done. Stop never reached
         the embeddings before, so a lorebook's embedding ran on to its end
         after Stop, and quitting meanwhile waited for all of it (the author,
         Nov 21 2026)."""
@@ -157,27 +162,34 @@ class RecallRuntime:
 
         def one(numbered: tuple[int, list[str]]) -> None:
             number, chunk = numbered
-            if stopped is not None and stopped():
-                return
-            done[number] = list(self.embeddings.embed(chunk).vectors)
+            try:
+                done[number] = list(embed_or_stop(self.embeddings, chunk, stopped=stopped).vectors)
+            except StreamCancelled:
+                if stopped is None or not stopped():
+                    raise
 
         if len(batches) <= 1:
             for numbered in enumerate(batches):
                 one(numbered)
         else:
-            from sealedlore.threads import thread_pool
+            from sealedlore.threads import Stopped, thread_pool
 
-            with thread_pool(min(EMBED_AT_ONCE, len(batches))) as pool:
-                list(pool.map(one, enumerate(batches)))
-        if len(done) < len(batches):
+            try:
+                with thread_pool(min(EMBED_AT_ONCE, len(batches))) as pool:
+                    list(pool.map(one, enumerate(batches), stopped=stopped))
+            except Stopped:
+                pass  # what is done is kept; the requests out are shut down
+        # Those still out are let go of: nothing they bring later is used.
+        finished = dict(done)
+        if len(finished) < len(batches):
             kept: dict[int, tuple[float, ...]] = {}
             first = 0
             for number, chunk in enumerate(batches):
-                for offset, vector in enumerate(done.get(number, ())):
+                for offset, vector in enumerate(finished.get(number, ())):
                     kept[first + offset] = vector
                 first += len(chunk)
             raise EmbeddingStopped(kept)
-        return [vector for number in range(len(batches)) for vector in done[number]]
+        return [vector for number in range(len(batches)) for vector in finished[number]]
 
     def _recall_vectors(self, items: Sequence[RecallItem]) -> dict[str, tuple[float, ...]]:
         """Embed what isn't cached yet; return item id -> vector."""
@@ -192,7 +204,9 @@ class RecallRuntime:
         hashes = {item.id: content_hash(recall_embedding_text(item)) for item in items}
         pending = [item for item in items if (hashes[item.id], model) not in cache]
         if pending:
-            vectors = self.embed_in_batches([recall_embedding_text(i) for i in pending])
+            vectors = self.embed_in_batches(
+                [recall_embedding_text(i) for i in pending], stopped=self.stop_pressed
+            )
             for item, vector in zip(pending, vectors, strict=True):
                 row = EmbeddingCacheEntry(
                     content_hash=hashes[item.id],
