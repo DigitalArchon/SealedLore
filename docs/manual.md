@@ -444,6 +444,20 @@ running and closes, and so does a `sealedlore` command that writes (all but
 in the data folder; the system lets go of it when SealedLore closes, however
 it closes.
 
+**Nothing waits for long.** Stop and Cancel give the window back within a
+few seconds, and closing the window ends SealedLore, whatever is still at
+work. Closing during a response stops it and closes as soon as it has
+stopped; a job that can't take its Stop within three seconds (one waiting on
+a disk or a network share that has gone, say) is let go of: the window
+closes, nothing that job would still save is saved, and the story stays as
+it was last saved. A progress dialog's Stop does the same: after three
+seconds of "Stopping…" it goes, and the job is let go of. Files you choose
+on a network share (an import, an export, a plot file and its pictures) are
+read and written without the window waiting on the share, with a Cancel
+while it takes long, and a share that hasn't answered in ten seconds counts
+as gone. A call made in the background (a chapter, a merge, condensed cards)
+is stopped once it has been out ten minutes.
+
 **Settings** (File → Settings…, Ctrl+,) lists its pages down the left in
 groups: **Connection** (Endpoints, Models), **Writing** (Generation, Context,
 Lore), **Pictures** (Images, Video) and **Privacy** (Private, Phone). Each page says
@@ -4294,7 +4308,8 @@ model and cost alone, like the rest.
   computer.
 - **On first run from a source or pip install**, `tiktoken` downloads its
   token vocabulary from OpenAI's public file store; the AppImage bundles it.
-  No data about you is sent.
+  No data about you is sent. The download is given half a minute; until it
+  is in (or if it fails) token counts are approximate.
 
 On disk: settings are in `config.json` in the data folder (Help → About
 SealedLore shows where). API keys are kept in the system keychain (GNOME
@@ -4312,7 +4327,11 @@ together again only while `config.json` still has that address. Taking the
 password out of the address takes it out of the keychain. An address is
 never shown with its password, in a message or by the command line. A key
 the keychain can't give back is never deleted: when it is locked, the key
-is looked for again at the next start. When the keychain answers that it has
+is looked for again at the next start. SealedLore gives the keychain two
+seconds to answer: one that is locked and waiting for its password (a prompt
+you don't answer, or one nobody sees) is taken as locked rather than waited
+for, so the window still opens, and a key it didn't take stays in
+`config.json` until it answers again or you save Settings. When the keychain answers that it has
 no such key (deleted outside SealedLore), the app says so at every start
 until you enter it again in Settings; for an endpoint that needs no key any
 more, save Settings with the field left blank and it stops asking. A key

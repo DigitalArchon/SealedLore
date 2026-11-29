@@ -144,6 +144,15 @@ every turn pay full price.
   an attestation, a picture being drawn) runs through
   `gui/workers.run_detached` on a daemon thread and hands its result back with
   `post`; never a QThread, which would be destroyed running when the app quits.
+- **Nothing waits without a limit, and the window never waits on anything
+  that can.** The keychain is asked through `storage/keychain.py`, which
+  gives it two seconds; a pool is `threads.thread_pool` (daemon threads: a
+  `ThreadPoolExecutor`'s are joined as Python ends); a file the author chose
+  is read and written through `gui/user_files.py`, which keeps a network
+  share off the window's thread; a call no Stop's socket shutdown reaches
+  takes a `stopped` and polls it. A job that can't take its Stop in
+  `workers.LET_GO_MS` is let go of (`workers.let_go`): its writes are
+  dropped, and the process ends without it (`gui/app.py` `_leave`).
 - **Text from outside is never HTML** (`gui/plain_text.py`). Every label is
   plain text unless set to `Qt.RichText` on purpose (then escape what it
   holds), message boxes included, and every tooltip set with `setToolTip` is

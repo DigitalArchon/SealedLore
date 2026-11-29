@@ -81,6 +81,13 @@ from playing with them:
   [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b2)
   list everything).
 
+- **Nothing freezes it any more**: Stop and Cancel give the window back
+  within seconds, closing always ends SealedLore (a second start no longer
+  says it is already running), a locked keychain is given two seconds, and
+  files on a network share that has gone are given ten, never the window's
+  thread (the manual's
+  [Running the app](docs/manual.md#running-the-app) says how).
+
 What versions 2 and 3 brought is in [CHANGELOG.md](CHANGELOG.md), and every
 release's notes are on the
 [releases page](https://github.com/DigitalArchon/SealedLore/releases).
