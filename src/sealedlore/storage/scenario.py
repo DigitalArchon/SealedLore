@@ -19,9 +19,10 @@ from sealedlore.models.story import Story, StorySetup
 from sealedlore.models.supporting import SupportingCast
 from sealedlore.storage.atomic import (
     NumberTooLong,
-    atomic_write_json,
+    atomic_write_bytes,
     loads,
     nests_deeper,
+    utf8,
     whole_characters,
 )
 from sealedlore.storage.image_meta import MetadataError, strip_metadata, stripped_or_same
@@ -230,6 +231,12 @@ def write_scenario(path: Path, scenario: Scenario) -> None:
     """A scenario is made to be shared: every picture goes with its hidden
     data removed, and one that can't have it removed stops the export.
     Raises ScenarioError."""
+    atomic_write_bytes(path, scenario_bytes(scenario))
+
+
+def scenario_bytes(scenario: Scenario) -> bytes:
+    """The file `write_scenario` writes, as bytes: for a folder on a network
+    share, written there off the window's thread (gui/user_files.py)."""
     files: dict[str, str] = {}
     for relative, text in scenario.reference_files.items():
         try:
@@ -247,7 +254,7 @@ def write_scenario(path: Path, scenario: Scenario) -> None:
         character.forget_own_model()
     data = shared.model_dump()
     data["reference_files"] = files
-    atomic_write_json(path, data)
+    return utf8(json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def read_scenario(path: Path) -> Scenario:

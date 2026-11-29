@@ -9,7 +9,9 @@ and difficulty) live in the composer's second row, per §10.
 from __future__ import annotations
 
 import html
+import os
 import sys
+import tempfile
 import traceback
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
@@ -196,6 +198,7 @@ from sealedlore.storage.archive import (
     ARCHIVE_SUFFIX,
     ArchiveError,
     file_format,
+    format_of,
     read_archive,
     restore_archive,
     write_archive,
@@ -225,6 +228,7 @@ from sealedlore.storage.scenario import (
     bundle_from_scenario,
     fresh_playthrough,
     read_scenario,
+    scenario_bytes,
     scenario_from_bundle,
     write_scenario,
 )
@@ -1646,6 +1650,41 @@ class MainWindow(
         path, _ = file_dialogs.open_file_name(self, title, str(Path.home()), filters)
         if not path:
             return
+        if user_files.remote(path) and Path(path).suffix.lower() != PLOT_SUFFIX:
+            self._import_from_share(Path(path))
+            return
+        self._import_file_at(path)
+
+    def _import_from_share(self, path: Path) -> None:
+        """File → Import… of a file on a network share: read once, off the
+        window's thread (gui/user_files.py), and then told apart and imported
+        from what was read, never from the share. Every look at it was on the
+        window's thread: a story backup on a share cut a moment before froze
+        the window for 82 seconds as its kind was told (Windows 11 lab, Nov 29
+        2026), before its own import, which read it off the thread, began. A
+        backup is imported from the bytes (a memory-only chat's comes back
+        with nothing written here); anything else from a copy in a private
+        temporary folder, removed after. A plot file reads itself off the
+        thread, with the pictures beside it (`_import_plot_file`)."""
+        try:
+            raw = user_files.read_bytes(path, parent=self)
+        except user_files.Cancelled:
+            return
+        except OSError as exc:
+            self._warn_plain("Could not import", f"{path}: {exc}")
+            return
+        if format_of(raw) == ARCHIVE_FORMAT:
+            self._import_archive(path, raw=raw)
+            return
+        with tempfile.TemporaryDirectory(
+            prefix="sealedlore-import-", ignore_cleanup_errors=True
+        ) as folder:
+            here = Path(folder) / path.name
+            here.write_bytes(raw)
+            self._import_file_at(str(here))
+
+    def _import_file_at(self, path: str) -> None:
+        """Import the file at `path` as whatever it turns out to be."""
         suffix = Path(path).suffix.lower()
         # A picture or a zip is never one of SealedLore's own JSON files.
         kind = (
@@ -2023,7 +2062,17 @@ class MainWindow(
             path += SCENARIO_SUFFIX
         try:
             files = reference_files(self.session.bundle, self.root)
-            write_scenario(Path(path), scenario_from_bundle(self.session.bundle, files))
+            scenario = scenario_from_bundle(self.session.bundle, files)
+            if user_files.remote(path):
+                # Off the window's thread: written on the window's, a scenario
+                # for a share cut a moment before froze it for 83 seconds
+                # (Windows 11 lab, Nov 29 2026).
+                user_files.write_bytes(Path(path), scenario_bytes(scenario), parent=self)
+            else:
+                write_scenario(Path(path), scenario)
+        except user_files.Cancelled:
+            self.statusBar().showMessage("The scenario wasn't written", 6000)
+            return
         except OSError as exc:
             self._warn_plain("Could not export scenario", f"{path}: {exc.strerror or exc}")
             return
@@ -3232,10 +3281,12 @@ class MainWindow(
             parent=self,
         )
 
-    def _import_archive(self, path: Path) -> None:
+    def _import_archive(self, path: Path, *, raw: bytes | None = None) -> None:
+        """A story backup into a new story; `raw`, its bytes read already."""
         try:
             # Read off the window's thread when it is on a network share.
-            raw = user_files.read_bytes(path, parent=self) if user_files.remote(path) else None
+            if raw is None and user_files.remote(path):
+                raw = user_files.read_bytes(path, parent=self)
         except user_files.Cancelled:
             return
         except OSError as exc:
@@ -3299,17 +3350,25 @@ class MainWindow(
         if not path:
             return
         subtitle = (f"The current {'part' if story.chat else 'chapter'}") if chapter_only else None
+        text = render_markdown(
+            story.title,
+            nodes,
+            self.session.cast,
+            subtitle=subtitle,
+            user_name=markdown_user_name(story, self.session.cast),
+        )
         try:
-            path.write_text(
-                render_markdown(
-                    story.title,
-                    nodes,
-                    self.session.cast,
-                    subtitle=subtitle,
-                    user_name=markdown_user_name(story, self.session.cast),
-                ),
-                encoding="utf-8",
-            )
+            if user_files.remote(path):
+                # Off the window's thread, and never a copy here first (a
+                # chat kept in memory only), with the lines this system's
+                # own text files end with, as `write_text` writes them.
+                data = text.replace("\n", os.linesep).encode("utf-8")
+                user_files.write_bytes(path, data, parent=self)
+            else:
+                path.write_text(text, encoding="utf-8")
+        except user_files.Cancelled:
+            self.statusBar().showMessage("Nothing was exported", 6000)
+            return
         except OSError as exc:
             self._warn_plain("Could not export", f"{path}: {exc.strerror or exc}")
             return

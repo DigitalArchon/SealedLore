@@ -81,6 +81,7 @@ def test_with_nothing_left_behind_the_app_ends_as_it_always_has():
 
 # --- a Stop or a Close gives the window back in seconds -----------------------------------
 
+import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -318,6 +319,112 @@ def test_a_drag_over_the_board_never_looks_at_a_file_on_a_share(app, monkeypatch
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile("/mnt/nas/ada.png"), QUrl.fromLocalFile("/mnt/nas/a.txt")])
     assert cast_board.picture_files(mime) == [Path("/mnt/nas/ada.png")]
+
+
+def _never_opened_here(monkeypatch, folder: Path) -> None:
+    """Any file under `folder` opened on the window's thread fails the test:
+    on a share that has gone, that open waits as long as the share does."""
+    import builtins
+    import io
+
+    real, real_os = io.open, os.open
+
+    def here(file) -> None:
+        inside = isinstance(file, (str, os.PathLike)) and str(file).startswith(str(folder))
+        if inside and threading.current_thread() is threading.main_thread():
+            raise AssertionError(f"{file} opened on the window's thread")
+
+    def guarded(file, *args, **kwargs):
+        here(file)
+        return real(file, *args, **kwargs)
+
+    def guarded_os(file, *args, **kwargs):
+        here(file)
+        return real_os(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", guarded)
+    monkeypatch.setattr(builtins, "open", guarded)
+    monkeypatch.setattr(os, "open", guarded_os)
+
+
+def test_file_import_never_opens_a_file_on_a_share_on_the_windows_thread(
+    app, tmp_path: Path, monkeypatch
+):
+    """Windows 11 lab, Nov 29 2026: File → Import… of a story backup on a
+    share cut a moment before froze the window for 82 seconds, telling its
+    kind from its first bytes on the window's thread before the import that
+    reads it off the thread began. A backup, and a card, from a share."""
+    import json
+
+    from sealedlore.gui import file_dialogs
+    from sealedlore.models.story import Story
+    from sealedlore.storage import disk
+    from sealedlore.storage.archive import write_archive
+    from sealedlore.storage.repository import StoryBundle
+
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    backup = nas / "harbor.sealedlore-story.json"
+    write_archive(backup, StoryBundle(story=Story(title="Glass Harbor")), [], {})
+    card = nas / "ada.json"
+    card.write_text(
+        json.dumps(
+            {
+                "spec": "chara_card_v2",
+                "spec_version": "2.0",
+                "data": {"name": "Ada Vell", "description": "A lighthouse keeper."},
+            }
+        ),
+        encoding="utf-8",
+    )
+    window = _window(tmp_path)
+    window.show()
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: str(path).startswith(str(nas)))
+    _never_opened_here(monkeypatch, nas)
+    chosen = [str(backup)]
+    monkeypatch.setattr(file_dialogs, "open_file_name", lambda *a, **k: (chosen.pop(0), ""))
+    window.import_file()
+    assert window.session.story.title.startswith("Glass Harbor")
+    chosen.append(str(card))
+    window.import_file()
+    assert any(c.name == "Ada Vell" for c in window._kept())
+    assert not list(Path(tempfile.gettempdir()).glob("sealedlore-import-*")), "the copy is gone"
+    window.close()
+
+
+def test_a_scenario_or_markdown_export_to_a_share_is_written_off_the_windows_thread(
+    app, tmp_path: Path, monkeypatch
+):
+    """Windows 11 lab, Nov 29 2026: Export as scenario to a mapped drive
+    whose share had been cut a moment before froze the window for 83
+    seconds; Export as Markdown wrote on the window's thread the same way."""
+    from sealedlore.gui import file_dialogs
+    from sealedlore.gui.main_window import MainWindow
+    from sealedlore.models.story import Story
+    from sealedlore.storage import disk
+    from sealedlore.storage.repository import StoryBundle, save_story_bundle
+    from sealedlore.storage.scenario import read_scenario
+    from tests.conftest import make_exchange
+
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    nodes = make_exchange(2)
+    nodes[-1].content = "The fog came in over Glass Harbor."
+    story = Story(title="Hellsville", active_leaf_id=nodes[-1].id)
+    save_story_bundle(StoryBundle(story=story, nodes=nodes), root=tmp_path / "data")
+    window = MainWindow(root=tmp_path / "data", use_mock=True)
+    window.open_story(story.id)
+    window.show()
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: str(path).startswith(str(nas)))
+    _never_opened_here(monkeypatch, nas)
+    chosen = [str(nas / "harbor.sealedlore-scenario.json"), str(nas / "harbor.md")]
+    monkeypatch.setattr(file_dialogs, "save_file_name", lambda *a, **k: (chosen.pop(0), ""))
+    window.export_scenario()
+    window.export_markdown(chapter_only=False)
+    window.close()
+    monkeypatch.undo()
+    assert read_scenario(nas / "harbor.sealedlore-scenario.json").title == "Hellsville"
+    assert "Glass Harbor" in (nas / "harbor.md").read_text(encoding="utf-8")
 
 
 def test_a_listing_that_never_comes_is_given_up_on(app, monkeypatch):

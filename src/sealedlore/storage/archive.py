@@ -67,8 +67,17 @@ def file_format(path: Path) -> str | None:
     archive are both `.json`, and nothing in a file dialog tells them apart.
     """
     try:
-        data = loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return format_of(Path(path).read_bytes())
+    except OSError:
+        return None
+
+
+def format_of(raw: bytes) -> str | None:
+    """`file_format` of a file's bytes, read already (one on a network share
+    is read off the window's thread, gui/user_files.py)."""
+    try:
+        data = loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         # Not text (a picture, a zip), nested past any file of ours, or
         # holding a number no file of ours has: not one of ours.
         return None
