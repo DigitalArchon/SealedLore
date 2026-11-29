@@ -684,6 +684,7 @@ def _deepest(text):
 
 
 HYPRLAND_MOST = 4 * 1024 * 1024     # the most of Hyprland's answer read
+HYPRLAND_SECONDS = 1.0              # the longest it is waited for, all of it (main loop)
 
 
 def _hyprland_place(parent):
@@ -698,13 +699,20 @@ def _hyprland_place(parent):
     instance = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
     if not os.path.isabs(runtime) or not instance or "/" in instance or instance in (".", ".."):
         return None
+    # All of it within HYPRLAND_SECONDS, not each step: a compositor that trickled its
+    # answer out a piece at a time held the chooser, on the main loop, as long as it liked.
+    deadline = time.monotonic() + HYPRLAND_SECONDS
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(0.5)
+            connection.settimeout(min(0.5, HYPRLAND_SECONDS))
             connection.connect(os.path.join(runtime, "hypr", instance, ".socket.sock"))
             connection.sendall(b"j/clients")
             answer = b""
             while len(answer) <= HYPRLAND_MOST:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                connection.settimeout(min(0.5, left))
                 piece = connection.recv(65536)
                 if not piece:
                     break
