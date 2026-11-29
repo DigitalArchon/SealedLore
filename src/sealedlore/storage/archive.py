@@ -18,8 +18,9 @@ import binascii
 import json
 import shutil
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
 from pydantic import ValidationError
 
@@ -123,14 +124,17 @@ def write_archive(
     bundle: StoryBundle,
     api_log: Iterable[Any],
     files: Mapping[str, bytes] | None = None,
+    *,
+    opened: Callable[[Path], AbstractContextManager[BinaryIO]] = atomic_stream,
 ) -> None:
     """The backup, written a piece at a time and swapped in whole
-    (`atomic_stream`): exactly the JSON `archive_data` is, indented, but
+    (`atomic_stream`, or `opened`: storage/disk.py `writing` for a folder on
+    a network share): exactly the JSON `archive_data` is, indented, but
     never made in memory. Made whole, the log parsed and every picture as
     base64 in one string, a 57 MB story took 1.1 s and 420 MB. `api_log` is
     read as it is written (`repository.iter_api_log`, or a memory chat's
     own list)."""
-    with atomic_stream(Path(path)) as handle:
+    with opened(Path(path)) as handle:
 
         def put(text: str) -> None:
             handle.write(utf8(text))
@@ -231,10 +235,13 @@ def _items(data: dict[str, Any], section: str, name: str) -> list[Any]:
     return items
 
 
-def read_archive(path: Path) -> tuple[StoryBundle, list[dict[str, Any]]]:
+def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, list[dict[str, Any]]]:
+    """The backup at `path`, or in `raw`, its bytes read already (from a
+    network share, off the window's thread: gui/user_files.py)."""
     name = Path(path).name
     try:
-        data = whole_characters(loads(Path(path).read_text(encoding="utf-8")))
+        text = raw.decode("utf-8") if raw is not None else Path(path).read_text(encoding="utf-8")
+        data = whole_characters(loads(text))
     except OSError as exc:
         raise ArchiveError(f"Couldn't read {path}: {exc.strerror or exc}") from exc
     except NumberTooLong as exc:

@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from sealedlore.engine.looks import look_words
 from sealedlore.engine.plot_md import ParsedPlotFile, PlotProblem
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.image_codec import (
     HEAD_BYTES,
     encoded,
@@ -59,6 +59,9 @@ from sealedlore.storage.picture_store import PictureStore
 MAX_SIDE = 2048
 # Files over this are re-encoded even when small enough in pixels.
 MAX_BYTES = 3 * 1024 * 1024
+# A picture file read from a network share is read whole first (`load_image`):
+# none of any use is larger.
+PICTURE_FILE_MOST = 256 * 1024 * 1024
 KEPT_AS_IS = {".png", ".jpg", ".jpeg", ".webp"}
 THUMB = 88
 PICTURE_FILTER = "Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"
@@ -77,6 +80,15 @@ def load_image(path: Path) -> QImage:
     dialog drew it at half size under a full-size frame). Read as the kind
     of picture its first bytes say it is, never by its name
     (gui/image_codec.py): a null image for anything else."""
+    if user_files.remote(path):
+        # Not opened on this thread: a share that has gone would hold it for
+        # good. Read whole off it (gui/user_files.py), then made a picture.
+        try:
+            image = image_of(user_files.read_bytes(path, limit=PICTURE_FILE_MOST))
+        except (OSError, user_files.Cancelled):
+            return QImage()
+        image.setDevicePixelRatio(1.0)
+        return image
     try:
         with open(path, "rb") as file:
             head = file.read(HEAD_BYTES)
@@ -179,6 +191,18 @@ def picture_bytes(source: Path) -> tuple[bytes, str]:
 
     Raises ValueError when the file isn't a picture Qt can read.
     """
+    if user_files.remote(source):
+        # Read once, off the window's thread (a share may have gone).
+        try:
+            data = user_files.read_bytes(source, limit=PICTURE_FILE_MOST)
+        except user_files.Cancelled as exc:
+            raise ValueError(f"{source.name} wasn't read: cancelled") from exc
+        except OSError as exc:
+            raise ValueError(f"{source.name} couldn't be read: {exc}") from exc
+        image = image_of(data)
+        if image.isNull():
+            raise ValueError(f"{source.name} isn't a picture this app can read")
+        return _prepared(image, data, source.suffix)
     image = load_image(source)
     if image.isNull():
         raise ValueError(f"{source.name} isn't a picture this app can read")

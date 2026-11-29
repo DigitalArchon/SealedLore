@@ -1,0 +1,458 @@
+"""Files of the author's own choosing (an import, an export, a plot file and
+the pictures beside it), on a disk or on a network share that may have gone.
+
+A share that has gone doesn't answer: a read, a write, even a look at
+whether a file is there waits until it does, and in the app's own process
+nothing can end that wait, not even quitting. So which mount a path is on is
+read from what the system answers itself, never from the share (`remote`:
+/proc/self/mountinfo on Linux; on Windows a UNC path or a mapped network
+drive), and a path on a network share (SMB, NFS, or FUSE: gvfs, sshfs,
+rclone, kio-fuse) is read, written or looked at by a Python of its own
+(`_child`), which is ended if it says nothing for SHARE_SECONDS (a share that
+is there answers in a fraction of a second) or if the caller is cancelled
+(`cancel`), and is then given END_SECONDS to go and not waited for after.
+A path on this computer's own disks is read and written as it always was.
+(DA Media Browser's core/disk.py and core/procs.py, Nov 2026.)
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import BinaryIO
+
+from sealedlore.threads import BackgroundThread
+
+# A share that hasn't answered in this long counts as gone.
+SHARE_SECONDS = 10.0
+# How long a remembered folder on a share is given before a file dialog
+# starts somewhere else (`start_folder`): it is asked on the window's thread.
+START_SECONDS = 1.0
+# How long a Python ended for not answering is waited for before it is left.
+END_SECONDS = 2.0
+# How much moves through a pipe at a time.
+_PIECE = 1 << 16
+
+# Filesystems that reach over the network, or through a program (FUSE) that
+# may: a look at them can wait. fuseblk is a local disk through FUSE (NTFS).
+_REMOTE = {
+    "cifs",
+    "smb3",
+    "smbfs",
+    "nfs",
+    "nfs4",
+    "9p",
+    "ceph",
+    "glusterfs",
+    "afs",
+    "davfs",
+    "ncpfs",
+    "autofs",
+    "fuse",
+    "sshfs",
+}
+
+# The child's work: standard library only, isolated (-I -S), so it starts in
+# a few tens of milliseconds and runs nothing of ours.
+_CHILD = r"""
+import json, os, sys
+op, path = sys.argv[1], sys.argv[2]
+out = sys.stdout.buffer
+try:
+    if op == "ask":
+        out.write(json.dumps([os.path.isdir(path), os.path.isdir(os.path.dirname(path)),
+                              os.path.isfile(path)]).encode())
+    elif op == "read":
+        most = int(sys.argv[3])
+        with open(path, "rb") as f:
+            got = 0
+            while True:
+                piece = f.read(65536)
+                if not piece:
+                    break
+                got += len(piece)
+                if most >= 0 and got > most:
+                    sys.stderr.write("too big"); sys.exit(3)
+                out.write(piece); out.flush()
+    elif op == "write":
+        folder = os.path.dirname(path) or "."
+        os.makedirs(folder, exist_ok=True)
+        tmp = os.path.join(folder, "." + os.path.basename(path) + "." + str(os.getpid()) + ".tmp")
+        try:
+            with open(tmp, "wb") as f:
+                while True:
+                    piece = sys.stdin.buffer.read(65536)
+                    if not piece:
+                        break
+                    f.write(piece)
+                    out.write(b"."); out.flush()
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        out.write(b"!")
+except OSError as exc:
+    sys.stderr.write(exc.strerror or str(exc)); sys.exit(2)
+"""
+
+
+class ShareGone(OSError):
+    """The path's share didn't answer in SHARE_SECONDS."""
+
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        super().__init__(
+            f"{Path(path).name or path} didn't answer in {SHARE_SECONDS:g} seconds: it is on a "
+            "network share that may have gone"
+        )
+
+
+class Cancelled(Exception):
+    """The caller gave up (Cancel) before the share answered."""
+
+
+def _unescape(field: str) -> str:
+    # mountinfo writes a space, tab, newline and backslash as octal escapes.
+    return (
+        field.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
+def _mounts(text: str) -> list[tuple[str, str]]:
+    """(mount point, filesystem type) for each line of a mountinfo."""
+    found = []
+    for line in text.splitlines():
+        fields = line.split(" ")
+        try:
+            dash = fields.index("-")
+        except ValueError:
+            continue
+        if len(fields) > dash + 1 and len(fields) > 4:
+            found.append((_unescape(fields[4]), fields[dash + 1]))
+    return found
+
+
+def _remote_on_windows(path: str) -> bool:
+    """A UNC path (\\\\server\\share, \\\\?\\UNC\\…) or a drive Windows says is a
+    network one. Asked of Windows, never of the share."""
+    import ntpath  # noqa: PLC0415 - Windows' own rules, wherever this is asked
+
+    full = os.path.abspath(path) if sys.platform == "win32" else ntpath.normpath(path)
+    if full.startswith(("\\\\", "//")) and not full.startswith(("\\\\?\\", "\\\\.\\")):
+        return True
+    if full.upper().startswith("\\\\?\\UNC\\"):
+        return True
+    drive = ntpath.splitdrive(full)[0]
+    if len(drive) != 2 or drive[1] != ":":
+        return False
+    try:
+        import ctypes  # noqa: PLC0415 - Windows only
+
+        drive_remote = 4
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == drive_remote
+    except Exception:  # noqa: BLE001 - unknown: taken as this computer's own
+        return False
+
+
+def remote(path: str | os.PathLike[str], mountinfo: str | None = None) -> bool:
+    """Whether `path` is on a network share (or a FUSE one): by the mount it
+    is under, read from the system's own table, never from the disk."""
+    if sys.platform == "win32":
+        return _remote_on_windows(str(path))
+    if mountinfo is None:
+        try:
+            with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as handle:
+                mountinfo = handle.read()
+        except OSError:
+            return False
+    full = os.path.normpath(os.path.abspath(str(path)))
+    best, kind = "", ""
+    for point, fstype in _mounts(mountinfo):
+        if (full == point or full.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
+            best, kind = point, fstype
+    family = kind.split(".", 1)[0]
+    return kind != "fuseblk" and (kind in _REMOTE or family in _REMOTE)
+
+
+def _environment() -> dict[str, str]:
+    """The child's environment: nothing of the app's (it is isolated), but
+    what Windows needs to start a Python at all."""
+    if sys.platform != "win32":
+        return {}
+    return {name: os.environ[name] for name in ("SYSTEMROOT", "SystemRoot") if name in os.environ}
+
+
+def _end(proc: subprocess.Popen) -> None:
+    """Kill `proc` and wait END_SECONDS at most: one waiting on a share that
+    has gone can't go until the share answers, and is left (Popen reaps it
+    when it does)."""
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(END_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _child(
+    op: str,
+    path: str | os.PathLike[str],
+    *extra: str,
+    data: bytes | None = None,
+    source: str | os.PathLike[str] | None = None,
+    cancel: threading.Event | None = None,
+    seconds: float | None = None,
+) -> bytes:
+    """What the child doing `op` on `path` printed. Raises ShareGone when it
+    said nothing for `seconds` (SHARE_SECONDS), Cancelled when `cancel` was
+    set, OSError with its words when it failed."""
+    seconds = SHARE_SECONDS if seconds is None else seconds
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", _CHILD, op, str(path), *extra],
+        stdin=subprocess.PIPE if data is not None or source is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_environment(),
+    )
+    heard = [time.monotonic()]
+    pieces: list[bytes] = []
+    done = threading.Event()
+
+    def listen() -> None:
+        try:
+            while True:
+                piece = proc.stdout.read1(_PIECE)  # type: ignore[union-attr]
+                if not piece:
+                    return
+                pieces.append(piece)
+                heard[0] = time.monotonic()
+        except (OSError, ValueError):
+            return
+        finally:
+            done.set()
+
+    def speak() -> None:
+        try:
+            if source is not None:
+                with open(source, "rb") as handle:
+                    while piece := handle.read(_PIECE):
+                        proc.stdin.write(piece)  # type: ignore[union-attr]
+                        heard[0] = time.monotonic()
+            else:
+                assert data is not None
+                for start in range(0, len(data), _PIECE):
+                    proc.stdin.write(data[start : start + _PIECE])  # type: ignore[union-attr]
+                    heard[0] = time.monotonic()
+            proc.stdin.close()  # type: ignore[union-attr]
+        except (OSError, ValueError):
+            return
+
+    BackgroundThread(target=listen, name="share-read").start()
+    if data is not None or source is not None:
+        BackgroundThread(target=speak, name="share-write").start()
+    while not done.wait(0.05):
+        if cancel is not None and cancel.is_set():
+            _end(proc)
+            raise Cancelled()
+        if time.monotonic() - heard[0] > seconds:
+            _end(proc)
+            raise ShareGone(path)
+    try:
+        proc.wait(END_SECONDS)
+    except subprocess.TimeoutExpired:
+        _end(proc)
+        raise ShareGone(path) from None
+    if proc.returncode != 0:
+        said = proc.stderr.read(400).decode("utf-8", "replace") if proc.stderr else ""  # type: ignore[union-attr]
+        if proc.returncode == 3:
+            raise OSError(f"{Path(path).name} is larger than any file of its kind")
+        raise OSError(said or f"{Path(path).name} couldn't be reached")
+    return b"".join(pieces)
+
+
+def ask(path: str | os.PathLike[str], timeout: float) -> tuple[bool, bool, bool] | None:
+    """(whether `path` is a folder, whether its parent is, whether it is a
+    file), asked without waiting on the share; None when it didn't answer in
+    `timeout` seconds."""
+    try:
+        from sealedlore.storage.atomic import outside_json  # noqa: PLC0415
+
+        is_dir, parent_is_dir, is_file = outside_json(_child("ask", path, seconds=timeout))
+    except (OSError, ValueError, Cancelled):
+        return None
+    return bool(is_dir), bool(parent_is_dir), bool(is_file)
+
+
+def start_folder(folder: str | os.PathLike[str] | None) -> str:
+    """Where a file dialog that would start in `folder` starts. The dialog
+    looks at its start folder as it opens, on the window's thread: one on a
+    share that has gone (a folder remembered from before) froze the window.
+    So one on a network share is asked first (`ask`), and if it doesn't
+    answer in START_SECONDS, or isn't a folder, the dialog starts in the home
+    folder instead. A folder on this computer's own disks is left as it is."""
+    folder = str(folder or "")
+    if not folder or not remote(folder):
+        return folder
+    found = ask(folder, START_SECONDS)
+    if found is None or not found[0]:
+        return str(Path.home())
+    return folder
+
+
+def read_bytes(
+    path: str | os.PathLike[str],
+    *,
+    cancel: threading.Event | None = None,
+    limit: int | None = None,
+) -> bytes:
+    """The file's bytes; one on a network share read by a Python of its own
+    (see the module's note). `limit`: refused (OSError) past this many bytes."""
+    if not remote(path):
+        data = Path(path).read_bytes()
+        if limit is not None and len(data) > limit:
+            raise OSError(f"{Path(path).name} is larger than any file of its kind")
+        return data
+    return _child("read", path, str(-1 if limit is None else limit), cancel=cancel)
+
+
+def write_bytes(
+    path: str | os.PathLike[str],
+    data: bytes | None = None,
+    *,
+    source: str | os.PathLike[str] | None = None,
+    cancel: threading.Event | None = None,
+) -> None:
+    """`data`, or the file at `source` (on this computer), swapped in at
+    `path` whole: a temp file beside it, flushed, then renamed; on a network
+    share by a Python of its own. Nothing, from a thread let go of
+    (`threads.let_go_of`): what it would still save isn't."""
+    from sealedlore.threads import let_go_here  # noqa: PLC0415
+
+    if let_go_here():
+        return
+    target = Path(path)
+    if not remote(target):
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if source is not None:
+                import shutil  # noqa: PLC0415
+
+                shutil.copyfile(source, tmp)
+            else:
+                tmp.write_bytes(data or b"")
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return
+    said = _child("write", target, data=data, source=source, cancel=cancel)
+    if not said.endswith(b"!"):
+        raise OSError(f"{target.name} wasn't written whole")
+
+
+def is_file(path: str | os.PathLike[str], timeout: float = START_SECONDS) -> bool:
+    """Whether `path` is a file: on a network share asked as `ask` asks, and
+    False when it doesn't answer in `timeout`."""
+    if not remote(path):
+        return Path(path).is_file()
+    found = ask(path, timeout)
+    return found is not None and found[2]
+
+
+class _Pipe:
+    """What `writing` yields: bytes for the child to write."""
+
+    def __init__(self, proc: subprocess.Popen, heard: list[float]) -> None:
+        self._proc = proc
+        self._heard = heard
+
+    def write(self, data: bytes) -> int:
+        self._proc.stdin.write(data)  # type: ignore[union-attr]
+        self._heard[0] = time.monotonic()
+        return len(data)
+
+
+@contextmanager
+def writing(
+    path: str | os.PathLike[str], *, cancel: threading.Event | None = None
+) -> Iterator[BinaryIO]:
+    """A file on a network share written a piece at a time by a Python of
+    its own, and swapped in whole once the block ends (as `atomic.atomic_stream`
+    writes one here): the child is ended if it takes nothing for
+    SHARE_SECONDS (ShareGone) or on `cancel` (Cancelled), and an error in the
+    block leaves `path` as it was."""
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", _CHILD, "write", str(path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_environment(),
+    )
+    heard = [time.monotonic()]
+    said: list[bytes] = []
+    ended = threading.Event()  # the child said all it will
+    over = threading.Event()  # the block, and the wait after it, are done
+    why: list[BaseException] = []
+
+    def listen() -> None:
+        try:
+            while piece := proc.stdout.read1(_PIECE):  # type: ignore[union-attr]
+                said.append(piece)
+                heard[0] = time.monotonic()
+        except (OSError, ValueError):
+            pass
+        finally:
+            ended.set()
+
+    def watch() -> None:
+        while not over.wait(0.05):
+            if cancel is not None and cancel.is_set():
+                why.append(Cancelled())
+            elif time.monotonic() - heard[0] > SHARE_SECONDS:
+                why.append(ShareGone(path))
+            else:
+                continue
+            _end(proc)
+            return
+
+    BackgroundThread(target=listen, name="share-read").start()
+    BackgroundThread(target=watch, name="share-watch").start()
+    try:
+        try:
+            yield _Pipe(proc, heard)  # type: ignore[misc]
+            proc.stdin.close()  # type: ignore[union-attr]
+        except BaseException:
+            _end(proc)
+            raise
+        while not ended.wait(0.05):
+            if why:
+                break
+        if not why:
+            try:
+                proc.wait(END_SECONDS)
+            except subprocess.TimeoutExpired:
+                _end(proc)
+                why.append(ShareGone(path))
+    except OSError as exc:
+        if why:
+            raise why[0] from exc
+        raise
+    finally:
+        over.set()
+    if why:
+        raise why[0]
+    if proc.returncode != 0 or not b"".join(said).endswith(b"!"):
+        words = proc.stderr.read(400).decode("utf-8", "replace") if proc.stderr else ""  # type: ignore[union-attr]
+        raise OSError(words or f"{Path(path).name} wasn't written whole")

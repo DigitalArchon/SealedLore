@@ -104,6 +104,7 @@ from sealedlore.gui.sheet_labels import HEADING_AND_WORDING, ask_sheet_label
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef
+from sealedlore.storage import disk
 
 BOARD_LABEL = "Cast board"
 # A picture onto another character's card (engine/picture_move.py).
@@ -445,9 +446,16 @@ class SheetDelegate(QStyledItemDelegate):
 
 
 def picture_files(mime: QMimeData) -> list[Path]:
-    """The pictures among files dragged from the desktop."""
+    """The pictures among files dragged from the desktop. Asked at every move
+    of a drag, on the window's thread: one on a network share is taken by its
+    name alone (a look at it there could wait for good on a share that has
+    gone), and read off the window's thread once dropped (gui/user_files.py)."""
     paths = [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
-    return [path for path in paths if path.suffix.lower() in PICTURE_SUFFIXES and path.is_file()]
+    return [
+        path
+        for path in paths
+        if path.suffix.lower() in PICTURE_SUFFIXES and (disk.remote(path) or path.is_file())
+    ]
 
 
 def _picture_drag(source: QWidget, ref_id: str, pixmap: QPixmap | None) -> None:

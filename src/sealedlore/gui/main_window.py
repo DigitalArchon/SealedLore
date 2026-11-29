@@ -63,7 +63,7 @@ from sealedlore.engine.session import (
 )
 from sealedlore.engine.tokens import TokenEstimator, warm_up
 from sealedlore.engine.usage import usage_fields, usage_report
-from sealedlore.gui import crop_dialog, file_dialogs, plain_text, start_page, text_size
+from sealedlore.gui import crop_dialog, file_dialogs, plain_text, start_page, text_size, user_files
 from sealedlore.gui.bad_hosts import bad_hosts
 from sealedlore.gui.banners import HeldAwayBanner, OverBudgetBanner, StalenessBanner
 from sealedlore.gui.branch_bar import BranchBar, opening_words
@@ -190,7 +190,7 @@ from sealedlore.providers.local_embeddings import make_embeddings
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.model_hosts import Host
 from sealedlore.providers.privacy import PRIVACY_LEVELS, Privacy, level_line, privacy_of
-from sealedlore.storage import keychain
+from sealedlore.storage import disk, keychain
 from sealedlore.storage.archive import (
     ARCHIVE_FORMAT,
     ARCHIVE_SUFFIX,
@@ -1709,7 +1709,10 @@ class MainWindow(
         Errors stop the import; notes are shown and the author decides.
         """
         try:
-            text = path.read_text(encoding="utf-8")
+            # Off the window's thread when it is on a network share.
+            text = user_files.read_bytes(path, parent=self).decode("utf-8")
+        except user_files.Cancelled:
+            return None
         except (OSError, UnicodeDecodeError) as exc:
             self._warn_plain("Could not read plot file", f"{path.name}: {exc}")
             return None
@@ -3199,15 +3202,47 @@ class MainWindow(
             return
         try:
             # From memory for a chat kept there: its log and its pictures.
-            write_archive(path, self.session.bundle_to_save(), self._story_log_read(), files)
+            bundle, log = self.session.bundle_to_save(), self._story_log_read()
+            if user_files.remote(path):
+                self._write_archive_to_share(Path(path), bundle, log, files)
+            else:
+                write_archive(path, bundle, log, files)
+        except user_files.Cancelled:
+            self.statusBar().showMessage("The story backup wasn't written", 6000)
+            return
         except OSError as exc:
             self._warn_plain("Could not write the story backup", f"{path}: {exc.strerror or exc}")
             return
         self.statusBar().showMessage(f"Story backup written to {path}", 6000)
 
+    def _write_archive_to_share(self, path: Path, bundle, log, files) -> None:  # noqa: ANN001
+        """A story backup for a folder on a network share: written there a
+        piece at a time by a Python of its own, off the window's thread
+        (gui/user_files.py), so a share that has gone can't freeze it; never
+        a copy anywhere else first (a chat kept in memory only keeps nothing
+        on this computer). The story as it is now: the window may go on
+        while it is written."""
+        bundle = bundle.model_copy(deep=True)
+        log = list(log)
+        user_files.off_the_window(
+            f"Writing {path.name} to the network share…",
+            lambda cancel: write_archive(
+                path, bundle, log, files, opened=lambda p: disk.writing(p, cancel=cancel)
+            ),
+            parent=self,
+        )
+
     def _import_archive(self, path: Path) -> None:
         try:
-            bundle, api_log = read_archive(path)
+            # Read off the window's thread when it is on a network share.
+            raw = user_files.read_bytes(path, parent=self) if user_files.remote(path) else None
+        except user_files.Cancelled:
+            return
+        except OSError as exc:
+            self._warn_plain("Could not import the story backup", f"{path}: {exc}")
+            return
+        try:
+            bundle, api_log = read_archive(path) if raw is None else read_archive(path, raw)
             bundle.pending_files = clean_incoming(bundle.pending_files)
             if bundle.story.chat and bundle.story.chat_keep == "memory":
                 # Exported from a chat kept in memory only: back into memory,

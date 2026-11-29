@@ -969,3 +969,133 @@ def test_a_thread_let_go_of_writes_nothing(tmp_path):
     assert list(tmp_path.iterdir()) == []
     atomic_write_json(tmp_path / "story.json", {"now": True})
     assert (tmp_path / "story.json").exists(), "only that thread's writes are dropped"
+
+
+# --- files on a network share -------------------------------------------------------------
+
+MOUNTINFO = """\
+22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
+40 22 0:41 / /mnt/nas rw,relatime shared:20 - cifs //nas/share rw,vers=3.1.1
+41 22 0:42 / /media/usb rw,relatime shared:21 - fuseblk /dev/sdb1 rw
+42 22 0:43 / /run/user/1000/gvfs rw,nosuid shared:22 - fuse.gvfsd-fuse gvfsd-fuse rw
+43 22 0:44 / /mnt/with\\040space rw shared:23 - nfs4 nas:/export rw
+"""
+
+
+def test_a_network_share_is_told_by_its_mount_never_by_asking_it():
+    from sealedlore.storage import disk
+
+    assert disk.remote("/mnt/nas/stories/backup.json", MOUNTINFO)
+    assert disk.remote("/run/user/1000/gvfs/smb-share:server=nas/x.png", MOUNTINFO)
+    assert disk.remote("/mnt/with space/plot.md", MOUNTINFO)
+    assert not disk.remote("/home/me/plot.md", MOUNTINFO)
+    assert not disk.remote("/media/usb/plot.md", MOUNTINFO), "a local disk through FUSE"
+    assert not disk.remote("/mnt/nasty/x", MOUNTINFO), "a mount point's name, not its start"
+
+
+def test_on_windows_a_unc_path_and_a_mapped_network_drive_are_shares(monkeypatch):
+    import ctypes
+
+    from sealedlore.storage import disk
+
+    assert disk._remote_on_windows(r"\\nas\share\plot.md")
+    assert disk._remote_on_windows("//nas/share/plot.md")
+    assert disk._remote_on_windows(r"\\?\UNC\nas\share\plot.md")
+    assert not disk._remote_on_windows(r"\\?\C:\Users\me\plot.md")
+    kinds = {"Z:\\": 4, "C:\\": 3}
+
+    class Kernel:
+        @staticmethod
+        def GetDriveTypeW(root):  # noqa: N802 - Windows' name
+            return kinds[root]
+
+    monkeypatch.setattr(ctypes, "windll", type("W", (), {"kernel32": Kernel})(), raising=False)
+    assert disk._remote_on_windows(r"Z:\stories\plot.md")
+    assert not disk._remote_on_windows(r"C:\Users\me\plot.md")
+
+
+@pytest.fixture
+def on_a_share(monkeypatch, tmp_path):
+    """Everything under tmp_path taken as on a network share, so it goes
+    through a Python of its own, as a real share's does."""
+    from sealedlore.storage import disk
+
+    monkeypatch.setattr(
+        disk, "remote", lambda path, mountinfo=None: str(path).startswith(str(tmp_path))
+    )
+    monkeypatch.setattr(disk, "SHARE_SECONDS", 0.8)
+    return tmp_path
+
+
+def test_a_file_on_a_share_is_read_and_written_by_a_python_of_its_own(on_a_share):
+    from sealedlore.storage import disk
+
+    target = on_a_share / "sub" / "plot.md"
+    disk.write_bytes(target, b"# Doomsville\n" * 1000)
+    assert target.read_bytes() == b"# Doomsville\n" * 1000
+    assert disk.read_bytes(target) == b"# Doomsville\n" * 1000
+    with pytest.raises(OSError, match="larger"):
+        disk.read_bytes(target, limit=10)
+    with pytest.raises(OSError):
+        disk.read_bytes(on_a_share / "none.md")
+    assert disk.is_file(target) and not disk.is_file(on_a_share / "none.md")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a FIFO stands in for the share")
+def test_a_share_that_doesnt_answer_counts_as_gone_and_cancel_ends_the_wait(on_a_share):
+    """Read in the app's own process, a file on a share that had gone waited
+    for good: nothing could end the wait, not even quitting."""
+    from sealedlore.storage import disk
+
+    silent = on_a_share / "gone.json"
+    os.mkfifo(silent)  # opened for reading, it waits for a writer that never comes
+    began = time.monotonic()
+    with pytest.raises(disk.ShareGone, match="didn't answer"):
+        disk.read_bytes(silent)
+    assert time.monotonic() - began < 0.8 + disk.END_SECONDS + 1
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    began = time.monotonic()
+    with pytest.raises(disk.Cancelled):
+        disk.read_bytes(silent, cancel=cancel)
+    assert time.monotonic() - began < disk.END_SECONDS + 1
+    assert disk.ask(silent, 0.5) is not None, "a look at it answers: it is there"
+
+
+def test_a_backup_to_a_share_is_written_whole_or_not_at_all(on_a_share, story, cast):
+    from sealedlore.storage import disk
+    from sealedlore.storage.archive import read_archive, write_archive
+    from sealedlore.storage.repository import StoryBundle
+
+    target = on_a_share / "Doomsville.sealedlore.json"
+    bundle = StoryBundle(story=story, cast=cast)
+    write_archive(
+        target,
+        bundle,
+        [{"id": "1", "kind": "x"}],
+        {"images/a.png": b"png"},
+        opened=lambda p: disk.writing(p),
+    )
+    read, log = read_archive(target)
+    assert read.story.title == story.title and log == [{"id": "1", "kind": "x"}]
+    before = target.read_bytes()
+    cancel = threading.Event()
+    with pytest.raises(disk.Cancelled):
+        with disk.writing(target, cancel=cancel) as handle:
+            handle.write(b"{half")
+            cancel.set()
+            time.sleep(0.3)
+            handle.write(b"x" * (1 << 20))
+    assert target.read_bytes() == before, "left as it was"
+
+
+def test_a_dialogs_start_folder_on_a_share_that_doesnt_answer_is_home(monkeypatch):
+    from sealedlore.storage import disk
+
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: True)
+    monkeypatch.setattr(disk, "ask", lambda path, timeout: None)
+    assert disk.start_folder("/mnt/nas/plots") == str(Path.home())
+    monkeypatch.setattr(disk, "ask", lambda path, timeout: (True, True, False))
+    assert disk.start_folder("/mnt/nas/plots") == "/mnt/nas/plots"
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: False)
+    assert disk.start_folder("/home/me/plots") == "/home/me/plots", "a local one isn't asked"

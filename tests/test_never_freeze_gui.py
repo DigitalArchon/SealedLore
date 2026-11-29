@@ -248,3 +248,73 @@ def test_closing_during_a_job_that_cant_take_its_stop_closes_in_seconds(
     stuck.set()
     _settle(app, lambda: not workers.still_running())
     assert nodes.read_bytes() == saved_before, "the story stands as last saved"
+
+
+# --- files on a network share, off the window's thread -----------------------------------
+
+
+def test_cancel_gives_the_window_back_from_a_share_that_doesnt_answer(app, tmp_path: Path):
+    from sealedlore.gui import user_files
+    from sealedlore.storage.atomic import atomic_write_json
+
+    window = _window(tmp_path)
+    window.show()
+    stuck = threading.Event()
+    late = tmp_path / "late.json"
+
+    def work(cancel):
+        stuck.wait(30)  # a read the share never answers, and no Python to end
+        atomic_write_json(late, {"late": True})
+
+    def press_cancel() -> None:
+        progress = next(w for w in app.topLevelWidgets() if isinstance(w, QProgressDialog))
+        next(b for b in progress.findChildren(QPushButton) if b.text() == "Cancel").click()
+
+    QTimer.singleShot(user_files.SHOW_AFTER_MS + 200, window, press_cancel)
+    began = time.monotonic()
+    with pytest.raises(user_files.Cancelled):
+        user_files.off_the_window("Reading…", work, parent=window)
+    assert time.monotonic() - began < 2
+    stuck.set()
+    time.sleep(0.2)
+    assert not late.exists(), "let go of: what it wrote after was dropped"
+    window.close()
+
+
+def test_a_plot_files_pictures_on_a_share_are_not_looked_at_on_the_windows_thread(
+    app, tmp_path: Path, monkeypatch
+):
+    """Choosing an item stat'd and read each of its pictures beside the plot
+    file, on the window's thread."""
+    from sealedlore.gui import plot_pictures
+    from sealedlore.models.plot_file import PictureDoc
+    from sealedlore.storage import disk
+
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: True)
+
+    def never(*args, **kwargs):
+        raise AssertionError("looked at on the window's thread")
+
+    monkeypatch.setattr(Path, "is_file", never)
+    monkeypatch.setattr(plot_pictures, "thumbnail", never)
+    strip = plot_pictures.PlotPictureStrip(lambda: tmp_path)
+    strip.set_pictures([PictureDoc(file="images/ada.png")], "char")
+    assert strip.list.count() == 1
+    assert "network share" in strip.list.item(0).toolTip()
+
+
+def test_a_drag_over_the_board_never_looks_at_a_file_on_a_share(app, monkeypatch):
+    from PySide6.QtCore import QMimeData, QUrl
+
+    from sealedlore.gui import cast_board
+    from sealedlore.storage import disk
+
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: True)
+
+    def never(*args, **kwargs):
+        raise AssertionError("looked at on the window's thread")
+
+    monkeypatch.setattr(Path, "is_file", never)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile("/mnt/nas/ada.png"), QUrl.fromLocalFile("/mnt/nas/a.txt")])
+    assert cast_board.picture_files(mime) == [Path("/mnt/nas/ada.png")]

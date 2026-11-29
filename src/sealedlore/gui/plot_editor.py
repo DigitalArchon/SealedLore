@@ -83,7 +83,7 @@ from sealedlore.engine.plot_file import (
 )
 from sealedlore.engine.plot_md import PLOT_SUFFIX
 from sealedlore.engine.story_plot import PictureReader, document_from_story
-from sealedlore.gui import file_dialogs, theme
+from sealedlore.gui import file_dialogs, theme, user_files
 from sealedlore.gui.guides import (
     FORMAT_LABEL,
     PLOT_FORMAT_GUIDE,
@@ -118,6 +118,7 @@ from sealedlore.models.plot_file import (
     ReferenceKind,
     VariantDoc,
 )
+from sealedlore.storage import disk
 from sealedlore.storage.repository import StoryBundle
 
 REF_ROLE = Qt.UserRole + 1
@@ -1009,7 +1010,9 @@ class PlotEditorWindow(QMainWindow):
     def open_file(self) -> None:
         if not self._confirm_discard():
             return
-        start = str(self.path.parent if self.path else Path.home())
+        # The folder remembered may be on a share that has gone: the dialog
+        # looks at it on this thread (storage/disk.py `start_folder`).
+        start = disk.start_folder(self.path.parent) if self.path else str(Path.home())
         chosen, _ = file_dialogs.open_file_name(
             self, "Open plot file", start, f"Plot files (*{PLOT_SUFFIX});;All files (*)"
         )
@@ -1018,7 +1021,10 @@ class PlotEditorWindow(QMainWindow):
 
     def open_path(self, path: Path) -> bool:
         try:
-            text = path.read_text(encoding="utf-8")
+            # Off this thread when it is on a network share (gui/user_files.py).
+            text = user_files.read_bytes(path, parent=self).decode("utf-8")
+        except user_files.Cancelled:
+            return False
         except (OSError, UnicodeDecodeError) as exc:
             QMessageBox.warning(self, "Could not read plot file", f"{path.name}: {exc}")
             return False
@@ -1048,7 +1054,10 @@ class PlotEditorWindow(QMainWindow):
     def save_as(self) -> bool:
         """A plot file. For a story, a copy of it all as a file, its pictures
         beside it, and the editor stays on the story."""
-        start = str(self.path) if self.path else str(Path.home() / self._suggested_name())
+        if self.path:
+            start = str(Path(disk.start_folder(self.path.parent)) / self.path.name)
+        else:
+            start = str(Path.home() / self._suggested_name())
         chosen, _ = file_dialogs.save_file_name(
             self, "Save plot file", start, f"Plot files (*{PLOT_SUFFIX});;All files (*)"
         )
@@ -1079,10 +1088,11 @@ class PlotEditorWindow(QMainWindow):
                 return False
         text = render_plot_markdown(self.document).text
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            tmp.replace(path)
+            # Whole or not at all; off this thread when it is on a network
+            # share (gui/user_files.py).
+            user_files.write_bytes(path, text.encode("utf-8"), parent=self)
+        except user_files.Cancelled:
+            return False
         except OSError as exc:
             QMessageBox.warning(self, "Could not save", f"{path.name}: {exc}")
             return False
@@ -1261,8 +1271,9 @@ class PlotEditorWindow(QMainWindow):
         path = self.path if self.story is None else None
         if path is not None:
             try:
-                document = read_plot_document(path.read_text(encoding="utf-8")).document
-            except (OSError, UnicodeDecodeError):
+                text = user_files.read_bytes(path, parent=self).decode("utf-8")
+                document = read_plot_document(text).document
+            except (OSError, UnicodeDecodeError, user_files.Cancelled):
                 path = None  # the file has gone: nothing to go back to
         self.load_document(document, path=path)
 

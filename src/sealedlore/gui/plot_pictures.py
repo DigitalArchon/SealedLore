@@ -45,13 +45,14 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.engine.looks import look_words
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.crop_dialog import cropped_picture
 from sealedlore.gui.picture_labels import LABELS_LABEL, LABELS_TIP, edit_labels
 from sealedlore.gui.ref_images import PICTURE_FILTER, THUMB, inside, picture_bytes, thumbnail
 from sealedlore.ids import new_id
 from sealedlore.models.image import ImageRef
 from sealedlore.models.plot_file import PictureDoc
+from sealedlore.storage import disk
 from sealedlore.storage.images import bundle_refs, is_safe_relative
 from sealedlore.storage.repository import StoryBundle
 
@@ -93,11 +94,37 @@ def keep_picture(
 def copy_pictures(pictures: Iterable[PictureDoc], old: Path, new: Path) -> list[str]:
     """After Save as… into another folder: take the pictures along, each at
     the same place under the new folder. A picture already there is left as
-    it is. Returns the ones that couldn't be copied."""
+    it is. Returns the ones that couldn't be copied. Either folder on a
+    network share, the copying is done off the window's thread, a share
+    that doesn't answer giving up the rest (gui/user_files.py)."""
+    if disk.remote(old) or disk.remote(new):
+        try:
+            return user_files.off_the_window(
+                "Copying the pictures beside the plot file…",
+                lambda cancel: _copy_pictures(list(pictures), old, new, cancel),
+            )
+        except (OSError, user_files.Cancelled):
+            return [picture.file for picture in pictures]
+    return _copy_pictures(pictures, old, new)
+
+
+def _copy_pictures(pictures: Iterable[PictureDoc], old: Path, new: Path, cancel=None) -> list[str]:  # noqa: ANN001 - threading.Event | None
     failed: list[str] = []
     for picture in pictures:
         source, target = inside(old, picture.file), inside(new, picture.file)
-        if source is None or target is None or not source.is_file():
+        if source is None or target is None:
+            failed.append(picture.file)
+            continue
+        if cancel is not None:
+            # Each look and copy by a Python of storage/disk.py's own.
+            try:
+                if not disk.is_file(target, disk.SHARE_SECONDS):
+                    data = disk.read_bytes(source, cancel=cancel)
+                    disk.write_bytes(target, data, cancel=cancel)
+            except OSError:
+                failed.append(picture.file)
+            continue
+        if not source.is_file():
             failed.append(picture.file)
             continue
         if target.exists():
@@ -283,23 +310,29 @@ class PlotPictureStrip(QWidget):
         self._pictures, self._owner = pictures, owner
         self.list.clear()
         folder = self._folder()
+        # A plot file on a network share: its pictures aren't looked at or
+        # read here, on the window's thread, each time an item is chosen (a
+        # share that had gone froze the editor); they are named, and read
+        # off it when a story is made of the file.
+        away = folder is not None and disk.remote(folder)
         for index, picture in enumerate(pictures or []):
             path = inside(folder, picture.file) if folder is not None else None
-            missing = path is None or not path.is_file()
+            missing = path is None or (not away and not path.is_file())
             label = picture.caption or Path(picture.file).name
             if self._labels and (picture.look.strip() or picture.expression.strip()):
                 label = look_words(_as_ref(picture))
             item = QListWidgetItem(f"{label} (missing)" if missing else label)
             item.setData(Qt.UserRole, index)
-            tip = (
-                picture.file
-                if not missing
-                else f"{picture.file}: no such file beside the plot file"
-            )
+            if missing:
+                tip = f"{picture.file}: no such file beside the plot file"
+            elif away:
+                tip = f"{picture.file}: on a network share, not shown here"
+            else:
+                tip = picture.file
             if picture.caption and label != picture.caption:
                 tip += f"\n{picture.caption}"
             item.setToolTip(tip)
-            if not missing:
+            if not missing and not away:
                 item.setIcon(QIcon(thumbnail(path)))
             self.list.addItem(item)
         self.list.setVisible(bool(pictures))
