@@ -1180,8 +1180,15 @@ def save_picture_as(parent: QWidget, data: bytes | None, name: str) -> None:
         parent, "Save picture", str(Path.home() / name), f"Pictures (*{suffix})"
     )
     if target:
+        from sealedlore.gui import user_files
+
         try:
-            Path(target).write_bytes(data)
+            # On a network share, off the window's thread (gui/user_files.py).
+            user_files.write_bytes(
+                Path(target), data, parent=parent, here=lambda path, data: path.write_bytes(data)
+            )
+        except user_files.Cancelled:
+            return
         except OSError as exc:
             from PySide6.QtWidgets import QMessageBox
 

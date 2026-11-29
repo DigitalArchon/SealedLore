@@ -257,12 +257,14 @@ def scenario_bytes(scenario: Scenario) -> bytes:
     return utf8(json.dumps(data, indent=2, ensure_ascii=False))
 
 
-def read_scenario(path: Path) -> Scenario:
+def read_scenario(path: Path, raw: bytes | None = None) -> Scenario:
+    """The scenario at `path`; `raw`, its bytes read already."""
     # File → Import… sends here whatever else it is given (a photo, a
     # document), so every way a file fails to be read is said in words.
     try:
+        text = Path(path).read_text(encoding="utf-8") if raw is None else raw.decode("utf-8")
         # A lone surrogate as U+FFFD: nothing holding one can be saved.
-        data = whole_characters(loads(Path(path).read_text(encoding="utf-8")))
+        data = whole_characters(loads(text))
     except OSError as exc:
         raise ScenarioError(f"Couldn't read {path}: {exc.strerror or exc}") from exc
     except NumberTooLong as exc:

@@ -81,10 +81,18 @@ def keep_picture(
     data: bytes, suffix: str, folder: Path, owner: str, caption: str = ""
 ) -> PictureDoc:
     """A picture already prepared (`picture_bytes`, or cropped) written into
-    the plot file's pictures folder."""
+    the plot file's pictures folder; one on a network share written there
+    off the window's thread (gui/user_files.py: on the window's thread a
+    share that had gone froze it). Raises OSError, or ValueError on Cancel."""
     target_dir = folder / PICTURES_DIR
-    target_dir.mkdir(parents=True, exist_ok=True)
     name = _file_name(owner, suffix)
+    if disk.remote(target_dir):
+        try:
+            user_files.write_bytes(target_dir / name, data)
+        except user_files.Cancelled as exc:
+            raise ValueError(f"{name} wasn't written: Cancel was pressed") from exc
+        return PictureDoc(file=f"{PICTURES_DIR}/{name}", caption=caption)
+    target_dir.mkdir(parents=True, exist_ok=True)
     tmp = target_dir / (name + ".tmp")
     tmp.write_bytes(data)
     os.replace(tmp, target_dir / name)

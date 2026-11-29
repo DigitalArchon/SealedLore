@@ -27,7 +27,7 @@ from sealedlore.models.lorebook import StoredLorebook
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
 from sealedlore.models.story import StyleDirectives
-from sealedlore.storage.atomic import atomic_write_json, read_json
+from sealedlore.storage.atomic import atomic_write_bytes, atomic_write_json, read_json
 from sealedlore.storage.formats import FORMAT_KEY, LOREBOOK_FORMAT, format_of, with_format
 from sealedlore.storage.paths import data_home, ensure_data_home, is_plain_id
 from sealedlore.storage.tavern_lore import (
@@ -37,7 +37,7 @@ from sealedlore.storage.tavern_lore import (
     entry_enabled,
     is_numbered,
     lore_from_book,
-    write_world,
+    world_bytes,
 )
 
 # What a kept lorebook's file says it is.
@@ -241,7 +241,12 @@ def export(book: StoredLorebook, path: Path) -> None:
     """The book as SillyTavern's own lorebook file, every setting kept, under
     its name (SillyTavern names a lorebook by its file, and keeps a card's
     book's name beside it)."""
-    write_world(path, book.book)
+    atomic_write_bytes(path, export_bytes(book))
+
+
+def export_bytes(book: StoredLorebook) -> bytes:
+    """The file `export` writes, as bytes (gui/user_files.py)."""
+    return world_bytes(book.book)
 
 
 def searchable(book: StoredLorebook) -> str:

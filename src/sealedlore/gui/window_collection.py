@@ -28,7 +28,7 @@ from sealedlore.engine.looks import look_words
 from sealedlore.engine.picture_move import give_picture
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.usage import usage_report
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.card_files_form import TYPES, link_problem
 from sealedlore.gui.card_fill import write_profile
 from sealedlore.gui.collection_page import (
@@ -67,7 +67,7 @@ from sealedlore.ids import new_id
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef
 from sealedlore.models.tavern import CardAsset, TavernFields
-from sealedlore.storage import collection
+from sealedlore.storage import collection, disk
 from sealedlore.storage.collection_backup import (
     BACKUP_SUFFIX,
     BackupError,
@@ -91,13 +91,13 @@ from sealedlore.storage.tavern_cards import (
     MAX_INFLATED,
     CardError,
     TavernCard,
+    card_bytes,
     card_charx,
     card_data,
     expression_refs,
     expressions_from_zip,
     read_card,
     tavern_from_file,
-    write_card,
 )
 from sealedlore.storage.tavern_lore import (
     LorebookError,
@@ -105,7 +105,7 @@ from sealedlore.storage.tavern_lore import (
     book_from_world,
     entries_of,
     open_lorebook,
-    write_world,
+    world_bytes,
 )
 
 COLLECTION_TIP = (
@@ -348,14 +348,38 @@ class CollectionWindow:
         if path.suffix.lower() != ".zip":
             path = path.with_name(path.name + BACKUP_SUFFIX)
         try:
-            with _waiting():
-                written = write_backup(
-                    path,
-                    session.cast,
-                    session.pictures,
-                    images=session.pictures.images(),
-                    log=read_api_log(COLLECTION_ID, root=self.root),
+            if user_files.remote(path):
+                # Streamed there by a Python of its own, off the window's
+                # thread (gui/user_files.py): on the window's thread a share
+                # that had gone froze it for as long as the share was away.
+                characters = [character.model_copy(deep=True) for character in session.cast]
+                images = session.pictures.images()
+                log = read_api_log(COLLECTION_ID, root=self.root)
+                store = session.pictures
+                written = user_files.off_the_window(
+                    f"Writing {path.name} to the network share…",
+                    lambda cancel: write_backup(
+                        path,
+                        characters,
+                        store,
+                        images=images,
+                        log=log,
+                        opened=lambda p: disk.writing(p, cancel=cancel),
+                    ),
+                    parent=self._dialog_parent(),
                 )
+            else:
+                with _waiting():
+                    written = write_backup(
+                        path,
+                        session.cast,
+                        session.pictures,
+                        images=session.pictures.images(),
+                        log=read_api_log(COLLECTION_ID, root=self.root),
+                    )
+        except user_files.Cancelled:
+            self.statusBar().showMessage("Your characters weren't backed up.", 6000)
+            return
         except OSError as exc:
             self._warn_plain("Couldn't back up your characters", str(exc))
             return
@@ -366,10 +390,11 @@ class CollectionWindow:
             10000,
         )
 
-    def restore_collection(self, path: Path | None = None) -> None:
+    def restore_collection(self, path: Path | None = None, data: bytes | None = None) -> None:
         """A backup of characters put back (Backup → Restore from a backup…,
         or File → Import… of one): those not here come back under their own
-        ids; those here already are kept, or replaced, as the author says."""
+        ids; those here already are kept, or replaced, as the author says.
+        `data`: its bytes, read already (File → Import… from a share)."""
         if path is None:
             chosen, _ = file_dialogs.open_file_name(
                 self._dialog_parent(),
@@ -380,13 +405,17 @@ class CollectionWindow:
             if not chosen:
                 return
             path = Path(chosen)
+        if data is None:
+            ok, data = self._fetched(path, "Couldn't restore your characters")
+            if not ok:
+                return
         if self._collection_unwritable():
             return
         session = self._collection_session()
         self._flush_collection()
         log_problem = ""
         try:
-            with open_backup(path) as backup:
+            with open_backup(path, data) as backup:
                 here = {character.id for character in session.cast}
                 again = [c.name for c in backup.characters if c.id in here]
                 replace = self._ask_replace_kept(again) if again else False
@@ -786,11 +815,19 @@ class CollectionWindow:
             )
         if not paths or self._collection_unwritable():
             return
+        try:
+            # Those on a network share, read off the window's thread.
+            found = user_files.read_each(paths, parent=self._dialog_parent())
+        except user_files.Cancelled:
+            return
         added: list[Character] = []
         notes: list[str] = []
-        for path in map(Path, paths):
+        for path, data in zip(map(Path, paths), found, strict=True):
+            if isinstance(data, OSError):
+                notes.append(f"{path.name}: {data}")
+                continue
             try:
-                card = read_card(path)
+                card = read_card(path, data)
             except CardError as exc:
                 notes.append(str(exc))
                 continue
@@ -1012,22 +1049,38 @@ class CollectionWindow:
         )
         if not chosen:
             return
-        folder, kept, taken = Path(chosen), self._kept(), set()
+        folder, kept = Path(chosen), self._kept()
         failed: list[str] = []
         written = 0
-        with _waiting():
-            for card in cards:
-                version = collection.info(card).version
-                stem = _safe(f"{card.name} - {version}" if version else card.name)
-                name, number = f"{stem}.{kind}", 2
-                while name.casefold() in taken or (folder / name).exists():
-                    name, number = f"{stem} {number}.{kind}", number + 1
-                taken.add(name.casefold())
-                try:
-                    self._write_kept(card, kind, folder / name)
-                    written += 1
-                except (OSError, CardError) as exc:
-                    failed.append(f"{collection.version_name(card, kept)} {card.name}: {exc}")
+        # In a folder on a network share, nothing is looked at on the
+        # window's thread: its names are read once, each card written by a
+        # Python of its own, under one progress dialog (gui/user_files.py).
+        try:
+            with (
+                _waiting(),
+                user_files.Folder(
+                    folder, parent=self._dialog_parent(), here=write_bytes_atomic
+                ) as out,
+            ):
+                for card in cards:
+                    version = collection.info(card).version
+                    stem = _safe(f"{card.name} - {version}" if version else card.name)
+                    target = out.free(
+                        lambda tried, stem=stem: (
+                            f"{stem}.{kind}" if not tried else f"{stem} {tried + 1}.{kind}"
+                        )
+                    )
+                    try:
+                        out.write(target, self._kept_bytes(card, kind))
+                        written += 1
+                    except user_files.ShareGone:
+                        raise
+                    except (OSError, CardError) as exc:
+                        failed.append(f"{collection.version_name(card, kept)} {card.name}: {exc}")
+        except user_files.Cancelled:
+            failed.append("Cancel was pressed: the rest weren't written.")
+        except user_files.ShareGone as exc:
+            failed.append(f"{exc}: the rest weren't written.")
         lead = f"Exported {written} card{'s' if written != 1 else ''} to {folder}."
         if failed:
             self._say_left_out("Export characters", lead, failed)
@@ -1127,23 +1180,31 @@ class CollectionWindow:
         if path.suffix.lower() != f".{kind}":
             path = path.with_name(path.name + f".{kind}")
         try:
-            self._write_kept(card, kind, path)
+            # On a network share, off the window's thread (gui/user_files.py).
+            user_files.write_bytes(
+                path,
+                self._kept_bytes(card, kind),
+                parent=self._dialog_parent(),
+                here=write_bytes_atomic,
+            )
+        except user_files.Cancelled:
+            self.statusBar().showMessage("The card wasn't saved.", 6000)
+            return
         except (OSError, CardError) as exc:
             self._warn_plain("Could not export the card", f"{path}: {exc}")
             return
         self.statusBar().showMessage(f"Saved {card.name}'s card to {path.name}.", 8000)
 
-    def _write_kept(self, card: Character, kind: str, path: Path) -> None:
-        """The card written at `path` as a CHARX, PNG or JSON card. Raises
-        OSError or CardError (a PNG card needs a portrait)."""
+    def _kept_bytes(self, card: Character, kind: str) -> bytes:
+        """The card as a CHARX, PNG or JSON card's file. Raises CardError (a
+        PNG card needs a portrait)."""
         if kind == "charx":
-            write_bytes_atomic(path, self._charx_of(card))
-            return
+            return self._charx_of(card)
         png = self._kept_portrait_png(card) if kind == "png" else None
         if kind == "png" and png is None:
             raise CardError("their portrait couldn't be read")
         first, third = card_data(card, picture=png is not None, origin=MADE_HERE)
-        write_card(path, first, third, png)
+        return card_bytes(f".{kind}", first, third, png)
 
     def _story_from_kept(self, card_id: str) -> None:
         """A new story from the character's card, as a SillyTavern card makes
@@ -1197,8 +1258,14 @@ class CollectionWindow:
             if path.suffix.lower() != ".json":
                 path = path.with_name(path.name + ".json")
             try:
-                # Every setting kept, as SillyTavern makes the file from a card.
-                write_world(path, book)
+                # Every setting kept, as SillyTavern makes the file from a card;
+                # on a network share, off the window's thread.
+                user_files.write_bytes(
+                    path, world_bytes(book), parent=self._dialog_parent(), here=write_bytes_atomic
+                )
+            except user_files.Cancelled:
+                self.statusBar().showMessage("The lorebook wasn't saved.", 6000)
+                return
             except OSError as exc:
                 self._warn_plain("Could not export the lorebook", f"{path}: {exc}")
                 return
@@ -1214,16 +1281,19 @@ class CollectionWindow:
             if not chosen:
                 return
             path = Path(chosen)
+            ok, data = self._fetched(path, "Could not read the lorebook")
+            if not ok:
+                return
             book = None
             problem = f"{path.name} has no lorebook."
             try:
-                read = open_lorebook(path)
+                read = open_lorebook(path, data)
                 book, lost = read.book, read.notes()
             except LorebookError as exc:
                 if isinstance(exc, UnconvertibleLorebook):
                     # Another app's that can't be converted: why, in words.
                     problem = str(exc)
-                other = self._read_card(path, quietly=True)
+                other = self._read_card(path, quietly=True, data=data)
                 book = other.book if other is not None else None
             if book is None:
                 self._warn_plain("Could not read the lorebook", problem)
@@ -1316,7 +1386,11 @@ class CollectionWindow:
             if not chosen:
                 return
             try:
-                write_bytes_atomic(Path(chosen), data)
+                user_files.write_bytes(
+                    Path(chosen), data, parent=self._dialog_parent(), here=write_bytes_atomic
+                )
+            except user_files.Cancelled:
+                return
             except OSError as exc:
                 self._warn_plain("Couldn't save the file", str(exc))
                 return
@@ -1366,14 +1440,20 @@ class CollectionWindow:
             chosen, _ = file_dialogs.open_file_names(
                 self._dialog_parent(), f"Files for {card.name}'s card", str(Path.home())
             )
-        chosen = [name for name in chosen if Path(name).is_file()]
+        # One on a network share isn't looked at here: it is read off the
+        # window's thread below, and one that isn't a file is refused then.
+        chosen = [name for name in chosen if user_files.remote(name) or Path(name).is_file()]
         if not chosen:
+            return
+        try:
+            found = user_files.read_each(chosen, limit=MAX_INFLATED, parent=self._dialog_parent())
+        except user_files.Cancelled:
             return
         store = self._collection_store()
         refused: list[str] = []
-        for name in chosen:
+        for name, data in zip(chosen, found, strict=True):
             path = Path(name)
-            read = self._card_file_from(path)
+            read = str(data) if isinstance(data, OSError) else self._card_file_from(path, data)
             if isinstance(read, str):
                 refused.append(f"{path.name}: {read}")
                 continue
@@ -1388,18 +1468,19 @@ class CollectionWindow:
         if refused:
             self._say_left_out("Files for a card", f"Added {added}.", refused)
 
-    def _card_file_from(self, path: Path) -> tuple[bytes, str] | str:
+    def _card_file_from(self, path: Path, data: bytes | None = None) -> tuple[bytes, str] | str:
         """A file from disk as a card keeps one: (its bytes, its ending), or
         why it can't be. A picture is stripped of its hidden data as any
         picture coming in is (re-encoded where it can't be), a video stripped
-        too, anything else kept as it is."""
+        too, anything else kept as it is. `data`: its bytes, read already."""
         try:
             # No larger than a card read back takes one (a CHARX's files are
             # each read to this): larger, it went out with an export and was
             # lost from the Trash's copy or a story made from it.
-            if path.stat().st_size > MAX_INFLATED:
+            if (path.stat().st_size if data is None else len(data)) > MAX_INFLATED:
                 return f"larger than a card's file may be ({MAX_INFLATED // (1024 * 1024)} MB)."
-            data = path.read_bytes()
+            if data is None:
+                data = path.read_bytes()
         except OSError as exc:
             return str(exc)
         ext = path.suffix.lstrip(".")
@@ -1425,7 +1506,10 @@ class CollectionWindow:
         )
         if not chosen:
             return
-        read = self._card_file_from(Path(chosen))
+        ok, data = self._fetched(chosen, "Not replaced")
+        if not ok:
+            return
+        read = self._card_file_from(Path(chosen), data)
         if isinstance(read, str):
             self._warn_plain("Not replaced", f"{Path(chosen).name}: {read}")
             return
@@ -1495,8 +1579,11 @@ class CollectionWindow:
         )
         if not chosen:
             return
+        ok, data = self._fetched(chosen, "Could not read the expression pictures")
+        if not ok:
+            return
         try:
-            expressions, notes = expressions_from_zip(Path(chosen))
+            expressions, notes = expressions_from_zip(Path(chosen), data)
         except CardError as exc:
             self._warn_plain("Could not read the expression pictures", str(exc))
             return

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
 )
 
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.image_codec import encoded
 from sealedlore.gui.ref_images import clean_incoming, image_of, store_reference
 from sealedlore.gui.tavern_dialog import (
@@ -52,6 +52,7 @@ from sealedlore.storage.tavern_cards import (
     PORTRAIT_CAPTION,
     CardError,
     TavernCard,
+    card_bytes,
     card_charx,
     card_data,
     character_from_card,
@@ -63,16 +64,15 @@ from sealedlore.storage.tavern_cards import (
     read_card,
     scenario_from_card,
     tavern_from_file,
-    write_card,
 )
 from sealedlore.storage.tavern_lore import (
     LOREBOOK_SUFFIXES,
     LorebookError,
     LoreImport,
     ReadLorebook,
+    lorebook_bytes,
     lorebook_of,
     open_lorebook,
-    write_lorebook,
 )
 from sealedlore.threads import BackgroundThread
 
@@ -156,9 +156,13 @@ class TavernWindow:
         box.setInformativeText("\n".join(f"• {note}" for note in notes))
         box.exec()
 
-    def _read_card(self, path: Path, *, quietly: bool = False) -> TavernCard | None:
+    def _read_card(
+        self, path: Path, *, quietly: bool = False, data: bytes | None = None
+    ) -> TavernCard | None:
+        """The card at `path` (`data`: its bytes, read already), or None
+        (said, unless `quietly`)."""
         try:
-            return read_card(path)
+            return read_card(path, data)
         except CardError as exc:
             if not quietly:
                 self._warn_plain("Could not read the card", str(exc))
@@ -166,11 +170,12 @@ class TavernWindow:
 
     # --- a card into Your characters (File → Import…), a new story from one ------
 
-    def _import_card(self, path: Path) -> None:
+    def _import_card(self, path: Path, data: bytes | None = None) -> None:
         """A card read in is kept among the author's own characters
         (gui/window_collection.py), whose page then offers a story or more
-        (the author, Nov 4 2026: a card used to become a story at once)."""
-        card = self._read_card(path)
+        (the author, Nov 4 2026: a card used to become a story at once).
+        `data`: its bytes, read already."""
+        card = self._read_card(path, data=data)
         if card is not None:
             self._card_into_collection(card, path.name)
 
@@ -222,7 +227,10 @@ class TavernWindow:
             if not chosen:
                 return
             path = Path(chosen)
-        card = self._read_card(path)
+        ok, data = self._fetched(path, "Could not read the card")
+        if not ok:
+            return
+        card = self._read_card(path, data=data)
         if card is not None:
             self._card_into_story(card)
 
@@ -510,7 +518,16 @@ class TavernWindow:
             picture=png is not None and path.suffix.lower() == ".png",
         )
         try:
-            write_card(path, first, third, png)
+            # On a network share, off the window's thread (gui/user_files.py).
+            user_files.write_bytes(
+                path,
+                card_bytes(path.suffix, first, third, png),
+                parent=self._dialog_parent(),
+                here=write_bytes_atomic,
+            )
+        except user_files.Cancelled:
+            self.statusBar().showMessage("The card wasn't saved.", 6000)
+            return
         except (OSError, CardError) as exc:
             self._warn_plain("Could not export the card", f"{path}: {exc}")
             return
@@ -526,7 +543,15 @@ class TavernWindow:
                 pictures.append((ref, data))
         _first, third = card_data(character, story_title=session.story.title, lore=lore)
         try:
-            write_bytes_atomic(path, card_charx(third, pictures))
+            user_files.write_bytes(
+                path,
+                card_charx(third, pictures),
+                parent=self._dialog_parent(),
+                here=write_bytes_atomic,
+            )
+        except user_files.Cancelled:
+            self.statusBar().showMessage("The card wasn't saved.", 6000)
+            return
         except (OSError, CardError) as exc:
             self._warn_plain("Could not export the card", f"{path}: {exc}")
             return
@@ -568,18 +593,23 @@ class TavernWindow:
             if not chosen:
                 return
             path = Path(chosen)
+        ok, data = self._fetched(path, "Could not read the lorebook")
+        if not ok:
+            return
         imported: LoreImport | None = None
         problem = f"{path.name} has no lorebook in it."
         if path.suffix.lower() in LOREBOOK_SUFFIXES:
             try:
                 # A lorebook of its own has no {{char}} to name: it stays. What
                 # converting another app's lost is said with the rest.
-                imported = open_lorebook(path).lore(keep_placeholders, f"the lorebook {path.name}")
+                imported = open_lorebook(path, data).lore(
+                    keep_placeholders, f"the lorebook {path.name}"
+                )
             except LorebookError as exc:
                 problem = str(exc)
         if imported is None:
             # A card's own lorebook will do as well.
-            card = self._read_card(path, quietly=True)
+            card = self._read_card(path, quietly=True, data=data)
             if card is not None and card.book is not None:
                 # Its {{char}} is the card's character, who isn't in the
                 # story: their name; {{user}} stays, filled as it is sent.
@@ -630,7 +660,12 @@ class TavernWindow:
         if path.suffix.lower() != ".json":
             path = path.with_name(path.name + ".json")
         try:
-            write_lorebook(path, lore)
+            user_files.write_bytes(
+                path, lorebook_bytes(lore), parent=self._dialog_parent(), here=write_bytes_atomic
+            )
+        except user_files.Cancelled:
+            self.statusBar().showMessage("The lorebook wasn't saved.", 6000)
+            return
         except OSError as exc:
             self._warn_plain("Could not export the lorebook", f"{path}: {exc}")
             return
@@ -891,8 +926,11 @@ class TavernWindow:
         )
         if not chosen:
             return
+        ok, data = self._fetched(chosen, "Could not read the expression pictures")
+        if not ok:
+            return
         try:
-            expressions, notes = expressions_from_zip(Path(chosen))
+            expressions, notes = expressions_from_zip(Path(chosen), data)
         except CardError as exc:
             self._warn_plain("Could not read the expression pictures", str(exc))
             return

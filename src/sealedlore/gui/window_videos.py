@@ -19,7 +19,7 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QAction, QDesktopServices
 from PySide6.QtWidgets import QMessageBox
 
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.video_dialog import VideoDialog
 from sealedlore.gui.video_jobs import VideoCatalog, VideoJobs
 from sealedlore.gui.video_view import (
@@ -454,7 +454,15 @@ class VideosWindow:
             )
             if target:
                 try:
-                    Path(target).write_bytes(data)
+                    # On a network share, off the window's thread.
+                    user_files.write_bytes(
+                        Path(target),
+                        data,
+                        parent=self,
+                        here=lambda path, data: path.write_bytes(data),
+                    )
+                except user_files.Cancelled:
+                    pass
                 except OSError as exc:
                     self._warn_plain("Couldn't save", str(exc))
         elif action == "continue" and video.last_frame:

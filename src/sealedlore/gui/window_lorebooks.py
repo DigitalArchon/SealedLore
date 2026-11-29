@@ -27,7 +27,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from sealedlore.engine.lore_people import LorePeople, first_sentence
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.lore_people_dialog import LorePeopleDialog
 from sealedlore.gui.lorebook_story import LorebookStoryDialog
 from sealedlore.gui.lorebooks_page import (
@@ -51,6 +51,7 @@ from sealedlore.models.lore import lore_fingerprint
 from sealedlore.models.lorebook import StoredLorebook
 from sealedlore.providers.base import StreamCancelled
 from sealedlore.storage import collection, lorebooks
+from sealedlore.storage.atomic import atomic_write_bytes
 from sealedlore.storage.scenario import bundle_from_scenario
 from sealedlore.storage.tavern_cards import keep_placeholders
 from sealedlore.storage.tavern_lore import (
@@ -252,24 +253,31 @@ class LorebooksWindow:
             self.lorebooks_page.name.setFocus()
             self.lorebooks_page.name.selectAll()
 
-    def _read_lorebook_file(self, path: Path, *, quietly: bool = False) -> ReadLorebook | None:
+    def _read_lorebook_file(
+        self, path: Path, *, quietly: bool = False, data: bytes | None = None
+    ) -> ReadLorebook | None:
         """A lorebook file (any kind SillyTavern imports), else a card's own
-        lorebook; said in words when it is neither, unless `quietly`."""
+        lorebook; said in words when it is neither, unless `quietly`. `data`:
+        its bytes, read already (a file on a network share)."""
         problem = f"{path.name} has no lorebook in it."
         if path.suffix.lower() in LOREBOOK_SUFFIXES:
             try:
-                return open_lorebook(path)
+                return open_lorebook(path, data)
             except LorebookError as exc:
                 problem = str(exc)
-        card = self._read_card(path, quietly=True)
+        card = self._read_card(path, quietly=True, data=data)
         if card is not None and card.book is not None:
             return ReadLorebook(card.book)
         if not quietly:
             self._warn_plain("Could not read the lorebook", problem)
         return None
 
-    def _name_for(self, path: Path) -> str:
-        card = self._read_card(path, quietly=True) if path.suffix.lower() != ".json" else None
+    def _name_for(self, path: Path, data: bytes | None = None) -> str:
+        card = (
+            self._read_card(path, quietly=True, data=data)
+            if path.suffix.lower() != ".json"
+            else None
+        )
         return f"{card.name}'s lorebook" if card is not None else path.stem
 
     def import_lorebooks(self, paths: list[Path] | None = None) -> None:
@@ -279,11 +287,19 @@ class LorebooksWindow:
                 self._dialog_parent(), "Import lorebooks", str(Path.home()), FILTER
             )
             paths = [Path(p) for p in chosen]
+        try:
+            # Those on a network share, read off the window's thread.
+            found = user_files.read_each(paths, parent=self._dialog_parent())
+        except user_files.Cancelled:
+            return
         last = None
-        for path in paths:
-            read = self._read_lorebook_file(path)
+        for path, data in zip(paths, found, strict=True):
+            if isinstance(data, OSError):
+                self._warn_plain("Could not read the lorebook", f"{path.name}: {data}")
+                continue
+            read = self._read_lorebook_file(path, data=data)
             if read is not None:
-                last = self.keep_lorebook(read, self._name_for(path), path.name) or last
+                last = self.keep_lorebook(read, self._name_for(path, data), path.name) or last
         if last is not None:
             self.show_lorebooks(True, last.id)
             self.statusBar().showMessage(f"{last.name} is kept in Lorebooks.", 8000)
@@ -299,7 +315,16 @@ class LorebooksWindow:
         if not path:
             return
         try:
-            lorebooks.export(book, Path(path))
+            # On a network share, off the window's thread (gui/user_files.py).
+            user_files.write_bytes(
+                Path(path),
+                lorebooks.export_bytes(book),
+                parent=self._dialog_parent(),
+                here=atomic_write_bytes,
+            )
+        except user_files.Cancelled:
+            self.statusBar().showMessage("The lorebook wasn't saved.", 6000)
+            return
         except OSError as exc:
             self._warn_plain("Could not export the lorebook", f"{path}: {exc}")
             return

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from sealedlore.engine.picture_shapes import BACKGROUND
 from sealedlore.engine.picture_use import KEEP_DRAW
 from sealedlore.engine.places import newest_picture
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.crop_dialog import cropped_picture
 from sealedlore.gui.expression_set import ask_expression_set
 from sealedlore.gui.image_dialog import (
@@ -920,42 +920,53 @@ class ImagesWindow:
         # `left_out`: files that are neither a picture nor a video, whatever
         # the record that names them says (`named_for`): never written out.
         written, missing, left_out = 0, 0, 0
+        # In a folder on a network share, nothing is looked at on the
+        # window's thread: its names are read once and each picture written
+        # by a Python of its own, under one progress dialog (gui/user_files.py).
         try:
-            made = sorted([*images, *videos], key=lambda record: record.created_at)
-            number = 0
-            for image in made:
-                data = store.read(image.file)
-                if data is None:
-                    missing += 1
-                    continue
-                name = named_for(file_name(image.file), data)
-                if name is None:
-                    left_out += 1
-                    continue
-                number += 1
-                target = folder / f"{number:03d}-{name}"
-                extra = 2
-                while target.exists():
-                    target = folder / f"{number:03d}-{extra}-{name}"
-                    extra += 1
-                target.write_bytes(data)
-                written += 1
-            for source, name in cards:
-                data = store.read(source)
-                if data is None:
-                    missing += 1
-                    continue
-                name = named_for(name, data)
-                if name is None:
-                    left_out += 1
-                    continue
-                target = folder / name
-                extra = 2
-                while target.exists():
-                    target = folder / f"{Path(name).stem}-{extra}{Path(name).suffix}"
-                    extra += 1
-                target.write_bytes(data)
-                written += 1
+            with user_files.Folder(folder, parent=self) as out:
+                made = sorted([*images, *videos], key=lambda record: record.created_at)
+                number = 0
+                for image in made:
+                    data = store.read(image.file)
+                    if data is None:
+                        missing += 1
+                        continue
+                    name = named_for(file_name(image.file), data)
+                    if name is None:
+                        left_out += 1
+                        continue
+                    number += 1
+                    target = out.free(
+                        lambda tried, number=number, name=name: (
+                            f"{number:03d}-{name}"
+                            if not tried
+                            else f"{number:03d}-{tried + 1}-{name}"
+                        )
+                    )
+                    out.write(target, data)
+                    written += 1
+                for source, name in cards:
+                    data = store.read(source)
+                    if data is None:
+                        missing += 1
+                        continue
+                    name = named_for(name, data)
+                    if name is None:
+                        left_out += 1
+                        continue
+                    target = out.free(
+                        lambda tried, name=name: (
+                            name
+                            if not tried
+                            else f"{Path(name).stem}-{tried + 1}{Path(name).suffix}"
+                        )
+                    )
+                    out.write(target, data)
+                    written += 1
+        except user_files.Cancelled:
+            self.statusBar().showMessage(f"Saving stopped: {written} saved.", 8000)
+            return
         except OSError as exc:
             self._warn_plain("Couldn't save the pictures", f"{folder}: {exc.strerror or exc}")
             return

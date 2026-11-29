@@ -23,8 +23,9 @@ from sealedlore.models.prompt_edit import (
 from sealedlore.storage.atomic import (
     NestedTooDeep,
     NumberTooLong,
-    atomic_write_json,
+    atomic_write_bytes,
     outside_json,
+    utf8,
 )
 
 PROMPT_SET_SUFFIX = ".sealedlore-prompts.json"
@@ -46,15 +47,22 @@ def prompt_set(edits: Mapping[str, PromptEdit]) -> PromptSet:
 
 
 def write_prompt_set(path: Path, edits: Mapping[str, PromptEdit]) -> None:
-    atomic_write_json(Path(path), prompt_set(edits).model_dump())
+    atomic_write_bytes(Path(path), prompt_set_bytes(edits))
 
 
-def read_prompt_set(path: Path) -> PromptSet:
+def prompt_set_bytes(edits: Mapping[str, PromptEdit]) -> bytes:
+    """The file `write_prompt_set` writes, as bytes (gui/user_files.py)."""
+    return utf8(json.dumps(prompt_set(edits).model_dump(), indent=2, ensure_ascii=False))
+
+
+def read_prompt_set(path: Path, raw: bytes | None = None) -> PromptSet:
+    """The prompt set at `path`; `raw`, its bytes read already."""
     name = Path(path).name
     try:
-        if Path(path).stat().st_size > MAX_BYTES:
+        if (Path(path).stat().st_size if raw is None else len(raw)) > MAX_BYTES:
             raise PromptSetError(f"{name} is too large to be a prompt set.")
-        data = outside_json(Path(path).read_text(encoding="utf-8"))
+        text = Path(path).read_text(encoding="utf-8") if raw is None else raw.decode("utf-8")
+        data = outside_json(text)
     except OSError as exc:
         raise PromptSetError(f"Couldn't read {path}: {exc.strerror or exc}") from exc
     except UnicodeDecodeError as exc:

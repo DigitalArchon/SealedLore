@@ -35,8 +35,10 @@ from sealedlore.models.lore import LoreEntry, TavernEntry, lore_fingerprint
 from sealedlore.storage.atomic import (
     NestedTooDeep,
     NumberTooLong,
-    atomic_write_json,
+    atomic_write_bytes,
+    json_for_others,
     outside_json,
+    utf8,
 )
 from sealedlore.storage.image_meta import PNG_SIGNATURE
 from sealedlore.storage.png_text import PngTextError, text_chunks
@@ -850,7 +852,12 @@ def book_from_world(world: Mapping[str, Any], name: str = "") -> dict[str, Any]:
 
 def write_world(path: Path, book: Mapping[str, Any]) -> None:
     """A card's lorebook as SillyTavern's lorebook file, every setting kept."""
-    atomic_write_json(path, world_from_book(book), for_others=True)
+    atomic_write_bytes(path, world_bytes(book))
+
+
+def world_bytes(book: Mapping[str, Any]) -> bytes:
+    """The file `write_world` writes, as bytes (gui/user_files.py)."""
+    return utf8(json_for_others(world_from_book(book), indent=2))
 
 
 # --- other apps' lorebooks, as SillyTavern converts them on import ----------------------------
@@ -1411,6 +1418,13 @@ def _file_bytes(path: Path) -> bytes:
         raise LorebookError(f"Couldn't read {path}: {exc.strerror or exc}") from exc
 
 
+def _sized(data: bytes, name: str) -> bytes:
+    """`data`, read already, refused as `_file_bytes` refuses a file."""
+    if len(data) > MAX_BYTES:
+        raise LorebookError(f"{name} is too large to read.")
+    return data
+
+
 def read_json(path: Path) -> Any:
     """A JSON file, refused in plain words when it can't be one."""
     return json_of(_file_bytes(path), Path(path).name)
@@ -1453,13 +1467,14 @@ def lorebook_in_picture(data: bytes, name: str) -> Any:
         raise LorebookError(f"{name} has a lorebook in it that can't be read.") from exc
 
 
-def open_lorebook(path: Path) -> ReadLorebook:
+def open_lorebook(path: Path, data: bytes | None = None) -> ReadLorebook:
     """A lorebook file as SillyTavern's import reads one (`importWorldInfo`):
     a picture by the lorebook NovelAI keeps in it, anything else as JSON,
-    each taken as `lorebook_of` takes it. LorebookError, in words, else."""
+    each taken as `lorebook_of` takes it. LorebookError, in words, else.
+    `data`: its bytes, read already (gui/user_files.py)."""
     name = Path(path).name
     try:
-        data = _file_bytes(path)
+        data = _file_bytes(path) if data is None else _sized(data, name)
         if data.startswith(PNG_SIGNATURE):
             return lorebook_of(lorebook_in_picture(data, name), name, picture=True)
         return lorebook_of(json_of(data, name), name)
@@ -1474,7 +1489,7 @@ def read_lorebook(path: Path) -> Mapping[str, Any]:
     return open_lorebook(path).book
 
 
-def is_converted_lorebook(path: Path) -> bool:
+def is_converted_lorebook(path: Path, raw: bytes | None = None) -> bool:
     """Whether a file is another app's lorebook SillyTavern's import converts,
     told as there: any .lorebook file (NovelAI's own name for one), a picture
     with one of them in it, or JSON marked as one (`other_formats`). Whether
@@ -1486,7 +1501,7 @@ def is_converted_lorebook(path: Path) -> bool:
     if suffix not in LOREBOOK_SUFFIXES:
         return False
     try:
-        data = _file_bytes(path)
+        data = _file_bytes(path) if raw is None else _sized(raw, path.name)
         found = (
             lorebook_in_picture(data, path.name)
             if data.startswith(PNG_SIGNATURE)
@@ -1498,4 +1513,9 @@ def is_converted_lorebook(path: Path) -> bool:
 
 
 def write_lorebook(path: Path, entries: Sequence[LoreEntry]) -> None:
-    atomic_write_json(Path(path), book_from_lore(entries), for_others=True)
+    atomic_write_bytes(Path(path), lorebook_bytes(entries))
+
+
+def lorebook_bytes(entries: Sequence[LoreEntry]) -> bytes:
+    """The file `write_lorebook` writes, as bytes (gui/user_files.py)."""
+    return utf8(json_for_others(book_from_lore(entries), indent=2))

@@ -11,7 +11,6 @@ from __future__ import annotations
 import html
 import os
 import sys
-import tempfile
 import traceback
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
@@ -1661,11 +1660,10 @@ class MainWindow(
         from what was read, never from the share. Every look at it was on the
         window's thread: a story backup on a share cut a moment before froze
         the window for 82 seconds as its kind was told (Windows 11 lab, Nov 29
-        2026), before its own import, which read it off the thread, began. A
-        backup is imported from the bytes (a memory-only chat's comes back
-        with nothing written here); anything else from a copy in a private
-        temporary folder, removed after. A plot file reads itself off the
-        thread, with the pictures beside it (`_import_plot_file`)."""
+        2026), before its own import, which read it off the thread, began.
+        Nothing of it is written here first (a memory-only chat's backup comes
+        back with nothing written). A plot file reads itself off the thread,
+        with the pictures beside it (`_import_plot_file`)."""
         try:
             raw = user_files.read_bytes(path, parent=self)
         except user_files.Cancelled:
@@ -1673,22 +1671,34 @@ class MainWindow(
         except OSError as exc:
             self._warn_plain("Could not import", f"{path}: {exc}")
             return
-        if format_of(raw) == ARCHIVE_FORMAT:
-            self._import_archive(path, raw=raw)
-            return
-        with tempfile.TemporaryDirectory(
-            prefix="sealedlore-import-", ignore_cleanup_errors=True
-        ) as folder:
-            here = Path(folder) / path.name
-            here.write_bytes(raw)
-            self._import_file_at(str(here))
+        self._import_file_at(str(path), raw)
 
-    def _import_file_at(self, path: str) -> None:
-        """Import the file at `path` as whatever it turns out to be."""
+    def _fetched(self, path: str | Path, title: str) -> tuple[bool, bytes | None]:
+        """A file chosen to be read in: (True, None) on this computer's own
+        disks, read where it is as ever; (True, its bytes) on a network share,
+        read once off the window's thread (`user_files.chosen_bytes`); (False,
+        None) when Cancel was pressed or it couldn't be read (said, under
+        `title`)."""
+        try:
+            return True, user_files.chosen_bytes(path, parent=self._dialog_parent())
+        except user_files.Cancelled:
+            return False, None
+        except OSError as exc:
+            self._warn_plain(title, f"{Path(path).name}: {exc}")
+            return False, None
+
+    def _import_file_at(self, path: str, raw: bytes | None = None) -> None:
+        """Import the file at `path` as whatever it turns out to be; `raw`,
+        its bytes read already (a file on a network share), else it is read
+        where it is."""
         suffix = Path(path).suffix.lower()
         # A picture or a zip is never one of SealedLore's own JSON files.
         kind = (
-            None if suffix in (PLOT_SUFFIX, ".png", ".charx", ".zip") else file_format(Path(path))
+            None
+            if suffix in (PLOT_SUFFIX, ".png", ".charx", ".zip")
+            else file_format(Path(path))
+            if raw is None
+            else format_of(raw)
         )
         # A card, a lorebook or a prompt set leaves the story open. What opens
         # another asks about a memory-only scene or chat once the file is read
@@ -1696,43 +1706,43 @@ class MainWindow(
         # with errors, or notes answered Cancel, still cost the scene.
         if suffix == PLOT_SUFFIX:
             self._import_plot_file(Path(path))
-        elif suffix == ".zip" and is_backup(Path(path)):
+        elif suffix == ".zip" and is_backup(Path(path), raw):
             # Your characters, put back: no story opens, nothing is asked.
-            self.restore_collection(Path(path))
-        elif kind is None and is_converted_lorebook(Path(path)):
+            self.restore_collection(Path(path), data=raw)
+        elif kind is None and is_converted_lorebook(Path(path), raw):
             # NovelAI's (a .lorebook, or a picture), Agnai's or RisuAI's, which
             # SillyTavern converts. Asked before a card: a picture would be
             # taken for one, and an Agnai book with a description reads as an
             # old one.
-            self._import_lorebook_file(Path(path))
+            self._import_lorebook_file(Path(path), raw)
         elif suffix in (".png", ".charx"):
-            self._import_card(Path(path))
+            self._import_card(Path(path), raw)
         elif kind == ARCHIVE_FORMAT:
-            self._import_archive(Path(path))
+            self._import_archive(Path(path), raw=raw)
         elif kind == PROMPT_SET_FORMAT:
             # Not a story: the prompts, into the editor, kept on its Save.
-            self.open_prompt_editor(import_path=Path(path))
-        elif tavern_kind(Path(path)) == "card":
-            self._import_card(Path(path))
-        elif tavern_kind(Path(path)) == "lorebook":
-            self._import_lorebook_file(Path(path))
+            self.open_prompt_editor(import_path=Path(path), import_data=raw)
+        elif tavern_kind(Path(path), raw) == "card":
+            self._import_card(Path(path), raw)
+        elif tavern_kind(Path(path), raw) == "lorebook":
+            self._import_lorebook_file(Path(path), raw)
         else:
             # Anything else gets the scenario reader's plain-words error.
-            self._import_scenario(Path(path))
+            self._import_scenario(Path(path), raw)
 
-    def _import_lorebook_file(self, path: Path) -> None:
+    def _import_lorebook_file(self, path: Path, raw: bytes | None = None) -> None:
         """File → Import… of a lorebook (SillyTavern's, or one it converts):
         kept in Lorebooks, a story started with it, or into the open story's
         lore, as the author says (gui/window_lorebooks.py). It used to be lore
         for the open story only, refused with none open (the author, Nov 20
         2026: a lorebook on its own had no way in)."""
-        read = self._read_lorebook_file(path)
+        read = self._read_lorebook_file(path, data=raw)
         if read is not None:
             self.lorebook_arrived(read, path.stem, path.name)
 
-    def _import_scenario(self, path: Path) -> None:
+    def _import_scenario(self, path: Path, raw: bytes | None = None) -> None:
         try:
-            scenario = read_scenario(path)
+            scenario = read_scenario(path, raw)
         except ScenarioError as exc:
             self._warn_plain("Could not read scenario", str(exc))
             return
@@ -6066,15 +6076,18 @@ class MainWindow(
         self.stories.refresh(selected_id=story.id if story is not None else None)
         self._update_controls()
 
-    def open_prompt_editor(self, import_path: Path | None = None) -> None:
+    def open_prompt_editor(
+        self, import_path: Path | None = None, import_data: bytes | None = None
+    ) -> None:
         """File → Prompts (advanced)…: the texts for this story and for every
         story. `import_path`: a prompt set from File → Import…, taken in as
-        the editor's Import… takes one."""
+        the editor's Import… takes one (`import_data`: its bytes, read
+        already)."""
         if self._busy or self._settings_paused():
             return
         story = self.session.story if self.session else None
         dialog = PromptEditorDialog(self.config, story, root=self.root, parent=self)
-        if import_path is not None and not dialog.import_set(import_path):
+        if import_path is not None and not dialog.import_set(import_path, data=import_data):
             dialog.deleteLater()
             return
         accepted = dialog.exec() == PromptEditorDialog.Accepted

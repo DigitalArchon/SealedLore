@@ -47,16 +47,17 @@ from sealedlore.engine.prompt_edits import (
     unknown_keys,
 )
 from sealedlore.engine.prompt_texts import GROUPS, TEXTS
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.sizing import enter_only_on_buttons, size_to_screen
 from sealedlore.models.config import Config
 from sealedlore.models.prompt_edit import PromptEdit
 from sealedlore.models.story import Story
+from sealedlore.storage.atomic import atomic_write_bytes
 from sealedlore.storage.prompt_sets import (
     PROMPT_SET_SUFFIX,
     PromptSetError,
+    prompt_set_bytes,
     read_prompt_set,
-    write_prompt_set,
 )
 from sealedlore.storage.repository import stories_with_prompt_edits
 
@@ -522,7 +523,12 @@ class PromptEditorDialog(QDialog):
         if not path.endswith(PROMPT_SET_SUFFIX):
             path = str(Path(path).with_suffix("")) + PROMPT_SET_SUFFIX
         try:
-            write_prompt_set(Path(path), edits)
+            # On a network share, off the window's thread (gui/user_files.py).
+            user_files.write_bytes(
+                Path(path), prompt_set_bytes(edits), parent=self, here=atomic_write_bytes
+            )
+        except user_files.Cancelled:
+            return
         except OSError as exc:
             QMessageBox.warning(self, "Export prompts", f"Couldn't write {path}: {exc}")
             return
@@ -538,12 +544,21 @@ class PromptEditorDialog(QDialog):
         if path:
             self.import_set(Path(path))
 
-    def import_set(self, path: Path, how: str | None = None) -> bool:
+    def import_set(self, path: Path, how: str | None = None, data: bytes | None = None) -> bool:
         """Take a prompt set's edits into the scope shown: "replace" its own,
         or "add" to them (the set's win where both edit a text). `how` None
-        asks. Nothing is kept until Save, as with any edit here."""
+        asks. Nothing is kept until Save, as with any edit here. `data`: its
+        bytes, read already; one on a network share is read off the window's
+        thread (gui/user_files.py)."""
         try:
-            incoming = read_prompt_set(path)
+            if data is None:
+                data = user_files.chosen_bytes(path, parent=self)
+            incoming = read_prompt_set(path, data)
+        except user_files.Cancelled:
+            return False
+        except OSError as exc:
+            QMessageBox.warning(self, "Import prompts", f"{path.name}: {exc}")
+            return False
         except PromptSetError as exc:
             QMessageBox.warning(self, "Import prompts", str(exc))
             return False

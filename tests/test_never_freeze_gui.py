@@ -327,24 +327,22 @@ def _never_opened_here(monkeypatch, folder: Path) -> None:
     import builtins
     import io
 
-    real, real_os = io.open, os.open
-
     def here(file) -> None:
         inside = isinstance(file, (str, os.PathLike)) and str(file).startswith(str(folder))
         if inside and threading.current_thread() is threading.main_thread():
-            raise AssertionError(f"{file} opened on the window's thread")
+            raise AssertionError(f"{file} looked at on the window's thread")
 
-    def guarded(file, *args, **kwargs):
-        here(file)
-        return real(file, *args, **kwargs)
+    def guard(real):
+        def guarded(file=".", *args, **kwargs):
+            here(file)
+            return real(file, *args, **kwargs)
 
-    def guarded_os(file, *args, **kwargs):
-        here(file)
-        return real_os(file, *args, **kwargs)
+        return guarded
 
-    monkeypatch.setattr(io, "open", guarded)
-    monkeypatch.setattr(builtins, "open", guarded)
-    monkeypatch.setattr(os, "open", guarded_os)
+    monkeypatch.setattr(io, "open", guard(io.open))
+    monkeypatch.setattr(builtins, "open", guard(builtins.open))
+    for name in ("open", "stat", "lstat", "listdir", "scandir"):
+        monkeypatch.setattr(os, name, guard(getattr(os, name)))
 
 
 def test_file_import_never_opens_a_file_on_a_share_on_the_windows_thread(
@@ -476,3 +474,147 @@ def test_a_server_settings_asks_that_never_answers_gives_its_button_back(
     assert button.isEnabled() and said and "no answer" in said[0]
     gate.set()
     dialog.deleteLater()
+
+
+def _png() -> bytes:
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(QColor(40, 90, 160))
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.WriteOnly)
+    image.save(buffer, "PNG")
+    return bytes(data)
+
+
+def test_every_import_and_export_of_a_file_on_a_share_waits_off_the_windows_thread(
+    app, tmp_path: Path, monkeypatch
+):
+    """Windows 11 lab, Nov 29 2026: an import or an export on the window's
+    thread froze it for about 82 seconds on a share cut a moment before. A
+    card into the cast and into Your characters, a lorebook, a prompt set, a
+    file onto a card, a backup of Your characters out and back, a card out
+    as JSON and CHARX, cards into a folder (twice: the second get numbers),
+    a story's lorebook, its pictures into a folder, a picture saved: none of
+    it looks at the share on the window's thread."""
+    import json
+    import zipfile
+
+    from sealedlore.engine.prompt_edits import set_text
+    from sealedlore.gui import file_dialogs, image_dialog
+    from sealedlore.gui.prompt_editor import PromptEditorDialog
+    from sealedlore.models.image import ImageRef
+    from sealedlore.models.lore import LoreEntry
+    from sealedlore.storage import disk
+    from sealedlore.storage.collection_backup import open_backup
+    from sealedlore.storage.prompt_sets import PROMPT_SET_SUFFIX, read_prompt_set, write_prompt_set
+
+    nas = tmp_path / "nas"
+    (nas / "cards").mkdir(parents=True)
+    card = nas / "ada.json"
+    card.write_text(
+        json.dumps(
+            {
+                "spec": "chara_card_v2",
+                "spec_version": "2.0",
+                "data": {"name": "Ada Vell", "description": "A lighthouse keeper."},
+            }
+        ),
+        encoding="utf-8",
+    )
+    lorebook = nas / "harbor lore.json"
+    lorebook.write_text(
+        json.dumps({"entries": {"0": {"uid": 0, "key": ["fog"], "content": "The fog bell."}}}),
+        encoding="utf-8",
+    )
+    notes = nas / "notes.txt"
+    notes.write_text("Glass Harbor tide tables.", encoding="utf-8")
+    pack = nas / "faces.zip"
+    with zipfile.ZipFile(pack, "w") as archive:
+        archive.writestr("joy.png", _png())
+    window = _window(tmp_path)
+    window.show()
+    window.session.story.reference_images.append(
+        ImageRef(id="p1", file="images/refs/p1.png", caption="the bell")
+    )
+    window.session.pictures.write("images/refs/p1.png", _png())
+    window.session.add_lore(
+        [LoreEntry(title="Fog bell", content="It rings at dusk.", keywords=["bell"])]
+    )
+    incoming: dict = {}
+    set_text(incoming, "storyteller.rules", "Keep the fog in every scene.")
+    prompts = nas / f"harbor{PROMPT_SET_SUFFIX}"
+    write_prompt_set(prompts, incoming)
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: str(path).startswith(str(nas)))
+    _never_opened_here(monkeypatch, nas)
+    answers: list[str] = []
+    answer = lambda *a, **k: (answers.pop(0), "")  # noqa: E731
+    monkeypatch.setattr(file_dialogs, "open_file_name", answer)
+    monkeypatch.setattr(file_dialogs, "save_file_name", answer)
+    monkeypatch.setattr(file_dialogs, "existing_directory", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(window, "_ask_replace_kept", lambda names: True)
+    into_cast: list[str] = []
+    monkeypatch.setattr(window, "_card_into_story", lambda tavern: into_cast.append(tavern.name))
+
+    answers.append(str(card))
+    window.import_card_to_cast()
+    assert into_cast == ["Ada Vell"]
+    window._import_to_collection([str(card)])
+    kept = next(c for c in window._kept() if c.name == "Ada Vell")
+    window.import_lorebooks([lorebook])
+    window._add_card_files(kept, [str(notes)])
+    assert any(asset.name == "notes" for asset in kept.tavern.assets)
+    index = next(i for i, a in enumerate(kept.tavern.assets) if a.name == "notes")
+    answers.append(str(notes))
+    window._replace_card_file(kept, index)
+    answers.append(str(nas / "notes out.txt"))
+    window._collection_file("save", index, kept.id)
+    answers.append(str(lorebook))
+    window._collection_lorebook("import", kept.id)
+    answers.append(str(nas / "ada lore.json"))
+    window._collection_lorebook("export", kept.id)
+    answers.append(str(pack))
+    window._collection_expressions(kept.id)
+    assert any(ref.expression == "joy" for ref in kept.reference_images)
+    lore_in: list[str] = []
+    monkeypatch.setattr(window, "_lore_into_story", lambda imported, source: lore_in.append(source))
+    answers.append(str(lorebook))
+    window.import_lorebook()
+    assert lore_in == ["harbor lore.json"]
+    answers += [str(nas / "ada out.json"), str(nas / "ada out.charx")]
+    window._export_kept(kept.id, "json")
+    window._export_kept(kept.id, "charx")
+    answers += [str(nas / "cards"), str(nas / "cards")]
+    window._export_chosen([kept], "json")
+    window._export_chosen([kept], "json")
+    answers.append(str(nas / "Your characters.zip"))
+    window._backup_collection()
+    answers.append(str(nas / "Your characters.zip"))
+    window.restore_collection()
+    answers.append(str(nas / "story lore.json"))
+    window.export_lorebook()
+    answers.append(str(nas / "pictures"))
+    (nas / "pictures").mkdir()
+    window.save_all_pictures()
+    answers.append(str(nas / "bell.png"))
+    image_dialog.save_picture_as(window, _png(), "bell.png")
+    editor = PromptEditorDialog(window.config, window.session.story, root=tmp_path, parent=window)
+    assert editor.import_set(prompts, how="add")
+    answers.append(str(nas / f"out{PROMPT_SET_SUFFIX}"))
+    editor.export_button.click()
+    editor.deleteLater()
+    window.close()
+    monkeypatch.undo()
+    names = sorted(p.name for p in (nas / "cards").iterdir())
+    assert names == ["Ada Vell 2.json", "Ada Vell.json"], names
+    assert (nas / "ada out.json").exists() and (nas / "ada out.charx").exists()
+    with open_backup(nas / "Your characters.zip") as backup:
+        assert "Ada Vell" in [c.name for c in backup.characters]
+    assert "Fog bell" in (nas / "story lore.json").read_text(encoding="utf-8")
+    assert "fog bell" in (nas / "ada lore.json").read_text(encoding="utf-8").lower()
+    assert (nas / "notes out.txt").read_text(encoding="utf-8") == "Glass Harbor tide tables."
+    assert [p.name for p in (nas / "pictures").iterdir()] == ["added-1.png"]
+    assert (nas / "bell.png").read_bytes()[:4] == b"\x89PNG"
+    assert "storyteller.rules" in read_prompt_set(nas / f"out{PROMPT_SET_SUFFIX}").edits

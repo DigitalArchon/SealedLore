@@ -49,7 +49,6 @@ from sealedlore.models.story import OpeningPicture, StyleDirectives
 from sealedlore.models.tavern import CardAsset, TavernFields
 from sealedlore.storage.atomic import (
     NestedTooDeep,
-    atomic_write_json,
     json_for_others,
     outside_json,
     utf8,
@@ -628,7 +627,9 @@ def _expression_notes(left: int, linked: int) -> list[str]:
     return notes
 
 
-def expressions_from_zip(path: Path) -> tuple[list[tuple[str, bytes]], list[str]]:
+def expressions_from_zip(
+    path: Path, data: bytes | None = None
+) -> tuple[list[tuple[str, bytes]], list[str]]:
     """A SillyTavern expression pack: a zip of pictures named by expression
     ("joy.png", "joy-2.png"), at any depth. (name, bytes) each, stripped of
     hidden data, within the same limits as a card's; and what was left out.
@@ -636,7 +637,7 @@ def expressions_from_zip(path: Path) -> tuple[list[tuple[str, bytes]], list[str]
     found: list[tuple[str, bytes]] = []
     total = left = 0
     try:
-        archive = zipfile.ZipFile(path)
+        archive = zipfile.ZipFile(path if data is None else io.BytesIO(data))
     except _DAMAGED as exc:
         raise CardError(f"{Path(path).name} isn't a zip of pictures: {exc}") from exc
     with archive:
@@ -668,12 +669,14 @@ def expressions_from_zip(path: Path) -> tuple[list[tuple[str, bytes]], list[str]
     return found, _expression_notes(left, 0)
 
 
-def read_card(path: Path) -> TavernCard:
+def read_card(path: Path, data: bytes | None = None) -> TavernCard:
+    """The card at `path`; `data`, its bytes read already (one on a network
+    share is read off the window's thread, gui/user_files.py)."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == ".json":
         try:
-            parsed = read_json(path)
+            parsed = read_json(path) if data is None else json_of(data, path.name)
         except NestedLorebook as exc:
             raise _too_deep(path.name) from exc
         except LorebookError as exc:
@@ -684,6 +687,12 @@ def read_card(path: Path) -> TavernCard:
     if suffix not in CARD_SUFFIXES:
         raise CardError(f"{path.name} isn't a card: a card is a .png, .json or .charx file.")
     limit = MAX_BYTES if suffix == ".png" else MAX_ARCHIVE_BYTES
+    if data is not None:
+        if len(data) > limit:
+            raise CardError(f"{path.name} is too large to be a card.")
+        if suffix == ".charx":
+            return _charx_card(io.BytesIO(data), path.name)
+        return _png_card(data, path.name)
     try:
         if path.stat().st_size > limit:
             raise CardError(f"{path.name} is too large to be a card.")
@@ -750,13 +759,14 @@ def tavern_from_file(
     raise CardError(f"{name} is neither a character card nor a lorebook.")
 
 
-def tavern_kind(path: Path) -> str | None:
+def tavern_kind(path: Path, raw: bytes | None = None) -> str | None:
     """ "card" or "lorebook" for a SillyTavern JSON file, else None. (A PNG
-    or a CHARX is a card or nothing: `read_card` says which.)"""
+    or a CHARX is a card or nothing: `read_card` says which.) `raw`: its
+    bytes, read already."""
     if Path(path).suffix.lower() != ".json":
         return None
     try:
-        data = read_json(path)
+        data = read_json(path) if raw is None else json_of(raw, Path(path).name)
     except (LorebookError, RecursionError):
         return None
     if looks_like_card(data):
@@ -1541,8 +1551,16 @@ def json_card(v3: Mapping[str, Any]) -> dict[str, Any]:
 def write_card(path: Path, v2: Mapping[str, Any], v3: Mapping[str, Any], png: bytes | None) -> None:
     """A .png card with the picture (its hidden data removed, or CardError),
     or a .json card (`json_card`)."""
-    path = Path(path)
-    if path.suffix.lower() == ".png":
+    write_bytes_atomic(Path(path), card_bytes(Path(path).suffix, v2, v3, png))
+
+
+def card_bytes(
+    suffix: str, v2: Mapping[str, Any], v3: Mapping[str, Any], png: bytes | None
+) -> bytes:
+    """The file `write_card` writes for a name ending in `suffix`, as bytes:
+    for a folder on a network share, written there off the window's thread
+    (gui/user_files.py)."""
+    if suffix.lower() == ".png":
         if png is None:
             raise CardError("a PNG card needs the character's picture")
         try:
@@ -1551,6 +1569,5 @@ def write_card(path: Path, v2: Mapping[str, Any], v3: Mapping[str, Any], png: by
             raise CardError(f"their picture couldn't have its hidden data removed ({exc})") from exc
         if picture_kind(png) != ".png":
             raise CardError("a PNG card's picture must be a PNG")
-        write_bytes_atomic(path, card_png(png, v2, v3))
-    else:
-        atomic_write_json(path, json_card(v3), for_others=True)
+        return card_png(png, v2, v3)
+    return utf8(json_for_others(json_card(v3), indent=2))
