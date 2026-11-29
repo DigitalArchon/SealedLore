@@ -5335,9 +5335,15 @@ class StorySession(
         model = prompt.model or self.model
         if not model or usage.prompt_tokens <= 0 or prompt.budget.total <= 0:
             return
-        current = self.estimator.factor_for(model)
+        current = self.estimator.factor_for(model, rough=prompt.rough)
         rolled = updated_correction_factor(current, prompt.budget.total, usage.prompt_tokens)
         if abs(rolled - current) < 1e-6:
+            return
+        if prompt.rough:
+            # Counted by characters, not the vocabulary (not loaded yet, or
+            # not to be had): learned for such counts, in this process only.
+            # Saved, it skewed every exact count after it.
+            self.estimator.rough_factors[model] = rolled
             return
         if self.memory_only or (span is not None and span.keep == "memory"):
             # The estimator learns for this process; the config doesn't: an

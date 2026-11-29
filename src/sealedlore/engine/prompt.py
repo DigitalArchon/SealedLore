@@ -242,6 +242,9 @@ class AssembledPrompt:
     # Which cast cards went whole, condensed or short (engine/cast_fit.py);
     # None when the system block was given whole (`system_parts`).
     cast_fit: CastFit | None = None
+    # Counted, at least in part, approximately (engine/tokens.py: the
+    # vocabulary not loaded): what the reply's usage teaches is the process's.
+    rough: bool = False
 
     @property
     def needs_archival(self) -> bool:
@@ -701,6 +704,7 @@ def _assemble(
     own `summaries_text`, `render_node` for plain history, and `chat` so the
     stand-in first message is the chat's, not the story's."""
     estimator = estimator or TokenEstimator()
+    rough_before = estimator.rough_counts
     options = options or AssemblyOptions()
     model = options.model or story.defaults.main_model
     cast_by_id = {character.id: character for character in cast}
@@ -855,6 +859,7 @@ def _assemble(
         excluded_node_ids=tuple(item.node.id for item in dropped),
         excluded_tokens=sum(item.tokens for item in dropped),
         cast_fit=cast_fit,
+        rough=estimator.rough_counts != rough_before,
     )
 
 

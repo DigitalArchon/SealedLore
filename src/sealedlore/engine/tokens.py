@@ -8,12 +8,35 @@ response. Estimates must always be presented as approximate in the UI.
 tiktoken fetches its encoding on first use, so the encoder is loaded lazily
 and falls back to a character heuristic when unavailable — a desktop app has
 to keep working offline, and tests must never reach the network.
+
+**Nothing waits long for the vocabulary** (`_Vocabulary`). tiktoken's own
+fetch is `requests.get` with no timeout, made under its registry's lock, and
+a story opened meanwhile counted on the window's thread, which waited on
+that lock for as long as the download took (with `--story`, it made the
+download itself). The vocabulary is now loaded once, on a thread of its own,
+and fetched by us when tiktoken has none cached: https only, within
+FETCH_SECONDS, its sha256 checked, into the file tiktoken reads it from; so
+tiktoken itself is only ever asked for one it has. Counting waits for the
+load only until WAIT_SECONDS after it began, on whatever thread counts, and
+counts approximately while it is still under way or has failed (tried again
+after RETRY_SECONDS). A correction learned from a count made approximately
+is the process's alone (`rough_factors`), never the config's: a factor
+learned against the character count, saved, skewed every exact count after.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
+import os
+import tempfile
+import threading
+import time
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from sealedlore.threads import BackgroundThread
 
 DEFAULT_ENCODING = "o200k_base"
 FALLBACK_CHARS_PER_TOKEN = 4.0
@@ -24,9 +47,178 @@ MIN_CORRECTION_FACTOR = 0.5
 MAX_CORRECTION_FACTOR = 2.0
 DEFAULT_SMOOTHING = 0.25
 
+# Where tiktoken fetches each encoding the app counts with, and the sha256 it
+# checks it by (tiktoken_ext/openai_public.py; packaging/appimage/build.sh pins
+# the same file for the AppImage, which carries it).
+VOCABULARIES = {
+    "o200k_base": (
+        "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+        "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
+    ),
+}
+# The whole fetch of a vocabulary (3.6 MB), and each read in it.
+FETCH_SECONDS = 30.0
+FETCH_READ_SECONDS = 10.0
+FETCH_MAX_BYTES = 16 * 1024 * 1024
+# How long counting waits for a vocabulary being loaded, from when its load
+# began (from tiktoken's cache it takes ~0.25 s): on the window's thread too.
+WAIT_SECONDS = 2.0
+# A load that failed (offline, nothing cached) is tried again after this.
+RETRY_SECONDS = 600.0
+
 
 def fallback_counter(text: str) -> int:
     return math.ceil(len(text) / FALLBACK_CHARS_PER_TOKEN)
+
+
+def cache_path(url: str) -> Path | None:
+    """The file tiktoken reads `url`'s vocabulary from (as its
+    `load.read_file_cached` names it), or None where it keeps no cache (it
+    would then fetch it itself, with no limit, every time)."""
+    if "TIKTOKEN_CACHE_DIR" in os.environ:
+        folder = os.environ["TIKTOKEN_CACHE_DIR"]
+    elif "DATA_GYM_CACHE_DIR" in os.environ:
+        folder = os.environ["DATA_GYM_CACHE_DIR"]
+    else:
+        folder = os.path.join(tempfile.gettempdir(), "data-gym-cache")
+    if folder == "":
+        return None
+    return Path(folder) / hashlib.sha1(url.encode()).hexdigest()
+
+
+def _cached(path: Path, sha256: str) -> bool:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() == sha256
+    except OSError:
+        return False
+
+
+def fetch_vocabulary(url: str, sha256: str, path: Path, *, client: Any = None) -> None:
+    """`url`'s vocabulary into `path`, where tiktoken reads it: over https,
+    within FETCH_SECONDS, no more than FETCH_MAX_BYTES, and only if its sha256
+    is `sha256`. Raises OSError (any failure: the caller counts approximately)."""
+    import httpx
+
+    from sealedlore.providers.http import make_client
+
+    deadline = time.monotonic() + FETCH_SECONDS
+    own = client is None
+    if own:
+        client = make_client(url, timeout=httpx.Timeout(FETCH_READ_SECONDS))
+    digest = hashlib.sha256()
+    parts: list[bytes] = []
+    size = 0
+    try:
+        with client.stream("GET", url) as response:
+            if response.status_code != 200:
+                raise OSError(f"{url} answered HTTP {response.status_code}")
+            for part in response.iter_bytes():
+                size += len(part)
+                if size > FETCH_MAX_BYTES:
+                    raise OSError(f"{url} sent more than a vocabulary is")
+                if time.monotonic() > deadline:
+                    raise OSError(f"{url} wasn't fetched within {FETCH_SECONDS:g} seconds")
+                digest.update(part)
+                parts.append(part)
+    except httpx.HTTPError as exc:
+        raise OSError(f"{url} couldn't be fetched: {exc}") from exc
+    finally:
+        if own:
+            client.close()
+    if digest.hexdigest() != sha256:
+        raise OSError(f"{url} didn't have the sha256 tiktoken checks it by")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        temporary.write_bytes(b"".join(parts))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class _Vocabulary:
+    """One encoding of tiktoken's, loaded once a process on a thread of its
+    own (see the module's note)."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.encoding: Any = None
+        self._lock = threading.Lock()
+        self._loaded = threading.Event()
+        self._began: float | None = None  # while loading: when
+        self._failed_at: float | None = None
+
+    def start(self) -> float | None:
+        """Begin loading, unless loaded, loading, or failed a moment ago;
+        when the load under way began, or None."""
+        with self._lock:
+            if self.encoding is not None:
+                return None
+            if self._began is None:
+                failed = self._failed_at
+                if failed is not None and time.monotonic() - failed < RETRY_SECONDS:
+                    return None
+                self._began = time.monotonic()
+                self._loaded.clear()
+                BackgroundThread(target=self._load, name="tokenizer").start()
+            return self._began
+
+    def get(self) -> Any:
+        """The encoding, or None (counting approximately for now): waited
+        for only until WAIT_SECONDS after its load began."""
+        if self.encoding is not None:
+            return self.encoding
+        began = self.start()
+        if began is not None:
+            self._loaded.wait(max(0.0, began + WAIT_SECONDS - time.monotonic()))
+        return self.encoding
+
+    def _load(self) -> None:
+        encoding = None
+        try:
+            encoding = _load_encoding(self.name)
+        except Exception:  # noqa: BLE001 - counted approximately; tried again later
+            encoding = None
+        finally:
+            with self._lock:
+                self.encoding = encoding
+                self._began = None
+                self._failed_at = None if encoding is not None else time.monotonic()
+            self._loaded.set()
+
+
+def _load_encoding(name: str) -> Any:
+    """tiktoken's `name`, only ever from its cache: what isn't there is
+    fetched first (`fetch_vocabulary`). Raises on any failure."""
+    known = VOCABULARIES.get(name)
+    if known is None:
+        raise LookupError(f"no vocabulary known for {name}")
+    url, sha256 = known
+    path = cache_path(url)
+    if path is None:
+        raise LookupError("tiktoken keeps no cache here")
+    if not _cached(path, sha256):
+        fetch_vocabulary(url, sha256, path)
+    import tiktoken
+
+    return tiktoken.get_encoding(name)
+
+
+_vocabularies: dict[str, _Vocabulary] = {}
+_vocabularies_lock = threading.Lock()
+
+
+def vocabulary(name: str = DEFAULT_ENCODING) -> _Vocabulary:
+    with _vocabularies_lock:
+        found = _vocabularies.get(name)
+        if found is None:
+            found = _vocabularies[name] = _Vocabulary(name)
+        return found
+
+
+def warm_up(name: str = DEFAULT_ENCODING) -> None:
+    """Begin loading the vocabulary now, waiting for nothing."""
+    vocabulary(name).start()
 
 
 class TokenEstimator:
@@ -48,40 +240,37 @@ class TokenEstimator:
         # Apart from `factors`, which the window shares with the config: set
         # there, a factor reached config.json with its next save.
         self.process_factors: dict[str, float] = {}
+        # Learned from prompts counted approximately (the vocabulary not
+        # loaded yet, or not to be had), and used only for such counts: for
+        # this process alone, never the config's (see the module's note).
+        self.rough_factors: dict[str, float] = {}
+        # How many counts so far were approximate (`AssembledPrompt.rough`).
+        self.rough_counts = 0
         self._encoding_name = encoding_name
         self._counter = counter
-        self._counter_is_exact = counter is not None
-        self._loaded = counter is not None
 
     @property
     def is_approximate(self) -> bool:
         """True when counts come from the character heuristic, not a tokenizer."""
-        self._ensure_counter()
-        return not self._counter_is_exact
+        return self._counter is None and vocabulary(self._encoding_name).get() is None
 
-    def _ensure_counter(self) -> Callable[[str], int]:
-        # `_loaded` is set only once the counter exists: the estimator is shared
-        # with background threads (archival, the reads), and one that saw
-        # `_loaded` before `_counter` was assigned found None (live, two
-        # threads assembling at once).
-        if not self._loaded:
-            try:
-                import tiktoken
+    def _count(self, text: str) -> tuple[int, bool]:
+        """`text`'s count, and whether it was exact."""
+        if self._counter is not None:
+            return self._counter(text), True
+        encoding = vocabulary(self._encoding_name).get()
+        if encoding is None:
+            self.rough_counts += 1
+            return fallback_counter(text), False
+        return len(encoding.encode(text)), True
 
-                encoding = tiktoken.get_encoding(self._encoding_name)
-            except Exception:
-                self._counter_is_exact = False
-                self._counter = fallback_counter
-            else:
-                self._counter_is_exact = True
-                self._counter = lambda text: len(encoding.encode(text))
-            self._loaded = True
-        assert self._counter is not None
-        return self._counter
-
-    def factor_for(self, model: str | None) -> float:
+    def factor_for(self, model: str | None, *, rough: bool = False) -> float:
+        """The correction for `model`'s counts: `rough`, for one counted
+        approximately."""
         if model is None:
             return 1.0
+        if rough:
+            return self.rough_factors.get(model, 1.0)
         if model in self.process_factors:
             return self.process_factors[model]
         return self.factors.get(model, 1.0)
@@ -89,12 +278,13 @@ class TokenEstimator:
     def raw_count(self, text: str) -> int:
         if not text:
             return 0
-        return self._ensure_counter()(text)
+        return self._count(text)[0]
 
     def estimate(self, text: str, model: str | None = None) -> int:
         if not text:
             return 0
-        return math.ceil(self.raw_count(text) * self.factor_for(model))
+        count, exact = self._count(text)
+        return math.ceil(count * self.factor_for(model, rough=not exact))
 
 
 def updated_correction_factor(

@@ -74,7 +74,10 @@ def test_with_no_vocabulary_cached_the_tests_count_approximately_and_fetch_nothi
     network guard in every test that warmed the tokenizer (3.1.0b13's CI)."""
     import tiktoken.registry
 
+    from sealedlore.engine import tokens
+
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
+    monkeypatch.setattr(tokens, "_vocabularies", {})
     assert TokenEstimator().is_approximate
     assert list(tmp_path.iterdir()) == []

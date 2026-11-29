@@ -61,7 +61,7 @@ from sealedlore.engine.session import (
     StorySession,
     TurnShape,
 )
-from sealedlore.engine.tokens import TokenEstimator
+from sealedlore.engine.tokens import TokenEstimator, warm_up
 from sealedlore.engine.usage import usage_fields, usage_report
 from sealedlore.gui import crop_dialog, file_dialogs, plain_text, start_page, text_size
 from sealedlore.gui.bad_hosts import bad_hosts
@@ -231,7 +231,6 @@ from sealedlore.storage.scenario import (
 from sealedlore.storage.tavern_cards import tavern_kind
 from sealedlore.storage.tavern_lore import is_converted_lorebook, their_lorebook
 from sealedlore.storage.template_pictures import apply_kept, read_kept, template_of
-from sealedlore.threads import BackgroundThread
 from sealedlore.tree import path_to
 
 # The panel beside the story: its title with no story open, and what each
@@ -6176,9 +6175,9 @@ class MainWindow(
         """tiktoken reads its vocabulary on first use (~0.25s, holding the
         interpreter): off the GUI thread, and once the window is up. Started
         while the window was being built, it took most of that time from the
-        window's first paint. A story opened meanwhile waits for the rest of
-        the load (tiktoken loads an encoding once)."""
-        BackgroundThread(target=lambda: self.estimator.raw_count("warm up"), daemon=True).start()
+        window's first paint. A story opened meanwhile waits a moment for the
+        rest of the load, and no longer than that (engine/tokens.py)."""
+        warm_up()
 
     def _warn_store_python(self) -> None:
         """On the Microsoft Store's Python the data folder is kept inside

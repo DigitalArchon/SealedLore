@@ -290,3 +290,164 @@ def test_a_refused_write_is_not_asked_again_until_it_answers(memory_keychain, tm
     keychain.try_again()
     save_config(config, root=tmp_path)
     assert asked == ["set", "set"]
+
+
+# --- tiktoken's vocabulary --------------------------------------------------------------
+
+
+class _Encoding:
+    def encode(self, text: str) -> list[int]:
+        return list(range(len(text.split())))
+
+
+@pytest.fixture
+def stuck_vocabulary(monkeypatch):
+    """A vocabulary whose load doesn't come (tiktoken's download, with no
+    timeout, under its registry's lock) until `gate` is set."""
+    from sealedlore.engine import tokens
+
+    gate = threading.Event()
+    monkeypatch.setattr(tokens, "_vocabularies", {})
+    monkeypatch.setattr(tokens, "WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(tokens, "_load_encoding", lambda name: gate.wait(30) and _Encoding())
+    yield gate
+    gate.set()
+
+
+def test_counting_waits_for_the_vocabulary_only_a_moment(stuck_vocabulary):
+    """A story opened while it downloaded waited on the window's thread for
+    as long as the download took."""
+    from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+
+    estimator = TokenEstimator()
+    began = time.monotonic()
+    assert estimator.raw_count("one two three four five") == fallback_counter(
+        "one two three four five"
+    )
+    assert time.monotonic() - began < 1.0
+    began = time.monotonic()
+    assert estimator.is_approximate
+    estimator.raw_count("and again")
+    assert time.monotonic() - began < 0.1, "waited for once, not at every count"
+    stuck_vocabulary.set()
+    deadline = time.monotonic() + 5
+    while estimator.is_approximate and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert estimator.raw_count("one two three") == 3
+
+
+def test_a_correction_learned_while_counting_by_characters_is_never_saved(
+    stuck_vocabulary, tmp_path, story, cast
+):
+    """Learned against the character count and saved, a factor skewed every
+    exact count after it, in every later run."""
+    from sealedlore.engine.prompt import TurnRequest
+    from sealedlore.engine.session import StorySession
+    from sealedlore.engine.tokens import TokenEstimator
+    from sealedlore.models.config import Config
+    from sealedlore.models.node import Usage
+    from sealedlore.providers.mock import MockChatProvider
+    from sealedlore.storage.repository import StoryBundle, load_config, save_story_bundle
+
+    story.defaults.main_model = "some/model"
+    bundle = StoryBundle(story=story, cast=cast)
+    save_story_bundle(bundle, root=tmp_path)
+    config = Config()
+    estimator = TokenEstimator(factors=config.token_correction_factors)
+    session = StorySession(
+        bundle,
+        config,
+        MockChatProvider(["The door gives."], usage=Usage(prompt_tokens=5_000)),
+        root=tmp_path,
+        estimator=estimator,
+    )
+    turn = TurnRequest(
+        speaker_id="char-serrik", user_text="I push.", controlled_character_id="char-serrik"
+    )
+    list(session.send(turn))
+    assert session.last_prompt.rough
+    assert estimator.factor_for("some/model", rough=True) > 1.0, "learned, for this run's counts"
+    assert estimator.factor_for("some/model") == 1.0
+    assert config.token_correction_factors == {}
+    assert load_config(root=tmp_path).token_correction_factors == {}
+
+
+def test_the_vocabulary_is_fetched_within_a_limit_and_checked(tmp_path, monkeypatch):
+    import hashlib
+
+    import httpx
+
+    from sealedlore.engine import tokens
+
+    fetch = tokens.fetch_vocabulary.real
+    body = b"vocabulary " * 100
+    sha = hashlib.sha256(body).hexdigest()
+    url = "https://vocab.example/o200k_base.tiktoken"
+
+    def client(handler) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    target = tmp_path / "cache" / "file"
+    fetch(url, sha, target, client=client(lambda request: httpx.Response(200, content=body)))
+    assert target.read_bytes() == body
+    with pytest.raises(OSError, match="sha256"):
+        fetch(
+            url,
+            "0" * 64,
+            tmp_path / "other",
+            client=client(lambda r: httpx.Response(200, content=body)),
+        )
+    assert not (tmp_path / "other").exists()
+    with pytest.raises(OSError, match="HTTP 404"):
+        fetch(url, sha, tmp_path / "other", client=client(lambda r: httpx.Response(404)))
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            while True:
+                time.sleep(0.05)
+                yield b"x"
+
+    monkeypatch.setattr(tokens, "FETCH_SECONDS", 0.3)
+    began = time.monotonic()
+    with pytest.raises(OSError, match="within"):
+        fetch(
+            url,
+            sha,
+            tmp_path / "other",
+            client=client(lambda r: httpx.Response(200, stream=Trickle())),
+        )
+    assert time.monotonic() - began < 2
+
+
+def test_tiktoken_reads_the_vocabulary_from_where_it_is_fetched_to(tmp_path, monkeypatch):
+    """Asked for one it hasn't got, tiktoken downloads it itself, with no
+    limit: it must find ours where we put it."""
+    import hashlib
+
+    import tiktoken.load
+
+    from sealedlore.engine import tokens
+
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    url = "https://vocab.example/o200k_base.tiktoken"
+    body = b"what we fetched"
+    tokens.cache_path(url).write_bytes(body)
+
+    def never(blobpath):
+        raise AssertionError("tiktoken fetched it itself")
+
+    monkeypatch.setattr(tiktoken.load, "read_file", never)
+    assert tiktoken.load.read_file_cached(url, hashlib.sha256(body).hexdigest()) == body
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", "")
+    assert tokens.cache_path(url) is None, "no cache: never asked of tiktoken"
+
+
+def test_the_vocabulary_is_the_one_tiktoken_names():
+    from pathlib import Path as _Path
+
+    openai_public = pytest.importorskip("tiktoken_ext.openai_public")
+    from sealedlore.engine.tokens import DEFAULT_ENCODING, VOCABULARIES
+
+    url, sha = VOCABULARIES[DEFAULT_ENCODING]
+    source = _Path(openai_public.__file__).read_text(encoding="utf-8")
+    assert f'"{url}",\n        expected_hash="{sha}"' in source

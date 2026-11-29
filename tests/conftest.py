@@ -443,6 +443,20 @@ def _tokenizer_never_fetched() -> None:
 
     tiktoken.load.read_file = read_file
 
+    from sealedlore.engine import tokens
+
+    def fetch_vocabulary(url: str, *args, **kwargs) -> None:
+        raise OSError(f"tests never download tiktoken's files: {url}")
+
+    # The app's own fetch of it (engine/tokens.py), the same; `real` for the
+    # tests of the fetch itself, which give it a client of their own.
+    fetch_vocabulary.real = tokens.fetch_vocabulary
+    tokens.fetch_vocabulary = fetch_vocabulary
+    # A count waits for the vocabulary's load to the end: from a cache it
+    # comes in a fraction of a second, but a busy runner must not make a
+    # test count approximately where it counted exactly the run before.
+    tokens.WAIT_SECONDS = 120.0
+
 
 _tokenizer_never_fetched()
 
