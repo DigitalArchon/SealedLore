@@ -78,7 +78,7 @@ from sealedlore.gui.ref_images import (
 )
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, size_to_screen
 from sealedlore.gui.worker import GenerationWorker, as_job
-from sealedlore.gui.workers import WorkerThread
+from sealedlore.gui.workers import WorkerThread, stop_then_let_go
 from sealedlore.models.character import Character
 from sealedlore.models.image import GeneratedImage, ImageRef, RefUse
 from sealedlore.models.lore import LoreEntry
@@ -1034,11 +1034,21 @@ class ImageDialog(QDialog):
         if not enter_only_on_buttons(self, event):
             super().keyPressEvent(event)
 
+    def _closed_letting_go(self) -> None:
+        """Its job didn't end in time after Cancel, and was let go of
+        (gui/workers.stop_then_let_go): the dialog closes now. It used to
+        stay until the job ended, if ever."""
+        self._worker, self._thread = None, None
+        super().reject()
+
     def reject(self) -> None:
         if self._worker is not None:
             self._closing = True
             self._worker.stop()
             self._show_status("Stopping…")
+            stop_then_let_go(
+                self, self._thread, self._worker, self._on_written, self._closed_letting_go
+            )
             return
         text = self.prompt.toPlainText()
         if text.strip() and text not in (self._written_prompt, self._opened_prompt):

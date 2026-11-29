@@ -39,7 +39,7 @@ import weakref
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QCoreApplication, QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, Qt, QThread, QTimer, Signal, Slot
 from shiboken6 import isValid
 
 from sealedlore import threads
@@ -113,12 +113,16 @@ class _Life:
         if self.over:
             return
         self.over = True
-        session, self._session = self._session, None
         try:
-            if session is not None:
-                _give_back(session)
+            self.give_back()
         finally:
             threads.release()
+
+    def give_back(self) -> None:
+        """The session, given back (once): the thread no longer has it."""
+        session, self._session = self._session, None
+        if session is not None:
+            _give_back(session)
 
 
 def _end(thread: QThread | None, life: _Life) -> None:
@@ -182,6 +186,96 @@ class WorkerThread(QThread):
         self.finished.connect(_Ender(self, life).ended, Qt.QueuedConnection)
         _started.add(self)
         super().start(priority)
+
+
+def _give_back_now(thread: WorkerThread) -> None:
+    life = thread._life
+    if life is not None:
+        life.give_back()
+
+
+# --- jobs let go of ----------------------------------------------------------------------
+
+# How long a Stop or a Close waits for a job to end before letting it go
+# (`let_go`): a job whose wait no Stop reaches (a disk or share that has
+# gone, a library call) gave the window back only when it ended, if ever.
+LET_GO_MS = 3000
+
+# What keeps each job let go of, until its thread has ended.
+_kept: set[_Keeper] = set()
+
+
+class _Keeper(QObject):
+    """A job's thread and worker, let go of: kept from being destroyed while
+    the thread runs (Qt aborts), and deleted once it has ended. The
+    application's, so it lives on the GUI thread."""
+
+    def __init__(self, thread: QThread, worker: QObject | None) -> None:
+        super().__init__(QCoreApplication.instance())
+        self.thread_ = thread
+        self.worker = worker
+        thread.finished.connect(self.ended, Qt.QueuedConnection)
+
+    @Slot()
+    def ended(self) -> None:
+        thread, worker = self.thread_, self.worker
+        self.thread_ = self.worker = None
+        _kept.discard(self)
+        if thread is not None and isValid(thread):
+            thread.wait()  # finished is emitted just before it exits
+            thread.deleteLater()
+        if worker is not None and isValid(worker):
+            worker.deleteLater()
+        self.deleteLater()
+
+
+def let_go(thread: QThread, worker: QObject | None) -> None:
+    """A job a Stop or a Close couldn't end in LET_GO_MS, let go of: it is
+    stopped, nothing it writes from now on reaches the disk (the worker's
+    `let_go`), its story is given back to the window (`WorkerThread`), and its
+    thread is kept until it ends, whoever owned it (a dialog going now), so
+    it is never destroyed running; the process ends without waiting for it
+    (`app._leave`)."""
+    let_worker_go = getattr(worker, "let_go", None)
+    if callable(let_worker_go):
+        let_worker_go()
+    if not isValid(thread):
+        return
+    if isinstance(thread, WorkerThread):
+        _give_back_now(thread)
+    thread.setParent(None)
+    keeper = _Keeper(thread, worker)
+    _kept.add(keeper)
+    if not thread.isRunning():
+        # It ended meanwhile, its finished perhaps before the keeper heard.
+        QTimer.singleShot(0, keeper, keeper.ended)
+
+
+def stop_then_let_go(
+    owner: QObject,
+    thread: QThread | None,
+    worker: QObject | None,
+    finished: Callable[[], object],
+    then: Callable[[], object],
+) -> None:
+    """For a dialog closing with its job out, its worker stopped: should the
+    job still run after LET_GO_MS, its `finished` handler is let go of with it
+    (`let_go`) and `then` closes the dialog. A job that ends first closes it
+    through `finished`, as before."""
+    if thread is None:
+        return
+
+    def check() -> None:
+        if not isValid(thread) or not thread.isRunning():
+            return
+        try:
+            thread.finished.disconnect(finished)
+        except (RuntimeError, TypeError):
+            pass  # disconnected already
+        let_go(thread, worker)
+        then()
+
+    QTimer.singleShot(LET_GO_MS, owner, check)
 
 
 def still_running() -> list[QThread]:

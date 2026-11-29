@@ -109,21 +109,30 @@ CONFIG_FILE_MODE = 0o600
 CONFIG_LOCK = threading.RLock()
 
 
-def save_config(config: Config, root: Path | None = None) -> None:
+def save_config(config: Config, root: Path | None = None, *, wait: float | None = None) -> bool:
     """Written with each key the keychain holds left blank. A key the
     keychain refuses stays in the file this time, never lost; the next save
-    tries again (`keychain.last_problem` says why)."""
-    with CONFIG_LOCK:
+    tries again (`keychain.last_problem` says why). `wait`: how long another
+    thread's save (CONFIG_LOCK) is waited for, after which nothing is saved
+    this time (the window as it closes, behind a job let go of); without it,
+    for as long as that save takes. Whether it was saved (or stood as
+    saved)."""
+    if not CONFIG_LOCK.acquire(timeout=-1 if wait is None else max(0.0, wait)):
+        return False
+    try:
         if config_newer(root) is not None:
             # A newer SealedLore's settings stand until the author says
             # otherwise (`save_over_newer`): written here, what only it knows
             # would be gone.
-            return
+            return True
         ensure_data_home(root)
         written = with_format(_as_written(config, root), CONFIG_FORMAT)
         atomic_write_json(config_file(root), written, mode=CONFIG_FILE_MODE)
         for field in LISTINGS:
             _keep_listing(config, root, field)
+        return True
+    finally:
+        CONFIG_LOCK.release()
 
 
 # config.json files saved by a newer SealedLore, by path, and their format:

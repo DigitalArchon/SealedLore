@@ -8,10 +8,12 @@ story state until `finished` arrives, so there is one writer at a time.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterator
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from sealedlore import threads
 from sealedlore.engine.session import PassageDone, SessionNotice
 from sealedlore.providers.base import (
     ChatProvider,
@@ -72,9 +74,21 @@ class GenerationWorker(QObject):
         # Stop landed before the job began: nothing was sent, nothing was
         # written, and the window puts the turn back where it was typed.
         self.never_ran = False
+        # Let go of (`let_go`): what it writes from then on is dropped. The
+        # thread it runs on, by ident, once it has begun, and whether it has
+        # ended, under the lock, so the ident is never let go of once it may
+        # be another thread's.
+        self._lock = threading.Lock()
+        self._ident: int | None = None
+        self._ended = False
+        self._let_go = False
 
     @Slot()
     def run(self) -> None:
+        with self._lock:
+            self._ident = threading.get_ident()
+            if self._let_go:
+                threads.let_go_of(self._ident)
         try:
             if self._provider is not None:
                 # A cancel left over from an earlier job mustn't stop this one;
@@ -113,6 +127,10 @@ class GenerationWorker(QObject):
         finally:
             self._close()
             self.finished.emit()
+            with self._lock:
+                self._ended = True
+                if self._let_go:
+                    threads.forget_let_go(self._ident)
 
     @property
     def stopping(self) -> bool:
@@ -133,6 +151,17 @@ class GenerationWorker(QObject):
             self._for_good = True
         if self._provider is not None:
             self._provider.cancel()
+
+    def let_go(self) -> None:
+        """A Stop or a Close it couldn't take in time (gui/workers.let_go): it
+        is stopped, left to end on its own, and nothing it writes from now on
+        reaches the disk (`threads.let_go_of`), its partial text included."""
+        self.stop(for_good=True)
+        with self._lock:
+            if self._ended:
+                return
+            self._let_go = True
+            threads.let_go_of(self._ident)
 
     def _close(self) -> None:
         # Closing the generator runs the session's finalizer, which writes the

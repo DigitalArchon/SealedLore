@@ -6,12 +6,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEventLoop, QObject, Qt, Slot
+from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QProgressDialog, QWidget
 
 from sealedlore.gui.worker import GenerationWorker
-from sealedlore.gui.workers import WorkerThread
+from sealedlore.gui.workers import LET_GO_MS, WorkerThread
+from sealedlore.gui.workers import let_go as let_go_of
 
 
 class _Label(QObject):
@@ -69,7 +70,13 @@ def run_with_progress(
     After Stop the dialog stays, saying "Stopping…", until the job has
     ended. Hidden at once (QProgressDialog hides itself on cancel), it left
     the window free while the job ran on, and quitting then waited for the
-    whole of it behind a closed window (the author, Nov 21 2026)."""
+    whole of it behind a closed window (the author, Nov 21 2026). But no
+    longer than LET_GO_MS: a job still running then is let go of
+    (`workers.let_go`: nothing it writes from then on is saved, and nothing it
+    brings back is used: `result["let_go"]`), and the dialog goes. It used to
+    stay with no button for as long as the job took, for good if it waited on
+    something no Stop reaches; and the app quitting meanwhile waited for the
+    job with no limit."""
     worker = GenerationWorker(job, provider=session.provider)
     thread = WorkerThread(session=session)
     worker.moveToThread(thread)
@@ -89,6 +96,13 @@ def run_with_progress(
     progress.setMinimumDuration(0)
     progress.setMinimumWidth(460)
 
+    def let_go() -> None:
+        if ended or result.get("let_go"):
+            return
+        result["let_go"] = True
+        result["stopped"] = True
+        loop.quit()
+
     def stop() -> None:
         result["stopped"] = True
         worker.stop()
@@ -99,6 +113,7 @@ def run_with_progress(
             progress.setLabelText(f"{words}\nStopping…")
             progress.setCancelButton(None)
             progress.show()
+            QTimer.singleShot(LET_GO_MS, progress, let_go)
 
     progress.canceled.connect(stop)
     if follow_notices:
@@ -106,16 +121,22 @@ def run_with_progress(
     progress.show()
     thread.start()
     loop.exec()
-    if not ended:
+    if not ended and not result.get("let_go"):
         # The loop ended before the job did: the application is quitting.
-        # Stop it rather than wait out the whole of it.
-        stop()
+        # Stop it, and wait for nothing: it is let go of at once.
+        result["stopped"] = True
+        if on_stop is not None:
+            on_stop()
+        result["let_go"] = True
     # Closing a QProgressDialog emits canceled, which would mark every job
     # that finished as stopped: Find the people then offered nothing and
     # Write with AI showed no changes (the lab walk, Nov 20 2026).
     progress.canceled.disconnect(stop)
     progress.hide()  # not close(): closing is taken for Stop while it runs
     progress.deleteLater()
+    if result.get("let_go") and not ended:
+        let_go_of(thread, worker)  # kept until it ends, never waited for
+        return
     thread.wait()
     worker.deleteLater()
     thread.deleteLater()

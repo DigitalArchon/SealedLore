@@ -17,14 +17,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, Qt
-from PySide6.QtWidgets import QMessageBox, QProgressDialog, QWidget
+from PySide6.QtWidgets import QMessageBox, QWidget
 
 from sealedlore.gui import file_dialogs
 from sealedlore.gui.crop_dialog import cropped_picture
+from sealedlore.gui.modal_job import run_with_progress
 from sealedlore.gui.ref_images import PICTURE_FILTER
-from sealedlore.gui.worker import GenerationWorker, as_job
-from sealedlore.gui.workers import WorkerThread
+from sealedlore.gui.worker import as_job
 from sealedlore.storage.image_meta import picture_kind
 
 FROM_PICTURE_LABEL = "From a picture…"
@@ -84,28 +83,13 @@ def describe_style(
     def job():
         result["words"] = session.describe_picture_style(data, mime, model=model)
 
-    worker = GenerationWorker(job, provider=session.provider)
-    thread = WorkerThread(session=session)
-    worker.moveToThread(thread)
-    thread.started.connect(worker.run)
-    worker.failed.connect(lambda message: result.__setitem__("error", message))
-    worker.finished.connect(thread.quit)
-    loop = QEventLoop()
-    # Cleanup on the thread, never the worker's own finished (CONTRIBUTING.md).
-    thread.finished.connect(loop.quit)
-    progress = QProgressDialog(f"{model} is describing the picture's style…", "Stop", 0, 0, parent)
-    progress.setWindowTitle(TITLE)
-    progress.setWindowModality(Qt.WindowModal)
-    progress.setMinimumDuration(0)
-    progress.canceled.connect(worker.stop)
-    progress.show()
-    thread.start()
-    loop.exec()
-    progress.close()
-    progress.deleteLater()
-    thread.wait()
-    worker.deleteLater()
-    thread.deleteLater()
+    # Stop, and quitting, are as every model call's that a dialog waits for
+    # (gui/modal_job.py): this waited for its thread with no limit.
+    run_with_progress(
+        parent, session, f"{model} is describing the picture's style…", job, result, title=TITLE
+    )
+    if result.get("stopped"):
+        return None
     if "error" in result:
         QMessageBox.warning(parent, TITLE, f"The style couldn't be described: {result['error']}")
         return None

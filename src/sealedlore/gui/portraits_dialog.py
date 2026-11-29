@@ -54,7 +54,7 @@ from sealedlore.gui.picture_style import PictureStyleField
 from sealedlore.gui.picture_words import WORDS_ONLY
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.gui.worker import GenerationWorker, as_job
-from sealedlore.gui.workers import WorkerThread
+from sealedlore.gui.workers import WorkerThread, stop_then_let_go
 from sealedlore.models.character import Character
 from sealedlore.models.config import RECOMMENDED_IMAGE_MODELS, recommended_model
 from sealedlore.models.lore import LoreEntry
@@ -499,6 +499,13 @@ class PortraitsDialog(QDialog):
             if row.wanted()
         ]
 
+    def _closed_letting_go(self) -> None:
+        """Its job didn't end in time after Cancel, and was let go of
+        (gui/workers.stop_then_let_go): the dialog closes now. It used to
+        stay until the job ended, if ever."""
+        self._worker, self._thread = None, None
+        super().reject()
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
         """Enter in a field never draws: it presses only a push button that
         has the focus (gui/sizing.py `enter_only_on_buttons`). Enter in
@@ -518,5 +525,8 @@ class PortraitsDialog(QDialog):
             self._closing = True
             self._worker.stop()
             self.status.setText("Stopping…")
+            stop_then_let_go(
+                self, self._thread, self._worker, self._on_written, self._closed_letting_go
+            )
             return
         super().reject()

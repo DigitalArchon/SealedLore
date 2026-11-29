@@ -67,7 +67,7 @@ from sealedlore.gui.ref_images import PICTURE_FILTER, THUMB, store_reference
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.gui.video_jobs import VideoCatalog
 from sealedlore.gui.worker import GenerationWorker, as_job
-from sealedlore.gui.workers import WorkerThread
+from sealedlore.gui.workers import WorkerThread, stop_then_let_go
 from sealedlore.models.image import RefUse
 from sealedlore.models.video import GeneratedVideo
 from sealedlore.providers.videos import VideoModelInfo, VideoParam
@@ -793,6 +793,13 @@ class VideoDialog(QDialog):
         if not enter_only_on_buttons(self, event):
             super().keyPressEvent(event)
 
+    def _closed_letting_go(self) -> None:
+        """Its job didn't end in time after Cancel, and was let go of
+        (gui/workers.stop_then_let_go): the dialog closes now. It used to
+        stay until the job ended, if ever."""
+        self._worker, self._thread = None, None
+        super().reject()
+
     def reject(self) -> None:
         """Cancel or Esc: a direction typed, or the prompt changed by hand,
         is asked about before it is lost. The writer's own prompt isn't."""
@@ -802,6 +809,9 @@ class VideoDialog(QDialog):
             self._closing = True
             self._worker.stop()
             self._show_status("Stopping…")
+            stop_then_let_go(
+                self, self._thread, self._worker, self._on_written, self._closed_letting_go
+            )
             return
         super().reject()
 

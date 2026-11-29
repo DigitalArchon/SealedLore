@@ -36,7 +36,7 @@ from sealedlore.gui.model_picker import Browse, ModelField, PrivacyOf
 from sealedlore.gui.plot_wishes import PlotWishesForm
 from sealedlore.gui.sizing import enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.gui.worker import GenerationWorker
-from sealedlore.gui.workers import WorkerThread
+from sealedlore.gui.workers import WorkerThread, stop_then_let_go
 from sealedlore.models.character import Character
 from sealedlore.models.generation import ReasoningConfig
 from sealedlore.providers.base import ChatProvider
@@ -446,6 +446,13 @@ class GenerateDialog(QDialog):
             return
         self.accept()
 
+    def _closed_letting_go(self) -> None:
+        """Its job didn't end in time after Cancel, and was let go of
+        (gui/workers.stop_then_let_go): the dialog closes now. It used to
+        stay until the job ended, if ever."""
+        self._worker, self._thread = None, None
+        super().reject()
+
     def _as_typed(self) -> list[str]:
         # By name, not `typed_texts`: the boxes are read-only while drafting.
         return [self.premise.toPlainText(), self.model.text(), self.plot.typed()]
@@ -484,5 +491,8 @@ class GenerateDialog(QDialog):
             self._closing = True
             self._worker.stop()
             self._show_progress("Stopping…")
+            stop_then_let_go(
+                self, self._thread, self._worker, self._on_finished, self._closed_letting_go
+            )
             return
         super().reject()

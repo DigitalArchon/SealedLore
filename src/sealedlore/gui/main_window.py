@@ -164,7 +164,7 @@ from sealedlore.gui.window_tavern_firing import TavernFiringWindow
 from sealedlore.gui.window_text import TextSizeWindow
 from sealedlore.gui.window_videos import VideosWindow
 from sealedlore.gui.worker import GenerationWorker
-from sealedlore.gui.workers import WorkerThread, lending, lent
+from sealedlore.gui.workers import LET_GO_MS, WorkerThread, lending, lent, let_go
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.ids import utc_now_iso
 from sealedlore.models.authoring import SettingsChange, SettingsReview
@@ -260,6 +260,9 @@ PAGE_ABOUT = {
 # How long after the window shows the tokenizer's warm-up starts: past the
 # first paint, well before anyone has chosen a story.
 WARM_UP_DELAY_MS = 300
+# How long the window's last save of the settings, as it closes, waits for
+# another thread's save of them.
+CLOSE_SAVE_WAIT_SECONDS = 2.0
 
 
 def _breakable(path: Path) -> str:
@@ -445,6 +448,9 @@ class MainWindow(
         self._plot_editor: PlotEditorWindow | None = None
         # Closing mid-generation waits for the worker's thread to finish.
         self._close_when_idle = False
+        # The job couldn't take the closing window's Stop in time and was let
+        # go of (`_let_go_of_job`).
+        self._job_let_go = False
         # The passage is in and only background reads remain (PassageDone):
         # the composer is open, and a turn sent now waits in `_queued`.
         self._background = False
@@ -6228,7 +6234,8 @@ class MainWindow(
             if self._plot_editor.isVisible():
                 event.ignore()
                 return
-        running = self._thread is not None and self._thread.isRunning()
+        # A job let go of (`_let_go_of_job`) no longer holds the window.
+        running = self._thread is not None and self._thread.isRunning() and not self._job_let_go
         if not self._close_when_idle:
             # Every question first, before anything is stopped: answered
             # Cancel, the job goes on and the window is as it was. The job
@@ -6241,14 +6248,19 @@ class MainWindow(
                 self._queued = None
                 self._queued_text = None
                 self._queued_origin = "desktop"
-                # A stream notices stop() only at its next chunk, so waiting
-                # here with a timeout could save under the worker and destroy
-                # a running thread. Close once thread.finished says it is
-                # done instead.
+                # Waiting here with a timeout could save under the worker and
+                # destroy a running thread. Close once thread.finished says it
+                # is done instead (the Stop reaches every wait of a job's in
+                # moments), or, should it still run after LET_GO_MS, let it
+                # go (`_let_go_of_job`): it saves nothing from then on, the
+                # story stands as last saved, and the process ends without
+                # waiting for it. It used to close only when the job ended,
+                # if ever.
                 if self._worker is not None:
                     self._worker.stop(for_good=True)
                 self._close_when_idle = True
                 self.statusBar().showMessage("Stopping — closes when the current response ends")
+                QTimer.singleShot(LET_GO_MS, self, self._let_go_of_job)
                 event.ignore()
                 return
         elif running:
@@ -6260,10 +6272,12 @@ class MainWindow(
             self._close_when_idle = False
             event.ignore()
             return
-        # What was typed on the pages a moment ago, kept.
-        self._flush_edits()
-        # What the answers agreed to lose, now that nothing else writes the story.
-        self._discard_memory_scene()
+        let_go = self._job_let_go
+        if not let_go:
+            # What was typed on the pages a moment ago, kept.
+            self._flush_edits()
+            # What the answers agreed to lose, now that nothing else writes the story.
+            self._discard_memory_scene()
         self.stories.stop_search()
         self.stop_link_fetch()
         # Nothing else is waited for: the model listings, attestations, the
@@ -6284,11 +6298,33 @@ class MainWindow(
         # Nothing more is set going: a job out ends with the story's close.
         self._lore_vectors_soon.stop()
         self._lore_vectors_timer.stop()
-        if self.session is not None:
+        if self.session is not None and not let_go:
             self.session.close()
             self.session.save()
         self._close_collection()
-        self._discard_provider()
+        if not let_go:
+            self._discard_provider()  # in use still by the job let go of
         self._remember_layout()
-        save_config(self.config, root=self.root)
+        # Not waited for long behind a save of the job's (one let go of may
+        # hold the config's lock for good).
+        save_config(self.config, root=self.root, wait=CLOSE_SAVE_WAIT_SECONDS)
         super().closeEvent(event)
+
+    def _let_go_of_job(self) -> None:
+        """The window is closing and its job hasn't ended LET_GO_MS after
+        its Stop (a wait no Stop reaches: a disk or a share that has gone, a
+        call into a library): let go of (gui/workers.let_go), so nothing it
+        writes from now on reaches the disk and the story stands as last
+        saved (`StorySession.let_go`), and the window closes. The process
+        ends without waiting for it (gui/app.py `_leave`)."""
+        thread = self._thread
+        if not self._close_when_idle or thread is None or not thread.isRunning():
+            return
+        self._job_let_go = True
+        let_go(thread, self._worker)
+        if self.session is not None:
+            self.session.let_go()
+        self.statusBar().showMessage(
+            "Closing: the response couldn't be stopped in time and is left unsaved"
+        )
+        self.close()

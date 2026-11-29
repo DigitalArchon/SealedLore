@@ -5445,6 +5445,21 @@ class StorySession(
             return
         save_story_bundle(self.bundle_to_save(), root=self.root)
 
+    def let_go(self) -> None:
+        """The window is going and the job working on this session couldn't
+        take its Stop in time (gui/workers.let_go: its writes are dropped).
+        The story stands as it was last saved: nothing more is logged for it,
+        the calls its background jobs have out are stopped, and nothing is
+        waited for; the process ends without it (gui/app.py `_leave`)."""
+        with self._closing:
+            self._closed = True
+        for job in (self._archive_job, self._merge_job, self._rebuild_job, self._condense_job):
+            if job is not None:
+                background.stop(job.clients)
+        vectors = getattr(self, "_vectors_job", None)
+        if vectors is not None:
+            vectors.stop.set()
+
     def close(self, *, wait_seconds: float = CLOSE_WAIT_SECONDS) -> None:
         """Before the story is left (another opened, the window closed).
 
