@@ -1146,6 +1146,128 @@ def test_a_backup_whose_writer_cant_be_ended_is_given_up_at_its_limit(on_a_share
     assert time.monotonic() - began < 0.8 + disk.END_SECONDS + 2
 
 
+def _child_here(monkeypatch, *argv: str, names: dict | None = None) -> tuple[object, bytes, str]:
+    """storage/disk.py's child code run in this process (to see what it
+    asks of the system): its exit code, what it printed, what it said."""
+    import io
+
+    from sealedlore.storage import disk
+
+    out, err = io.BytesIO(), io.StringIO()
+    monkeypatch.setattr(sys, "argv", ["-c", *argv])
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(out))
+    monkeypatch.setattr(sys, "stderr", err)
+    code: object = 0
+    try:
+        exec(disk._CHILD, {"__name__": "__main__", **(names or {})})  # noqa: S102 - our own code
+    except SystemExit as exc:
+        code = exc.code
+    sys.stdout.flush()
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_a_look_at_a_share_asks_the_server_not_the_cache(monkeypatch, tmp_path):
+    """DA Privacy Kit's finding (Nov 29 2026): on Linux, right after a cut, a
+    look at a file or folder on an NFS or SMB share is answered from the
+    client's cache, while statvfs goes to the server (Windows: its free space,
+    GetDiskFreeSpaceEx). The probe a file dialog's start folder is asked by
+    said a folder on a share that had gone was there."""
+    import shutil
+
+    asked: list[str] = []
+
+    def to_the_server(folder):
+        asked.append(str(folder))
+        raise OSError(112, "Host is down")
+
+    monkeypatch.setattr(os, "statvfs", to_the_server, raising=False)
+    monkeypatch.setattr(shutil, "disk_usage", to_the_server)
+    (tmp_path / "plots").mkdir()
+    code, printed, _said = _child_here(monkeypatch, "ask", str(tmp_path / "plots"))
+    assert asked == [str(tmp_path / "plots")], "the server is asked"
+    assert code == 2 and printed == b"", "and its silence isn't taken for an answer"
+    asked.clear()
+    code, _printed, _said = _child_here(monkeypatch, "ask", str(tmp_path / "plots" / "x.md"))
+    assert asked == [str(tmp_path / "plots")], "a file's folder is asked about"
+
+
+def test_windows_saying_the_network_path_is_gone_is_said_as_that(monkeypatch, on_a_share):
+    """Once Windows has given up on a share, its answer came back as "No such
+    file or directory" (Windows 11 lab, Nov 29 2026): said now as a share
+    that isn't answering, never as a file that is missing."""
+    from sealedlore.storage import disk
+
+    def gone(*_args, **_kwargs):
+        error = OSError(2, "No such file or directory")
+        error.winerror = 53  # ERROR_BAD_NETPATH
+        raise error
+
+    code, _printed, said = _child_here(
+        monkeypatch, "read", str(on_a_share / "plot.md"), "-1", names={"open": gone}
+    )
+    assert code == 4 and said == "gone"
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        disk, "remote", lambda path, mountinfo=None: str(path).startswith(str(on_a_share))
+    )
+    monkeypatch.setattr(disk, "_CHILD", "import sys\nsys.stderr.write('gone'); sys.exit(4)\n")
+    with pytest.raises(disk.ShareGone, match="isn't answering") as raised:
+        disk.read_bytes(on_a_share / "plot.md")
+    assert "No such file" not in str(raised.value)
+
+
+def test_a_write_to_a_share_clears_its_own_leftover_temp_files(on_a_share):
+    """A child ended mid-write (a share that went) left its temp file there.
+    The next write of that file removes such leftovers, if untouched for ten
+    minutes: never another file's, never one still being written."""
+    from sealedlore.storage import disk
+
+    folder = on_a_share / "plots"
+    folder.mkdir()
+    stale = folder / ".plot.md.4242.tmp"
+    fresh = folder / ".plot.md.4343.tmp"
+    others = [folder / ".other.md.4242.tmp", folder / ".plot.md.notapid.tmp"]
+    for path in (stale, fresh, *others):
+        path.write_bytes(b"half")
+    hour_ago = time.time() - 3600
+    for path in (stale, *others):
+        os.utime(path, (hour_ago, hour_ago))
+    disk.write_bytes(folder / "plot.md", b"# Glass Harbor\n")
+    assert (folder / "plot.md").read_bytes() == b"# Glass Harbor\n"
+    assert not stale.exists(), "its own leftover, removed"
+    assert fresh.exists(), "one that may still be being written stays"
+    assert all(path.exists() for path in others), "nothing else is touched"
+
+
+def test_a_folder_on_a_share_is_listed_by_a_python_of_its_own(on_a_share):
+    from sealedlore.storage import disk
+
+    (on_a_share / "a.json").write_bytes(b"{}")
+    (on_a_share / "b").mkdir()
+    assert sorted(disk.names_in(on_a_share)) == ["a.json", "b"]
+
+
+def test_a_backup_of_characters_streams_to_a_share_and_reads_back(on_a_share, tmp_path):
+    """Your characters backed up to a share: a zip streamed into the child's
+    pipe, which can't seek (`_Pipe.flush`), and read back from its bytes."""
+    from sealedlore.models.character import Character
+    from sealedlore.storage import disk
+    from sealedlore.storage.collection_backup import open_backup, write_backup
+    from sealedlore.storage.picture_store import DiskPictures
+
+    target = on_a_share / "Your characters.zip"
+    store = DiskPictures("collection", tmp_path / "data")
+    written = write_backup(
+        target,
+        [Character(name="Ada Vell")],
+        store,
+        opened=lambda p: disk.writing(p),
+    )
+    assert written == 0
+    with open_backup(target, target.read_bytes()) as backup:
+        assert [c.name for c in backup.characters] == ["Ada Vell"]
+
+
 def test_a_dialogs_start_folder_on_a_share_that_doesnt_answer_is_home(monkeypatch):
     from sealedlore.storage import disk
 

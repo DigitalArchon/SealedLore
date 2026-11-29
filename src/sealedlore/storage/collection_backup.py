@@ -19,15 +19,16 @@ backup's, as the author chooses. Pure of Qt: the window asks and shows.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
 from pydantic import ValidationError
 
@@ -102,10 +103,11 @@ class Restored:
     missing: int = 0
 
 
-def is_backup(path: Path) -> bool:
-    """A backup of characters (by what it holds, not its name)."""
+def is_backup(path: Path, data: bytes | None = None) -> bool:
+    """A backup of characters (by what it holds, not its name); `data`, its
+    bytes read already."""
     try:
-        with zipfile.ZipFile(path) as archive:
+        with zipfile.ZipFile(path if data is None else io.BytesIO(data)) as archive:
             return _manifest(archive) is not None
     except (OSError, zipfile.BadZipFile, ValueError, RecursionError):
         return False
@@ -118,51 +120,69 @@ def write_backup(
     *,
     images: Sequence[GeneratedImage] = (),
     log: Sequence[dict[str, Any]] = (),
+    opened: Callable[[Path], AbstractContextManager[BinaryIO]] | None = None,
 ) -> int:
     """Every character into a backup at `path`, with every file they name
     and the pictures drawn for them; how many files went in. Written beside
-    `path` first and moved over it once whole."""
+    `path` first and moved over it once whole; or, with `opened` (storage/
+    disk.py `writing`, for a folder on a network share), streamed into what
+    it opens, which swaps it in whole."""
     path = Path(path)
+    if opened is not None:
+        with opened(path) as handle:
+            return _write_backup_into(handle, characters, store, images, log)
     temporary = path.with_name(f".{path.name}.part")
-    names = sorted({file for character in characters for file in files_of(character)})
-    names += sorted({image.file for image in images} - set(names))
-    written = 0
     try:
-        with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
-            manifest = {
-                "format": BACKUP_FORMAT,
-                "version": BACKUP_VERSION,
-                # The characters' own layout, a story folder's
-                # (storage/formats.py), which the backup's version doesn't cover.
-                "story_format": STORY_FORMAT,
-                "made_at": utc_now_iso(),
-                "characters": len(characters),
-            }
-            archive.writestr(MANIFEST, json.dumps(manifest, indent=2))
-            archive.writestr(
-                CHARACTERS,
-                json.dumps([c.model_dump(mode="json") for c in characters], ensure_ascii=False),
-            )
-            archive.writestr(
-                IMAGES,
-                json.dumps([i.model_dump(mode="json") for i in images], ensure_ascii=False),
-            )
-            archive.writestr(LOG, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in log))
-            for name in names:
-                if not is_safe_relative(name):
-                    continue
-                data = store.read(name)
-                if data is None:
-                    continue
-                # Pictures and videos are compressed already: stored as they are.
-                archive.writestr(FILES + name, data, compress_type=zipfile.ZIP_STORED)
-                written += 1
+        written = _write_backup_into(temporary, characters, store, images, log)
         # Its log holds the prompts their pictures were drawn from: the
         # author's alone, as the data folder's files are.
         os.chmod(temporary, 0o600)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+    return written
+
+
+def _write_backup_into(
+    target: Path | BinaryIO,
+    characters: Sequence[Character],
+    store: PictureStore,
+    images: Sequence[GeneratedImage],
+    log: Sequence[dict[str, Any]],
+) -> int:
+    """The backup's zip written into `target`; how many files went in."""
+    names = sorted({file for character in characters for file in files_of(character)})
+    names += sorted({image.file for image in images} - set(names))
+    written = 0
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        manifest = {
+            "format": BACKUP_FORMAT,
+            "version": BACKUP_VERSION,
+            # The characters' own layout, a story folder's
+            # (storage/formats.py), which the backup's version doesn't cover.
+            "story_format": STORY_FORMAT,
+            "made_at": utc_now_iso(),
+            "characters": len(characters),
+        }
+        archive.writestr(MANIFEST, json.dumps(manifest, indent=2))
+        archive.writestr(
+            CHARACTERS,
+            json.dumps([c.model_dump(mode="json") for c in characters], ensure_ascii=False),
+        )
+        archive.writestr(
+            IMAGES,
+            json.dumps([i.model_dump(mode="json") for i in images], ensure_ascii=False),
+        )
+        archive.writestr(LOG, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in log))
+        for name in names:
+            if not is_safe_relative(name):
+                continue
+            data = store.read(name)
+            if data is None:
+                continue
+            # Pictures and videos are compressed already: stored as they are.
+            archive.writestr(FILES + name, data, compress_type=zipfile.ZIP_STORED)
+            written += 1
     return written
 
 
@@ -195,12 +215,13 @@ class Backup:
 
 
 @contextmanager
-def open_backup(path: Path) -> Iterator[Backup]:
+def open_backup(path: Path, data: bytes | None = None) -> Iterator[Backup]:
     """A backup of characters, open while it is put back. BackupError in
-    words for anything else, a damaged one or a newer version's."""
+    words for anything else, a damaged one or a newer version's. `data`: its
+    bytes, read already (one on a network share, gui/user_files.py)."""
     name = Path(path).name
     try:
-        archive = zipfile.ZipFile(path)
+        archive = zipfile.ZipFile(path if data is None else io.BytesIO(data))
     except (OSError, zipfile.BadZipFile) as exc:
         raise BackupError(f"{name} isn't a backup of characters (it isn't a zip).") from exc
     with archive:
@@ -211,7 +232,7 @@ def open_backup(path: Path) -> Iterator[Backup]:
             raise BackupError(f"{name} isn't a backup of characters.")
         claimed = sum(i.file_size for i in archive.infolist() if i.filename.startswith(FILES))
         try:
-            size = Path(path).stat().st_size
+            size = Path(path).stat().st_size if data is None else len(data)
         except OSError as exc:
             raise BackupError(f"{name} couldn't be read ({exc}).") from exc
         if claimed > ROOM_SPARE + ROOM_FACTOR * size:

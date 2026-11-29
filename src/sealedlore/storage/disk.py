@@ -39,6 +39,10 @@ START_SECONDS = 1.0
 END_SECONDS = 2.0
 # How much moves through a pipe at a time.
 _PIECE = 1 << 16
+# The child's exit code when the system said the share can't be reached
+# (Windows: the network path or name is gone), which its own words for it
+# ("No such file or directory") said as a missing file.
+_GONE = 4
 
 # Filesystems that reach over the network, or through a program (FUSE) that
 # may: a look at them can wait. fuseblk is a local disk through FUSE (NTFS).
@@ -62,13 +66,29 @@ _REMOTE = {
 # The child's work: standard library only, isolated (-I -S), so it starts in
 # a few tens of milliseconds and runs nothing of ours.
 _CHILD = r"""
-import json, os, sys
+import json, os, sys, time
 op, path = sys.argv[1], sys.argv[2]
 out = sys.stdout.buffer
+# Windows' words for a share that has gone (the network path or name, the
+# server, the connection): said as that, never as a missing file.
+GONE = {51, 53, 54, 59, 64, 67, 121, 1222, 1231, 1232, 1236, 2250}
+# A temp file of an earlier write this long untouched is a leftover.
+STALE = 600
 try:
     if op == "ask":
-        out.write(json.dumps([os.path.isdir(path), os.path.isdir(os.path.dirname(path)),
-                              os.path.isfile(path)]).encode())
+        found = [os.path.isdir(path), os.path.isdir(os.path.dirname(path)), os.path.isfile(path)]
+        # A look at a file or folder is answered from the client's cache for
+        # a while after a share has gone; the space left on it is asked of
+        # the server itself (statvfs; Windows' GetDiskFreeSpaceEx), so a
+        # share that has gone doesn't answer this, and the child is ended.
+        if found[0] or found[1]:
+            folder = path if found[0] else os.path.dirname(path)
+            if hasattr(os, "statvfs"):
+                os.statvfs(folder)
+            else:
+                import shutil
+                shutil.disk_usage(folder)
+        out.write(json.dumps(found).encode())
     elif op == "read":
         most = int(sys.argv[3])
         with open(path, "rb") as f:
@@ -81,10 +101,23 @@ try:
                 if most >= 0 and got > most:
                     sys.stderr.write("too big"); sys.exit(3)
                 out.write(piece); out.flush()
+    elif op == "list":
+        out.write(json.dumps(os.listdir(path)).encode())
     elif op == "write":
         folder = os.path.dirname(path) or "."
         os.makedirs(folder, exist_ok=True)
-        tmp = os.path.join(folder, "." + os.path.basename(path) + "." + str(os.getpid()) + ".tmp")
+        own = "." + os.path.basename(path) + "."
+        # What an earlier write of this file left when it was ended (a share
+        # that went): its temp file, not touched for STALE seconds.
+        for name in os.listdir(folder):
+            middle = name[len(own):-4]
+            if name.startswith(own) and name.endswith(".tmp") and middle.isdigit():
+                try:
+                    if time.time() - os.stat(os.path.join(folder, name)).st_mtime > STALE:
+                        os.unlink(os.path.join(folder, name))
+                except OSError:
+                    pass
+        tmp = os.path.join(folder, own + str(os.getpid()) + ".tmp")
         try:
             with open(tmp, "wb") as f:
                 while True:
@@ -101,17 +134,24 @@ try:
                 os.unlink(tmp)
         out.write(b"!")
 except OSError as exc:
+    if getattr(exc, "winerror", None) in GONE:
+        sys.stderr.write("gone"); sys.exit(4)
     sys.stderr.write(exc.strerror or str(exc)); sys.exit(2)
 """
 
 
 class ShareGone(OSError):
-    """The path's share didn't answer in SHARE_SECONDS."""
+    """The path's share didn't answer in SHARE_SECONDS, or (`said`) the system
+    said it can't be reached."""
 
-    def __init__(self, path: str | os.PathLike[str]) -> None:
+    def __init__(self, path: str | os.PathLike[str], *, said: bool = False) -> None:
+        name = Path(path).name or str(path)
         super().__init__(
-            f"{Path(path).name or path} didn't answer in {SHARE_SECONDS:g} seconds: it is on a "
-            "network share that may have gone"
+            f"{name} is on a network share that isn't answering: the system says it can't be "
+            "reached"
+            if said
+            else f"{name} didn't answer in {SHARE_SECONDS:g} seconds: it is on a network share "
+            "that may have gone"
         )
 
 
@@ -297,6 +337,8 @@ def _child(
         said = proc.stderr.read(400).decode("utf-8", "replace") if proc.stderr else ""  # type: ignore[union-attr]
         if proc.returncode == 3:
             raise OSError(f"{Path(path).name} is larger than any file of its kind")
+        if proc.returncode == _GONE:
+            raise ShareGone(path, said=True)
         raise OSError(said or f"{Path(path).name} couldn't be reached")
     return b"".join(pieces)
 
@@ -381,6 +423,15 @@ def write_bytes(
         raise OSError(f"{target.name} wasn't written whole")
 
 
+def names_in(folder: str | os.PathLike[str], *, cancel: threading.Event | None = None) -> list[str]:
+    """The names in a folder on a network share, asked by a Python of its own
+    (ShareGone, Cancelled or OSError, as `read_bytes` raises)."""
+    from sealedlore.storage.atomic import outside_json  # noqa: PLC0415
+
+    found = outside_json(_child("list", folder, cancel=cancel))
+    return [str(name) for name in found] if isinstance(found, list) else []
+
+
 def is_file(path: str | os.PathLike[str], timeout: float = START_SECONDS) -> bool:
     """Whether `path` is a file: on a network share asked as `ask` asks, and
     False when it doesn't answer in `timeout`."""
@@ -452,6 +503,9 @@ class _Pipe:
     def write(self, data: bytes) -> int:
         self._put(bytes(data))
         return len(data)
+
+    def flush(self) -> None:
+        """Nothing is held here to flush (a zip being written asks)."""
 
     def finish(self) -> None:
         """All of it handed on: the pipe is closed once it is in."""
@@ -528,6 +582,8 @@ def writing(
         over.set()
     if why:
         raise why[0]
+    if proc.returncode == _GONE:
+        raise ShareGone(path, said=True)
     if proc.returncode != 0 or not b"".join(said).endswith(b"!"):
         words = proc.stderr.read(400).decode("utf-8", "replace") if proc.stderr else ""  # type: ignore[union-attr]
         raise OSError(words or f"{Path(path).name} wasn't written whole")
