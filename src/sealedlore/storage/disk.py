@@ -91,7 +91,20 @@ try:
         out.write(json.dumps(found).encode())
     elif op == "read":
         most = int(sys.argv[3])
-        with open(path, "rb") as f:
+        try:
+            f = open(path, "rb")
+        except FileNotFoundError as missing:
+            # Windows' open() keeps only the C runtime's errno: a share Windows
+            # has given up on comes back as a missing file, with no winerror.
+            # Its stat carries the system's own error (53 and kin).
+            if sys.platform == "win32":
+                try:
+                    os.stat(path)
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) in GONE:
+                        raise exc from None
+            raise missing
+        with f:
             got = 0
             while True:
                 piece = f.read(65536)

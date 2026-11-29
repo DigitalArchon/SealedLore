@@ -1343,6 +1343,58 @@ def test_windows_saying_the_network_path_is_gone_is_said_as_that(monkeypatch, on
     assert "No such file" not in str(raised.value)
 
 
+def test_windows_open_of_a_file_on_a_share_it_gave_up_on_is_said_as_gone(monkeypatch, on_a_share):
+    """Windows' open() keeps only the C runtime's errno: once Windows has given
+    up on a share, opening a file there fails as "No such file or directory",
+    with no winerror, while a stat of it says ERROR_BAD_NETPATH (53). Live on
+    the Windows 11 lab (Nov 29 2026, 3.5.0b3): a card imported from a share cut
+    100 s before said "ada.json: No such file or directory" in 0.4 s. The
+    child asks the stat when open() says the file is missing."""
+    target = str(on_a_share / "ada.json")
+    real_stat = os.stat
+
+    def missing(*_args, **_kwargs):
+        raise FileNotFoundError(2, "No such file or directory")  # no winerror, as on Windows
+
+    def stat(path, *args, **kwargs):
+        if str(path) != target:
+            return real_stat(path, *args, **kwargs)
+        error = FileNotFoundError(2, "The network path was not found")
+        error.winerror = 53  # ERROR_BAD_NETPATH
+        raise error
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "stat", stat)
+    code, _printed, said = _child_here(monkeypatch, "read", target, "-1", names={"open": missing})
+    assert code == 4 and said == "gone"
+    monkeypatch.undo()
+
+    # A file that really isn't there is still said as missing, in the words it was.
+    def not_there(path, *args, **kwargs):
+        if str(path) != target:
+            return real_stat(path, *args, **kwargs)
+        error = FileNotFoundError(2, "The system cannot find the file specified")
+        error.winerror = 2  # ERROR_FILE_NOT_FOUND
+        raise error
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "stat", not_there)
+    code, _printed, said = _child_here(monkeypatch, "read", target, "-1", names={"open": missing})
+    assert code == 2 and said == "No such file or directory"
+    monkeypatch.undo()
+
+    # Linux is unchanged: open() alone, never a stat.
+    asked: list[str] = []
+
+    def counted(path, *args, **kwargs):
+        asked.append(str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counted)
+    code, _printed, said = _child_here(monkeypatch, "read", target, "-1", names={"open": missing})
+    assert code == 2 and said == "No such file or directory" and target not in asked
+
+
 def test_a_write_to_a_share_clears_its_own_leftover_temp_files(on_a_share):
     """A child ended mid-write (a share that went) left its temp file there.
     The next write of that file removes such leftovers, if untouched for ten
