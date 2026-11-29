@@ -1089,6 +1089,31 @@ def test_a_backup_to_a_share_is_written_whole_or_not_at_all(on_a_share, story, c
     assert target.read_bytes() == before, "left as it was"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a sleeping grandchild stands in for the share")
+def test_a_backup_whose_writer_cant_be_ended_is_given_up_at_its_limit(on_a_share, monkeypatch):
+    """Windows 11 lab, Nov 29 2026: a backup written to a share cut a moment
+    before said it had gone only after 20 seconds, not ten. The venv's
+    python.exe is a launcher that starts the real Python as a process of its
+    own, which inherits the pipe; ending the launcher left that one waiting on
+    the share with the pipe open, so the write into it waited as long as the
+    share did. Here a process the child starts holds the pipe the same way."""
+    from sealedlore.storage import disk
+
+    monkeypatch.setattr(
+        disk,
+        "_CHILD",
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(6)'])\n"
+        "time.sleep(6)\n",
+    )
+    began = time.monotonic()
+    with pytest.raises(disk.ShareGone):
+        with disk.writing(on_a_share / "b.json") as handle:
+            for _ in range(256):
+                handle.write(b"x" * (1 << 16))  # more than any pipe holds
+    assert time.monotonic() - began < 0.8 + disk.END_SECONDS + 2
+
+
 def test_a_dialogs_start_folder_on_a_share_that_doesnt_answer_is_home(monkeypatch):
     from sealedlore.storage import disk
 

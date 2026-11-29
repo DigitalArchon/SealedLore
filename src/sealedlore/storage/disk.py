@@ -18,6 +18,7 @@ A path on this computer's own disks is read and written as it always was.
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -390,16 +391,71 @@ def is_file(path: str | os.PathLike[str], timeout: float = START_SECONDS) -> boo
 
 
 class _Pipe:
-    """What `writing` yields: bytes for the child to write."""
+    """What `writing` yields: bytes for the child to write, handed through a
+    few pieces' room to a thread of its own that puts them into the pipe.
+    A write into the pipe waits while the child doesn't read, and an ended
+    child doesn't always close it: on Windows a venv's python.exe is a
+    launcher that runs the real Python as a process of its own, which keeps
+    the pipe open, waiting on the share, after the launcher is ended (a
+    backup to a share cut a moment before said so after 20 seconds, not ten:
+    Windows 11 lab, Nov 29 2026). So a write here waits only while `why` is
+    empty, and the thread left in the pipe is let go of. The thread ends once
+    `over` is set (`writing` is done, however it ended) with nothing left to
+    hand on."""
 
-    def __init__(self, proc: subprocess.Popen, heard: list[float]) -> None:
+    _ROOM = 4
+
+    def __init__(
+        self,
+        proc: subprocess.Popen,
+        heard: list[float],
+        why: list[BaseException],
+        over: threading.Event,
+    ) -> None:
         self._proc = proc
         self._heard = heard
+        self._why = why
+        self._over = over
+        self._pieces: queue.Queue[bytes | None] = queue.Queue(self._ROOM)
+        self._failed: list[BaseException] = []
+        BackgroundThread(target=self._feed, name="share-feed").start()
+
+    def _feed(self) -> None:
+        try:
+            while True:
+                try:
+                    piece = self._pieces.get(timeout=0.05)
+                except queue.Empty:
+                    if self._over.is_set() or self._why:
+                        return
+                    continue
+                if piece is None:
+                    break
+                self._proc.stdin.write(piece)  # type: ignore[union-attr]
+                self._heard[0] = time.monotonic()
+            self._proc.stdin.close()  # type: ignore[union-attr]
+        except (OSError, ValueError) as exc:
+            self._failed.append(exc)
+
+    def _put(self, piece: bytes | None) -> None:
+        while True:
+            if self._why:
+                raise self._why[0]
+            if self._failed:
+                raise self._failed[0]
+            try:
+                self._pieces.put(piece, timeout=0.05)
+                return
+            except queue.Full:
+                continue
 
     def write(self, data: bytes) -> int:
-        self._proc.stdin.write(data)  # type: ignore[union-attr]
-        self._heard[0] = time.monotonic()
+        self._put(bytes(data))
         return len(data)
+
+    def finish(self) -> None:
+        """All of it handed on: the pipe is closed once it is in."""
+        self._put(None)
 
 
 @contextmanager
@@ -449,8 +505,9 @@ def writing(
     BackgroundThread(target=watch, name="share-watch").start()
     try:
         try:
-            yield _Pipe(proc, heard)  # type: ignore[misc]
-            proc.stdin.close()  # type: ignore[union-attr]
+            pipe = _Pipe(proc, heard, why, over)
+            yield pipe  # type: ignore[misc]
+            pipe.finish()
         except BaseException:
             _end(proc)
             raise
@@ -464,7 +521,7 @@ def writing(
                 _end(proc)
                 why.append(ShareGone(path))
     except OSError as exc:
-        if why:
+        if why and exc is not why[0]:
             raise why[0] from exc
         raise
     finally:
