@@ -21,9 +21,10 @@ collector is never touched, since nothing Qt can be swept up.
 from __future__ import annotations
 
 import gc
+import queue
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from contextlib import contextmanager
 from typing import Any
 
@@ -197,9 +198,150 @@ def holding() -> Iterator[None]:
         release()
 
 
+class Stopped(Exception):
+    """A pool's `map` gave up waiting: its `stopped` said so."""
+
+
+# How often a `map` told how to know it is stopped looks.
+STOP_POLL_SECONDS = 0.1
+
+
+class Pool:
+    """A pool of worker threads, as `ThreadPoolExecutor` is for what the app
+    asks of one (`submit`, `map`, `shutdown`), whose threads are daemons.
+
+    A `ThreadPoolExecutor`'s threads are not, and Python joins each of them,
+    and every task still queued, as the interpreter ends, whoever made the
+    pool and however it was shut down: a window closed during an attestation
+    (Tinfoil's, Chutes', a speed test's) left the process behind it, waiting
+    with no limit on a fetch nobody wanted any more and still holding the
+    data folder's lock, so the next start said SealedLore was already
+    running. These are left to the process's end instead, as every other
+    plain thread of the app's is.
+
+    Counted as one thread (`hold`) from the pool's making until it has been
+    shut down and the last of its threads has ended, however long after that
+    is: a pool let go of (`shutdown(wait=False)`) keeps the collector paused
+    while its threads still run."""
+
+    def __init__(self, max_workers: int) -> None:
+        self._most = max(1, max_workers)
+        self._queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._workers: list[threading.Thread] = []
+        self._live = 0
+        self._shut = False
+        hold()
+        self._held = True
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
+        future: Future = Future()
+        with self._lock:
+            if self._shut:
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            self._queue.put((future, fn, args, kwargs))
+            if len(self._workers) < self._most:
+                worker = threading.Thread(target=self._work, name="pool", daemon=True)
+                self._workers.append(worker)
+                self._live += 1
+                worker.start()
+        return future
+
+    def map(
+        self,
+        fn: Callable[..., Any],
+        *iterables: Iterable[Any],
+        stopped: Callable[[], bool] | None = None,
+    ) -> Iterator[Any]:
+        """As `Executor.map`: every call submitted at once, the results in
+        order, the first failure raised where it comes. `stopped`, asked
+        every STOP_POLL_SECONDS while a result is waited for, raises
+        `Stopped` when it says so; the calls not begun are cancelled."""
+        futures = [self.submit(fn, *args) for args in zip(*iterables, strict=False)]
+
+        def results() -> Iterator[Any]:
+            try:
+                for future in futures:
+                    if stopped is not None:
+                        # Not result(timeout): the call's own TimeoutError
+                        # (a socket's) would read as the wait's.
+                        while not wait([future], STOP_POLL_SECONDS).done:
+                            if stopped():
+                                raise Stopped()
+                    yield future.result()
+            finally:
+                for future in futures:
+                    future.cancel()
+
+        return results()
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """No more work; `cancel_futures`, nor what is queued and not begun.
+        `wait`: until every thread has ended. Without it, a thread still at
+        work is left to finish (or to the process's end)."""
+        with self._lock:
+            if not self._shut:
+                self._shut = True
+                if cancel_futures:
+                    while True:
+                        try:
+                            item = self._queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if item is not None:
+                            item[0].cancel()
+                for _ in self._workers:
+                    self._queue.put(None)
+            workers = list(self._workers)
+            idle = self._live == 0
+        if idle:
+            self._let_go()
+        if wait:
+            for worker in workers:
+                worker.join()
+
+    def _work(self) -> None:
+        try:
+            while True:
+                item = self._queue.get()
+                if item is None:
+                    return
+                future, fn, args, kwargs = item
+                del item
+                if not future.set_running_or_notify_cancel():
+                    continue
+                try:
+                    result = fn(*args, **kwargs)
+                except BaseException as exc:  # noqa: BLE001 - handed to whoever waits
+                    future.set_exception(exc)
+                else:
+                    future.set_result(result)
+                del future, fn, args, kwargs
+        finally:
+            with self._lock:
+                self._live -= 1
+                last = self._shut and self._live == 0
+            if last:
+                self._let_go()
+
+    def _let_go(self) -> None:
+        with self._lock:
+            if not self._held:
+                return
+            self._held = False
+        release()
+
+
 @contextmanager
-def thread_pool(max_workers: int) -> Iterator[ThreadPoolExecutor]:
-    """A `ThreadPoolExecutor` whose threads are counted: the hold lasts
-    until the pool has shut down and joined them."""
-    with holding(), ThreadPoolExecutor(max_workers=max_workers) as pool:
+def thread_pool(max_workers: int) -> Iterator[Pool]:
+    """A `Pool` of daemon threads, counted as one thread. Left normally, the
+    block waits for the pool's work to end; left by an exception (a Stop, a
+    deadline), it waits for nothing: what hasn't begun is cancelled, and what
+    has is left to end on its own, its result unused."""
+    pool = Pool(max_workers)
+    try:
         yield pool
+    except BaseException:
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)

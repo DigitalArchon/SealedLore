@@ -2,9 +2,12 @@
 
 engine/speed_test.py does the measuring. A run belongs to one app-wide
 `SpeedTests` (parented to the application), never to the dialog showing the
-table, and runs on a daemon thread nobody waits for (gui/workers.py): closing
-the dialog or the app stops its requests in flight, and an enclave still
-being attested (which can't be cancelled) is simply left.
+table, and runs on a daemon thread nobody waits for (gui/workers.py), its
+models on a pool of daemon threads (`threads.Pool`: a ThreadPoolExecutor's
+threads are joined as Python ends, and kept the process going after the
+window had closed): closing the dialog or the app stops its requests in
+flight, and an enclave still being attested (which can't be cancelled) is
+simply left.
 
 Models are tested at the same time (a beta tester's request: one after
 another, a run took as long as all of them together). Each has its own

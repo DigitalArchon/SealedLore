@@ -46,6 +46,10 @@ from sealedlore import threads
 from sealedlore.providers.base import error_detail
 from sealedlore.threads import BackgroundThread
 
+# Every WorkerThread started, while its object lasts: what quitting looks at
+# (`still_running`).
+_started: weakref.WeakSet[QThread] = weakref.WeakSet()
+
 # id(session) → [session, how many threads have it]. GUI thread only: lent in
 # `start()`, given back as the thread is waited for.
 _lent: dict[int, list[Any]] = {}
@@ -176,7 +180,15 @@ class WorkerThread(QThread):
             _lend(self._session)
         self._life = life
         self.finished.connect(_Ender(self, life).ended, Qt.QueuedConnection)
+        _started.add(self)
         super().start(priority)
+
+
+def still_running() -> list[QThread]:
+    """The job threads that haven't ended: as the app ends, one is what
+    `app._leave` ends the process under rather than have it destroyed
+    running."""
+    return [thread for thread in list(_started) if isValid(thread) and thread.isRunning()]
 
 
 # --- fetches nobody waits for ---------------------------------------------------------------

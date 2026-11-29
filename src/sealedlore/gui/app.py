@@ -7,12 +7,15 @@ Wayland as well as X11.
 from __future__ import annotations
 
 import argparse
+import atexit
 import faulthandler
 import os
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from PySide6 import QtCore
 from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -24,6 +27,7 @@ from sealedlore.gui.fields import install_wheel_guard
 from sealedlore.gui.main_window import MainWindow
 from sealedlore.gui.text_size import load_stylesheet
 from sealedlore.gui.workers import install as install_workers
+from sealedlore.gui.workers import still_running
 from sealedlore.storage import folder_lock
 from sealedlore.storage.atomic import open_private
 from sealedlore.storage.paths import ensure_data_home
@@ -153,7 +157,51 @@ def main(argv: Sequence[str] | None = None) -> int:
         window.open_story(options.story)
     window.place_on_screen()
     window.show()
-    return app.exec()
+    return _leave(app.exec())
+
+
+def _left_behind() -> bool:
+    """Whether anything would keep the process from ending, or end it badly,
+    once the window has closed: a thread that isn't a daemon (Python joins
+    every one as the interpreter ends, with no limit, whoever made it: a
+    library's pool, say), or a job's QThread still running (one let go of by
+    a Close or a Stop it couldn't take in time, gui/workers.py), which Qt
+    treats as fatal when it is destroyed as Python goes."""
+    main = threading.main_thread()
+    if any(
+        thread.is_alive() and not thread.daemon and thread is not main
+        for thread in threading.enumerate()
+    ):
+        return True
+    return bool(still_running())
+
+
+def _nothing() -> None:
+    """Unregistered in place of Qt's exit handler where PySide has none."""
+
+
+def _leave(code: int) -> int:
+    """Once the window has closed, the app ends, whatever is still at work.
+    With nothing left behind (`_left_behind`) it ends as it always has.
+    Otherwise the exit handlers run, what was printed is flushed, and the
+    process ends here: what those threads were doing was for a window that is
+    no longer there, and whatever they would still save has been let go of.
+    Waiting for them, a window closed during a job left the process running
+    with no window, holding the data folder's lock, so the next start said
+    SealedLore was already running."""
+    if not _left_behind():
+        return code
+    if still_running():
+        # Qt's own exit handler deletes what PySide holds, a thread still
+        # running among it, which aborts: the process ends without it.
+        atexit.unregister(getattr(QtCore, "__moduleShutdown", _nothing))
+    atexit._run_exitfuncs()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001 - closed or gone: nothing to flush
+            pass
+    os._exit(code)
 
 
 if __name__ == "__main__":

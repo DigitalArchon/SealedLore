@@ -3,8 +3,10 @@
 engine/attestation_check.py does the checking, on a daemon thread of one
 app-wide `AttestationTests` (parented to the application), never the dialog
 showing the button. An attestation can't be cancelled: nothing waits for it,
-not even quitting, and what it brings back for a button that is gone is
-dropped (gui/workers.run_detached).
+not even quitting (the pools it checks instances on are of daemon threads,
+`threads.Pool`, and `app._leave` ends the process whatever else is left), and
+what it brings back for a button that is gone is dropped
+(gui/workers.run_detached).
 """
 
 from __future__ import annotations
