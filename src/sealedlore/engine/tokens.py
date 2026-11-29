@@ -35,6 +35,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sealedlore.threads import BackgroundThread
 
@@ -96,7 +97,12 @@ def _cached(path: Path, sha256: str) -> bool:
 def fetch_vocabulary(url: str, sha256: str, path: Path, *, client: Any = None) -> None:
     """`url`'s vocabulary into `path`, where tiktoken reads it: over https,
     within FETCH_SECONDS, no more than FETCH_MAX_BYTES, and only if its sha256
-    is `sha256`. Raises OSError (any failure: the caller counts approximately)."""
+    is `sha256`. Raises OSError (any failure: the caller counts approximately).
+    An address that isn't https is refused before anything is sent: no
+    vocabulary is fetched in the clear (a redirect to one is refused too,
+    `providers.http.refuse_insecure_redirect`)."""
+    if urlsplit(url).scheme.lower() != "https":
+        raise OSError(f"{url} isn't an https address: the vocabulary is fetched over https only")
     import httpx
 
     from sealedlore.providers.http import make_client

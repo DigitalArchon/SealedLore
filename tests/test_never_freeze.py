@@ -419,6 +419,37 @@ def test_the_vocabulary_is_fetched_within_a_limit_and_checked(tmp_path, monkeypa
     assert time.monotonic() - began < 2
 
 
+def test_the_vocabulary_is_never_fetched_in_the_clear(tmp_path):
+    """Global rule 2: https only. Given a plain http address, the fetch sent
+    a request to it (Windows 11 lab, Nov 29 2026: the server answered 400)."""
+    import httpx
+
+    from sealedlore.engine import tokens
+
+    fetch = tokens.fetch_vocabulary.real
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(200, content=b"x")
+
+    for address in (
+        "http://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+        "HTTP://vocab.example/x",
+        "ftp://vocab.example/x",
+        "vocab.example/x",
+    ):
+        with pytest.raises(OSError, match="https"):
+            fetch(
+                address,
+                "0" * 64,
+                tmp_path / "v",
+                client=httpx.Client(transport=httpx.MockTransport(handler)),
+            )
+    assert sent == [], "nothing was sent"
+    assert not (tmp_path / "v").exists()
+
+
 def test_tiktoken_reads_the_vocabulary_from_where_it_is_fetched_to(tmp_path, monkeypatch):
     """Asked for one it hasn't got, tiktoken downloads it itself, with no
     limit: it must find ours where we put it."""
