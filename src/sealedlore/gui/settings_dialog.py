@@ -403,6 +403,10 @@ RECALL_CHOICES = (
 
 # How long Check the server waits for a server of one's own to answer.
 OWN_CHECK_SECONDS = 10.0
+# How long Detect, Check the server and Find a server wait for an answer
+# before giving the button back (`_ask_server`): longer than any of their
+# own timeouts, so none is cut short.
+ASK_GIVE_UP_MS = 60_000
 
 
 class SettingsProblem(ValueError):
@@ -2097,7 +2101,14 @@ class SettingsDialog(QDialog):
             button.setEnabled(True)
             answered(result, error)
 
+        def give_up() -> None:
+            # Not answered in ASK_GIVE_UP_MS: the button is the author's
+            # again, and what comes back after is dropped. It stayed off
+            # until the server answered, if ever.
+            done(None, f"no answer in {ASK_GIVE_UP_MS // 1000} seconds")
+
         run_detached(self, job, done, name=f"settings-{what}")
+        QTimer.singleShot(ASK_GIVE_UP_MS, self, give_up)
 
     def _private_typed(self) -> tuple[str, str]:
         """The private endpoint's address and key as typed. A blank key is the

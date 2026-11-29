@@ -28,7 +28,7 @@ from PySide6.QtCore import QObject, Signal
 
 from sealedlore.engine.videos import VideoRequest, follow_video, submit_video
 from sealedlore.gui.image_jobs import listing_is_stale
-from sealedlore.gui.workers import post, run_detached
+from sealedlore.gui.workers import Fetching, post, run_detached
 from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.config import Config, without_password
 from sealedlore.models.video import GeneratedVideo
@@ -117,7 +117,8 @@ class VideoCatalog(QObject):
 
     @property
     def loading(self) -> bool:
-        return self._fetching is not None
+        fetching = self._fetching
+        return fetching is not None and not getattr(fetching, "given_up", False)
 
     @property
     def pricing(self) -> bool:
@@ -143,12 +144,13 @@ class VideoCatalog(QObject):
                 )
             )
 
-        fetching = object()
+        fetching = Fetching()
         self._fetching = fetching
 
         def done(found: list[VideoModelInfo] | None, _error: str | None) -> None:
             if self._fetching is fetching:
-                self._on_finished(found or [], media.base_url)
+                # Given up on (`Fetching`): what it brings is dropped.
+                self._on_finished([] if fetching.given_up else found or [], media.base_url)
 
         run_detached(self, job, done, name="video-models")
         self.changed.emit()

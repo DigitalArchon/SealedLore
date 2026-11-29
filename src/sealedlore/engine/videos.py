@@ -24,6 +24,7 @@ that fails is refunded by NanoGPT, so nothing is counted for it.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -32,7 +33,7 @@ from sealedlore.ids import utc_now_iso
 from sealedlore.models.config import without_password
 from sealedlore.models.image import RefUse
 from sealedlore.models.video import GeneratedVideo
-from sealedlore.providers.base import ProviderError
+from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.images import data_url
 from sealedlore.providers.videos import (
     FrameInputs,
@@ -49,6 +50,11 @@ from sealedlore.storage.video_meta import strip_video_metadata
 
 # How often a video is asked after. They took three to six minutes live.
 POLL_SECONDS = 10.0
+# How long one following of a video asks after it, in all: past this it is
+# left pending, as a Stop leaves it, to be asked after again when the story
+# is next opened. It was asked after for as long as the service said "not
+# yet", with no limit.
+FOLLOW_SECONDS = 60 * 60
 
 
 @dataclass(frozen=True)
@@ -154,14 +160,19 @@ def follow_video(
 ) -> GeneratedVideo:
     """Ask after a pending video until it is done or has failed, then keep
     it. Returns the record as it now stands. Stop (`client.cancel()`) raises
-    StreamCancelled and leaves the record pending, to be followed again."""
+    StreamCancelled and leaves the record pending, to be followed again; so
+    does FOLLOW_SECONDS passing with it not yet made."""
     job = VideoJob(
         id=record.job_id, api=record.api, base_url=record.base_url, poll_url=record.poll_url
     )
+    given_up = time.monotonic() + FOLLOW_SECONDS
     while True:
         status = client.status(job)
         if status.state == "done":
             break
+        if time.monotonic() >= given_up:
+            # Left pending (the service may yet finish it): followed again later.
+            raise StreamCancelled()
         if status.state == "failed":
             store.log(
                 "video_error",

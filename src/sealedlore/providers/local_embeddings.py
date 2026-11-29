@@ -33,6 +33,7 @@ import hashlib
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,7 +46,7 @@ from sealedlore.models.config import BUILTIN_EMBEDDING_MODEL
 from sealedlore.models.node import Usage
 from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.embeddings import EmbeddingResult
-from sealedlore.providers.http import make_client
+from sealedlore.providers.http import make_client, shut_when
 
 REPO = "Xenova/bge-m3"
 REVISION = "4de13258303883538bd53b696b452bf8099f0858"
@@ -61,6 +62,8 @@ BATCH = 1
 # XLM-RoBERTa's padding id.
 PAD_ID = 1
 DOWNLOAD_TIMEOUT = 60.0
+# The whole download (some 590 MB), at the slowest connection worth waiting for.
+DOWNLOAD_SECONDS = 60 * 60
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,7 @@ def download(
     `progress(done, total)` in bytes; `stopped` is asked between pieces.
     Raises ProviderError (DownloadStopped when stopped)."""
     folder = model_dir(root)
-    with _LOAD_LOCK:
+    with _STATE_LOCK:
         if str(folder) in _DOWNLOADING:
             # One at a time: a second (Settings closed and opened again
             # mid-download) emptied the part file the first was writing, and
@@ -136,13 +139,14 @@ def download(
     try:
         return _download(folder, progress=progress, stopped=stopped, client=client)
     finally:
-        with _LOAD_LOCK:
+        with _STATE_LOCK:
             _DOWNLOADING.discard(str(folder))
 
 
 def downloading(root: Path | None = None) -> bool:
-    """A download of the model is under way in this process."""
-    with _LOAD_LOCK:
+    """A download of the model is under way in this process. Asked on the
+    window's thread: never behind a load of the model (`_LOAD_LOCK`)."""
+    with _STATE_LOCK:
         return str(model_dir(root)) in _DOWNLOADING
 
 
@@ -162,14 +166,25 @@ def _download(
     # redirect to its storage, under make_client's guard (https only, never
     # into this computer or its network).
     http = client or make_client(
-        "https://huggingface.co", timeout=httpx.Timeout(DOWNLOAD_TIMEOUT), follow_redirects=True
+        "https://huggingface.co",
+        timeout=httpx.Timeout(DOWNLOAD_TIMEOUT),
+        follow_redirects=True,
+        # A fresh connection per request, so Stop can shut down its socket.
+        limits=httpx.Limits(max_keepalive_connections=0),
     )
+    # The whole download is given DOWNLOAD_SECONDS; Stop shuts the socket
+    # down at once (it was asked between pieces, and a stalled read waited
+    # out its timeout first).
+    deadline = time.monotonic() + DOWNLOAD_SECONDS
     try:
         for item in wanted:
             part = folder / f"{item.name}.part"
             digest = hashlib.sha256()
             try:
-                with http.stream("GET", item.url) as reply:
+                with (
+                    shut_when(stopped) as extensions,
+                    http.stream("GET", item.url, extensions=extensions) as reply,
+                ):
                     if reply.status_code >= 400:
                         raise ProviderError(
                             f"Hugging Face answered HTTP {reply.status_code} for {item.path}"
@@ -178,6 +193,11 @@ def _download(
                         for piece in reply.iter_bytes(1 << 20):
                             if stopped():
                                 raise DownloadStopped()
+                            if time.monotonic() > deadline:
+                                raise ProviderError(
+                                    f"the model wasn't downloaded within "
+                                    f"{DOWNLOAD_SECONDS // 60:g} minutes; try again later"
+                                )
                             out.write(piece)
                             digest.update(piece)
                             done += len(piece)
@@ -187,6 +207,8 @@ def _download(
                                 progress(done, total)
             except httpx.HTTPError as exc:
                 part.unlink(missing_ok=True)
+                if stopped():
+                    raise DownloadStopped() from exc
                 raise ProviderError(f"Couldn't download {item.path}: {exc}") from exc
             except BaseException:
                 part.unlink(missing_ok=True)
@@ -213,7 +235,8 @@ def remove(root: Path | None = None) -> None:
     when a file can't go (Windows, while something still holds it open)."""
     folder = model_dir(root)
     # Let go of the loaded model first: Windows removes no file in use.
-    with _LOAD_LOCK:
+    # Never behind a load under way (on the window's thread).
+    with _STATE_LOCK:
         _LOADED.pop(str(folder), None)
     for item in FILES:
         (folder / item.name).unlink(missing_ok=True)
@@ -226,7 +249,11 @@ def remove(root: Path | None = None) -> None:
 
 # The loaded model, by folder, shared by every session of the process.
 _LOADED: dict[str, tuple[Any, Any]] = {}
+# Held through a load of the model (seconds): one at a time.
 _LOAD_LOCK = threading.Lock()
+# Held only to look at or change what is loaded or downloading, never across
+# a load: the window's thread asks it.
+_STATE_LOCK = threading.Lock()
 # The folders a download is writing into.
 _DOWNLOADING: set[str] = set()
 STILL_DOWNLOADING = "the model is being downloaded already: it goes on until it is done"
@@ -255,7 +282,8 @@ def runtime_problem(exc: BaseException) -> str:
 
 def _model(folder: Path) -> tuple[Any, Any]:
     with _LOAD_LOCK:
-        found = _LOADED.get(str(folder))
+        with _STATE_LOCK:
+            found = _LOADED.get(str(folder))
         if found is None:
             try:
                 if sys.platform == "win32":
@@ -273,7 +301,8 @@ def _model(folder: Path) -> tuple[Any, Any]:
                 str(folder / "model_int8.onnx"), options, providers=["CPUExecutionProvider"]
             )
             found = (tokenizer, session)
-            _LOADED[str(folder)] = found
+            with _STATE_LOCK:
+                _LOADED[str(folder)] = found
         return found
 
 

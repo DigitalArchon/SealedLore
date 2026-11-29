@@ -318,3 +318,52 @@ def test_a_drag_over_the_board_never_looks_at_a_file_on_a_share(app, monkeypatch
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile("/mnt/nas/ada.png"), QUrl.fromLocalFile("/mnt/nas/a.txt")])
     assert cast_board.picture_files(mime) == [Path("/mnt/nas/ada.png")]
+
+
+def test_a_listing_that_never_comes_is_given_up_on(app, monkeypatch):
+    """Its fetch held the catalog loading until it came back, if ever: no
+    Refresh began another."""
+    from sealedlore.gui import workers
+    from sealedlore.gui.model_picker import ModelCatalog
+
+    gate = threading.Event()
+    asked: list[int] = []
+
+    class Silent:
+        def fetch_model_prices(self):
+            asked.append(1)
+            gate.wait(30)
+            return {"late/model": {"id": "late/model"}}
+
+    catalog = ModelCatalog()
+    catalog.ensure(lambda: (Silent(), "https://x.example/v1", False))
+    assert catalog.loading
+    monkeypatch.setattr(workers, "FETCH_GIVE_UP_SECONDS", 0.0)
+    assert not catalog.loading, "given up on"
+    catalog.ensure(lambda: (Silent(), "https://x.example/v1", False), force=True)
+    assert len(asked) == 2, "another began"
+    gate.set()
+    _settle(app, lambda: catalog._fetching is None, 5)
+    assert catalog.models is None, "what the ones given up on brought is dropped"
+
+
+def test_a_server_settings_asks_that_never_answers_gives_its_button_back(
+    app, tmp_path: Path, monkeypatch
+):
+    from PySide6.QtWidgets import QPushButton
+
+    from sealedlore.gui import settings_dialog
+    from sealedlore.gui.settings_dialog import SettingsDialog
+    from sealedlore.models.config import Config
+
+    monkeypatch.setattr(settings_dialog, "ASK_GIVE_UP_MS", 200)
+    dialog = SettingsDialog(Config(), None, root=tmp_path)
+    gate = threading.Event()
+    button = QPushButton()
+    said: list = []
+    dialog._ask_server("test", button, lambda: gate.wait(30), lambda r, e: said.append(e))
+    assert not button.isEnabled()
+    _settle(app, lambda: button.isEnabled(), 3)
+    assert button.isEnabled() and said and "no answer" in said[0]
+    gate.set()
+    dialog.deleteLater()

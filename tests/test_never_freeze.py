@@ -1099,3 +1099,80 @@ def test_a_dialogs_start_folder_on_a_share_that_doesnt_answer_is_home(monkeypatc
     assert disk.start_folder("/mnt/nas/plots") == "/mnt/nas/plots"
     monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: False)
     assert disk.start_folder("/home/me/plots") == "/home/me/plots", "a local one isn't asked"
+
+
+def test_a_video_never_made_is_asked_after_only_so_long(monkeypatch, tmp_path):
+    """Asked after for as long as the service said "not yet", with no limit."""
+    from sealedlore.engine import videos as video_engine
+    from sealedlore.engine.videos import follow_video, submit_video
+    from sealedlore.providers.base import StreamCancelled
+    from sealedlore.storage.picture_store import DiskPictures
+    from tests.test_video_jobs import Endpoint, client, request, saved  # noqa: F401
+
+    saved_bundle = _video_story(tmp_path)
+    store = DiskPictures(saved_bundle.story.id, tmp_path)
+    endpoint = Endpoint(states=["IN_PROGRESS"])
+    videos = client(endpoint)
+    pending = submit_video(videos, request(saved_bundle), store)
+    monkeypatch.setattr(video_engine, "FOLLOW_SECONDS", 0.2)
+    began = time.monotonic()
+    with pytest.raises(StreamCancelled):
+        follow_video(videos, pending, store, poll_seconds=0.05)
+    assert time.monotonic() - began < 2, "left pending, to be asked after again"
+
+
+def _video_story(tmp_path):
+    from sealedlore.models.story import Story
+    from sealedlore.storage.repository import StoryBundle, save_story_bundle
+
+    bundle = StoryBundle(story=Story(title="Doomsville"))
+    save_story_bundle(bundle, root=tmp_path)
+    return bundle
+
+
+def test_the_built_in_models_state_is_never_asked_behind_its_load(monkeypatch, tmp_path):
+    """downloading() and remove() took the lock held through the whole load
+    of the model, on the window's thread."""
+    from sealedlore.providers import local_embeddings
+
+    local_embeddings._LOAD_LOCK.acquire()  # a load under way
+    try:
+        began = time.monotonic()
+        assert not local_embeddings.downloading(tmp_path)
+        local_embeddings.remove(tmp_path)
+        assert time.monotonic() - began < 0.5
+    finally:
+        local_embeddings._LOAD_LOCK.release()
+
+
+def test_a_stop_shuts_the_built_in_models_download_down_at_once(tmp_path):
+    """Stop was asked between megabytes: a stalled read waited out its
+    minute's timeout first."""
+    import httpx
+
+    from sealedlore.providers import local_embeddings
+
+    silent = _SilentServer()
+
+    class Here(httpx.HTTPTransport):
+        def handle_request(self, request):
+            request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=silent.port)
+            return super().handle_request(request)
+
+    stop = threading.Event()
+    client = httpx.Client(
+        transport=Here(), timeout=60, limits=httpx.Limits(max_keepalive_connections=0)
+    )
+    thread, outcome = _in_thread(
+        lambda: local_embeddings.download(tmp_path, stopped=stop.is_set, client=client)
+    )
+    try:
+        assert silent.accepted.wait(10)
+        began = time.monotonic()
+        stop.set()
+        thread.join(5)
+        assert not thread.is_alive() and time.monotonic() - began < 2
+        assert isinstance(outcome.get("error"), local_embeddings.DownloadStopped)
+    finally:
+        silent.close()
+        client.close()

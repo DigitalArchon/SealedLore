@@ -19,7 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from sealedlore.engine.images import ImageRequest, run_image_request
-from sealedlore.gui.workers import run_detached
+from sealedlore.gui.workers import Fetching, run_detached
 from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.config import Config, without_password
 from sealedlore.models.image import GeneratedImage
@@ -98,7 +98,8 @@ class ImageCatalog(QObject):
 
     @property
     def loading(self) -> bool:
-        return self._fetching is not None
+        fetching = self._fetching
+        return fetching is not None and not getattr(fetching, "given_up", False)
 
     def ensure(self, *, force: bool = False) -> None:
         """Fetch the listing if it's a day old (or `force`, the picker's Refresh)."""
@@ -124,12 +125,13 @@ class ImageCatalog(QObject):
                 )
             )
 
-        fetching = object()
+        fetching = Fetching()
         self._fetching = fetching
 
         def done(found: list[ImageModelInfo] | None, _error: str | None) -> None:
             if self._fetching is fetching:
-                self._on_finished(found or [])
+                # Given up on (`Fetching`): what it brings is dropped.
+                self._on_finished([] if fetching.given_up else found or [])
 
         run_detached(self, job, done, name="image-models")
         self.changed.emit()  # a picker shows "Loading…"

@@ -35,6 +35,7 @@ be going. Cancel what can be cancelled; never wait for the rest.
 from __future__ import annotations
 
 import threading
+import time
 import weakref
 from collections.abc import Callable
 from typing import Any
@@ -343,6 +344,24 @@ def post(owner: QObject, callback: Callable[..., object], *args: object) -> bool
         except RuntimeError:  # the application is gone
             return False
     return True
+
+
+# A fetch nobody waits for (a listing) out longer than this is given up on:
+# the catalog stops saying it is loading, another may begin, and what the
+# one given up brings back is dropped. It used to hold the catalog loading
+# until it came back, if ever: no Refresh began another.
+FETCH_GIVE_UP_SECONDS = 120.0
+
+
+class Fetching:
+    """A fetch under way: when it began, and whether it is given up on."""
+
+    def __init__(self) -> None:
+        self.began = time.monotonic()
+
+    @property
+    def given_up(self) -> bool:
+        return time.monotonic() - self.began > FETCH_GIVE_UP_SECONDS
 
 
 def run_detached(

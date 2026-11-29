@@ -45,7 +45,7 @@ from sealedlore.gui.fields import line_edit, set_field_text
 from sealedlore.gui.plain_text import plain_tip
 from sealedlore.gui.route_dialog import RouteDialog
 from sealedlore.gui.sizing import adjustable_columns, size_to_screen
-from sealedlore.gui.workers import run_detached
+from sealedlore.gui.workers import Fetching, run_detached
 from sealedlore.models.config import (
     RECOMMENDED_TEXT_MODELS,
     ProviderConfig,
@@ -152,7 +152,8 @@ class ModelCatalog(QObject):
 
     @property
     def loading(self) -> bool:
-        return self._fetching is not None
+        fetching = self._fetching
+        return fetching is not None and not getattr(fetching, "given_up", False)
 
     def ensure(self, source: ProviderSource, *, force: bool = False) -> None:
         """Fetch unless a fresh list for the same endpoint is already here."""
@@ -183,13 +184,16 @@ class ModelCatalog(QObject):
                 if owned and close is not None:
                     close()  # one made from unsaved Settings fields
 
-        fetching = object()
+        fetching = Fetching()
         self._fetching = fetching
 
         def done(found: tuple[dict[str, dict], dict[str, str]] | None, error: str | None) -> None:
             if self._fetching is not fetching:
                 return
             self._fetching = None
+            if fetching.given_up:
+                self.changed.emit()  # given up on: what it brings is dropped
+                return
             if error is not None:
                 self.error = error
             listing, notes = found or ({}, {})
