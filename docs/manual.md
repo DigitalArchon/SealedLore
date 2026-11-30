@@ -1540,8 +1540,10 @@ Before it starts you see, and can change, everything it is made of:
   offered again the next time (unless the chat is kept in memory only);
 - the **system prompt**: the card's own if it has one (where it writes
   `{{original}}`, the plain one goes), else a plain one telling the model to
-  write only their replies; **Saved prompts** puts one of yours in its place;
-- the **tail**: the card's post-history instructions;
+  write only their replies;
+- the **tail**: the card's post-history instructions; **Saved prompts**,
+  under it, puts one of your saved system prompts and its tail in place of
+  both;
 - the **first message**: their card (description, personality, scenario, how
   they talk, and who you are), kept in full however long the chat grows;
 - **their greeting**, the first reply, as the card wrote it (any of its
@@ -3882,15 +3884,17 @@ summarised in parts as a story is (Settings → Context), with a plain summarise
   summary. Your first message starts kept. Story so far says when kept
   messages take more than a fifth of the budget.
 - The system prompt is set when you start the chat and under **Story →
-  Setup…** afterwards; a change costs one cache miss. **Saved prompts**
-  beside it keeps the ones you like (**Save this prompt…**, with a name of
-  your own) and puts one back in a click, in New simple chat, in Chat with
-  them… (Your characters) and in Setup. Saving the prompt of a chat kept in
-  memory only asks first: the saved prompts are kept in SealedLore's settings
-  on this computer. Beside the system prompt, the **Tail**
-  (also set at the start) is fixed text sent after your message at the end
-  of every request (a style reminder, a standing rule). It is never saved
-  into the conversation.
+  Setup…** afterwards; a change costs one cache miss. Under it, the
+  **Tail** (also set at the start) is fixed text sent after your message at
+  the end of every request (a style reminder, a standing rule). It is never
+  saved into the conversation.
+- **Saved prompts**, under the two, keeps the pairs you like (**Save this
+  prompt and tail…**, with a name of your own) and puts one back in a click,
+  system prompt and tail together, in New simple chat, in Chat with them…
+  (Your characters) and in Setup. A prompt saved with a blank tail empties
+  the tail; one saved before SealedLore kept tails leaves it as it is.
+  Saving those of a chat kept in memory only asks first: saved prompts are
+  kept in SealedLore's settings on this computer.
 - **A chat can have private scenes**, as a story can (see "Private
   scenes"). The **Private scene** button beside the message box sends what
   you write next to your private model (Settings → Private) and to nothing

@@ -54,7 +54,7 @@ from sealedlore.gui.fields import line_edit, set_field_text
 from sealedlore.gui.model_picker import BrowseRoute, ModelField, Qualify, RouteEndpoint
 from sealedlore.gui.picture_style import PictureStyleField
 from sealedlore.gui.plain_text import plain_tip
-from sealedlore.gui.saved_prompts import SavedPrompts, SavedPromptsButton
+from sealedlore.gui.saved_prompts import SavedPrompts, SavedPromptsButton, saved_prompts_row
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, size_to_screen
 from sealedlore.gui.start_presence import StartPresence
 from sealedlore.gui.style_panel import StylePanel
@@ -556,16 +556,6 @@ class SetupDialog(QDialog):
         self.chat_prompt = QPlainTextEdit(self.story.chat_prompt)
         self.chat_prompt.setPlaceholderText("e.g. You are a helpful assistant. Answer concisely.")
         layout.addWidget(self.chat_prompt, 1)
-        if self._saved_prompts is not None:
-            layout.addWidget(
-                SavedPromptsButton(
-                    self._saved_prompts,
-                    self.chat_prompt,
-                    in_memory=lambda: self.story.chat_keep == "memory",
-                ),
-                0,
-                Qt.AlignLeft,
-            )
         layout.addWidget(
             _hint(
                 "Sent at the top of every request, exactly as written, and cached: a change "
@@ -586,6 +576,16 @@ class SetupDialog(QDialog):
                 "cache miss when you change it. Blank sends nothing."
             )
         )
+        # Under both boxes: a saved prompt is the pair.
+        self.saved_prompts_button = None
+        if self._saved_prompts is not None:
+            self.saved_prompts_button = SavedPromptsButton(
+                self._saved_prompts,
+                self.chat_prompt,
+                self.chat_tail,
+                in_memory=lambda: self.story.chat_keep == "memory",
+            )
+            layout.addWidget(saved_prompts_row(self.saved_prompts_button))
         return widget
 
     def _about_tab(self) -> QWidget:

@@ -42,6 +42,7 @@ from sealedlore.storage.paths import COLLECTION_ID  # noqa: E402
 from sealedlore.storage.picture_store import DiskPictures  # noqa: E402
 from sealedlore.storage.repository import (  # noqa: E402
     StoryBundle,
+    load_config,
     load_story_bundle,
     save_story_bundle,
 )
@@ -361,26 +362,63 @@ def test_the_card_chat_dialog_follows_your_name_until_a_box_is_changed(app, wind
 # --- saved prompts -------------------------------------------------------------------------
 
 
-def test_system_prompts_are_kept_and_put_back(app, window, monkeypatch):
+def test_system_prompts_are_kept_and_put_back_with_their_tails(app, window, monkeypatch):
     saved = window.saved_prompts()
     from PySide6.QtWidgets import QPlainTextEdit
 
     box = QPlainTextEdit("You are a patient tutor.")
-    button = SavedPromptsButton(saved, box)
+    tail = QPlainTextEdit("One question at a time.")
+    button = SavedPromptsButton(saved, box, tail)
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Tutor", True))
     button.keep_current()
-    assert [(p.name, p.text) for p in window.config.chat_prompts] == [
-        ("Tutor", "You are a patient tutor.")
+    assert [(p.name, p.text, p.tail) for p in window.config.chat_prompts] == [
+        ("Tutor", "You are a patient tutor.", "One question at a time.")
     ]
+    # Kept in the settings on disk, tail and all.
+    again = load_config(root=window.root)
+    assert again.chat_prompts[0].tail == "One question at a time."
     box.setPlainText("Something else.")
+    tail.setPlainText("Another tail.")
     button.use(window.config.chat_prompts[0])
     assert box.toPlainText() == "You are a patient tutor."
+    assert tail.toPlainText() == "One question at a time."
     box.undo()
-    assert box.toPlainText() == "Something else."
+    tail.undo()
+    assert (box.toPlainText(), tail.toPlainText()) == ("Something else.", "Another tail.")
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     button._forget("Tutor")
     assert window.config.chat_prompts == []
     assert isinstance(saved, SavedPrompts)
+
+
+def test_a_prompt_saved_with_no_tail_empties_it_and_an_older_one_leaves_it(app, window):
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from sealedlore.gui.saved_prompts import describe
+    from sealedlore.models.config import SavedPrompt
+
+    box, tail = QPlainTextEdit(), QPlainTextEdit("A tail of mine.")
+    button = SavedPromptsButton(window.saved_prompts(), box, tail)
+    older = SavedPrompt.model_validate({"name": "Old", "text": "Kept before tails."})
+    assert older.tail is None
+    button.use(older)
+    assert (box.toPlainText(), tail.toPlainText()) == ("Kept before tails.", "A tail of mine.")
+    assert "left as it is" in describe(older)
+    button.use(SavedPrompt(name="Bare", text="No tail here.", tail=""))
+    assert (box.toPlainText(), tail.toPlainText()) == ("No tail here.", "")
+    assert "emptied" in describe(SavedPrompt(name="Bare", text="x", tail=""))
+
+
+def test_a_tail_alone_can_be_kept(app, window, monkeypatch):
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    box, tail = QPlainTextEdit(), QPlainTextEdit("Reply in British English.")
+    button = SavedPromptsButton(window.saved_prompts(), box, tail)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("British", True))
+    button.keep_current()
+    assert [(p.text, p.tail) for p in window.config.chat_prompts] == [
+        ("", "Reply in British English.")
+    ]
 
 
 def test_new_chat_and_a_chats_setup_offer_them(app, window, monkeypatch):
@@ -395,6 +433,33 @@ def test_new_chat_and_a_chats_setup_offer_them(app, window, monkeypatch):
     monkeypatch.setattr(window_chat.NewChatDialog, "exec", exec_)
     window.new_chat()
     assert seen == [True]
+
+
+def test_the_saved_prompts_button_sits_under_the_prompt_and_the_tail(app, window):
+    from sealedlore.gui.new_chat_dialog import NewChatDialog
+    from sealedlore.gui.setup_dialog import SetupDialog
+
+    dialog = NewChatDialog(model="m", saved=window.saved_prompts())
+    form = dialog.form
+
+    def row(widget) -> int:
+        while form.getWidgetPosition(widget)[0] < 0:
+            widget = widget.parentWidget()
+        return form.getWidgetPosition(widget)[0]
+
+    assert row(dialog.prompt) < row(dialog.tail) < row(dialog.saved_button)
+    assert dialog.saved_button._tail is dialog.tail
+    dialog.deleteLater()
+
+    chat = Story(title="A chat", mode="chat", chat_prompt="P", chat_tail="T")
+    setup = SetupDialog(chat, [], saved_prompts=window.saved_prompts())
+    button = setup.saved_prompts_button
+    assert button._target is setup.chat_prompt and button._tail is setup.chat_tail
+    page = setup.chat_tail.parentWidget()
+    layout = page.layout()
+    order = [layout.itemAt(i).widget() for i in range(layout.count())]
+    assert order.index(setup.chat_tail) < order.index(button.parentWidget())
+    setup.deleteLater()
 
 
 # --- a story drafted around them --------------------------------------------------------------

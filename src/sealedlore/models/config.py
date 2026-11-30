@@ -1276,11 +1276,14 @@ class PhoneAccess(BaseModel):
 
 
 class SavedPrompt(BaseModel):
-    """A system prompt the author keeps for simple chats, by a name of their
-    own (gui/saved_prompts.py)."""
+    """A system prompt the author keeps for simple chats, with the chat's
+    tail beside it, by a name of their own (gui/saved_prompts.py)."""
 
     name: str
     text: str
+    # The tail kept with it, blank included. None: saved before tails were
+    # kept, and putting it back leaves the tail box as it is.
+    tail: str | None = None
 
 
 class ModelProfile(BaseModel):

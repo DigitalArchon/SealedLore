@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from sealedlore.gui.attest_check import AttestationButton
 from sealedlore.gui.fields import FormScroll
 from sealedlore.gui.model_picker import Browse, BrowseRoute, ModelField
-from sealedlore.gui.saved_prompts import SavedPrompts, SavedPromptsButton
+from sealedlore.gui.saved_prompts import SavedPrompts, SavedPromptsButton, saved_prompts_row
 from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen, typed_texts
 from sealedlore.models.config import Config, ProviderConfig, split_model
 from sealedlore.providers.privacy import Privacy, privacy_for
@@ -134,15 +134,19 @@ class NewChatDialog(QDialog):
         form.addRow("Model", self.model)
         form.addRow("", self.attest)
         form.addRow("System prompt", self.prompt)
-        self.saved_button = None
-        if saved is not None:
-            self.saved_button = SavedPromptsButton(
-                saved, self.prompt, in_memory=lambda: self.keep_choice() == "memory"
-            )
-            form.addRow("", self.saved_button)
         form.addRow("", prompt_hint)
         form.addRow("Tail", self.tail)
         form.addRow("", tail_hint)
+        # Under both boxes: a saved prompt is the pair.
+        self.saved_button = None
+        if saved is not None:
+            self.saved_button = SavedPromptsButton(
+                saved,
+                self.prompt,
+                self.tail,
+                in_memory=lambda: self.keep_choice() == "memory",
+            )
+            form.addRow("", saved_prompts_row(self.saved_button))
         form.addRow(self.keep_label, self.keep)
         form.addRow("", self.keep_hint)
 
