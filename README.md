@@ -91,6 +91,10 @@ from playing with them:
   with no restart (the
   [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b3)
   list everything).
+- **3.5.0b4**: a simple chat's **Saved prompts** keep the tail with the
+  system prompt, and put both back. The route dialog says how many of a
+  model's hosts **FP8 or better** hides, and why, and it can be unticked
+  whichever route is chosen.
 
 What versions 2 and 3 brought is in [CHANGELOG.md](CHANGELOG.md), and every
 release's notes are on the
