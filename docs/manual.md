@@ -973,7 +973,9 @@ picks for you:
 
 **FP8 or better**, ticked by default, leaves out hosts running the model at
 lower precision, or whose precision isn't listed (they are hidden from the
-table while it is ticked).
+table while it is ticked, and the line under the table says how many and
+why). So the table can show fewer hosts than the model list's Hosts column
+counts: untick it to see them all, whichever route is chosen.
 
 **Was the route followed?** NanoGPT's replies don't name their host, so each
 routed call's bill is the evidence, and the status bar shows it at its

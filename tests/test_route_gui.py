@@ -46,7 +46,7 @@ def test_the_route_dialog_shows_each_host_and_nanogpts_own_routing(app):
     assert names[0] == "NanoGPT's choice", "first by first token"
     assert "Parasail" in names and "StreamLake" not in names, "unavailable hosts left out"
     assert "Crusoe" not in names, "FP4 hosts are hidden while FP8 or better is ticked"
-    assert "below FP8" in dialog.status.text()
+    assert "hidden by it" in dialog.status.text()
     assert dialog.radios["subscription"].isChecked() and dialog.route() is None
     # FP8 or better leaves FP4 hosts out of the host choice.
     hosts = [dialog.host.itemData(i) for i in range(dialog.host.count())]
@@ -242,3 +242,36 @@ def test_every_status_strip_widget_lives_in_the_status_bar(app, tmp_path):
     window.status_strip.set_routes([])
     assert bar is not None
     window.close()
+
+
+def test_hosts_the_floor_hides_are_counted_and_can_be_shown_from_nanogpts_choice(app):
+    """z-ai/glm-5.3-uncensored as NanoGPT listed it (Nov 30 2026): three hosts
+    available, the model list's count, and only RouterHub at FP8. The dialog
+    showed one, said two were "below FP8", and greyed the box it said to untick."""
+    listed = {
+        "supportsProviderSelection": True,
+        "providers": [
+            {"provider": "kitani", "available": False, "quantization": "fp8"},
+            {"provider": "arnict", "displayName": "Arnict", "quantization": "nvfp4"},
+            {"provider": "heabsy", "available": False, "quantization": "nvfp4"},
+            {"provider": "entrim", "displayName": "Entrim", "quantization": None},
+            {"provider": "routerhub", "displayName": "RouterHub", "quantization": "fp8"},
+        ],
+    }
+    model = "z-ai/glm-5.3-uncensored"
+    hosts_catalog()._found[(NANO, model)] = (time.monotonic(), parse_model_hosts(model, listed))
+    dialog = RouteDialog(NANO, model, None)
+    shown = lambda: {  # noqa: E731
+        dialog.table.topLevelItem(i).text(0) for i in range(dialog.table.topLevelItemCount())
+    }
+    assert dialog.radios["subscription"].isChecked()
+    assert shown() == {"NanoGPT's choice", "RouterHub"}
+    status = dialog.status.text()
+    assert status.startswith("1 host at FP8 or better; 2 more hidden by it")
+    assert "1 at NVFP4" in status and "1 whose precision NanoGPT doesn't list" in status
+    assert dialog.fp8.isEnabled(), "untickable with NanoGPT's choice selected"
+    dialog.fp8.setChecked(False)
+    assert shown() == {"NanoGPT's choice", "Arnict", "Entrim", "RouterHub"}
+    assert dialog.status.text().startswith("3 hosts.")
+    assert dialog.route() is None, "the floor sends nothing with NanoGPT's choice"
+    dialog.deleteLater()

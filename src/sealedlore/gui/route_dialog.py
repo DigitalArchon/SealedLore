@@ -68,6 +68,32 @@ def _number(value: float | None, digits: int = 0) -> str:
     return "" if value is None else f"{value:.{digits}f}"
 
 
+def _hosts_word(count: int) -> str:
+    return f"{count} host" if count == 1 else f"{count} hosts"
+
+
+def _hosts_shown(count: int, available: tuple[Host, ...], shown: list[Host]) -> str:
+    """How many hosts the table shows, and why the rest of those the model
+    list counts aren't there: the floor leaves out a lower precision and one
+    NanoGPT doesn't list (z-ai/glm-5.3-uncensored: three hosts in the list,
+    one shown, and nothing said of the unlisted one)."""
+    hidden = [host for host in available if host not in shown]
+    if not hidden:
+        return f"{_hosts_word(count)}."
+    lower = [host for host in hidden if host.bits is not None]
+    unlisted = len(hidden) - len(lower)
+    why = []
+    if lower:
+        kinds = ", ".join(sorted({(host.quantization or "").upper() for host in lower}))
+        why.append(f"{len(lower)} at {kinds}")
+    if unlisted:
+        why.append(f"{unlisted} whose precision NanoGPT doesn't list")
+    return (
+        f"{_hosts_word(count)} at FP8 or better; {len(hidden)} more hidden by it "
+        f"({' and '.join(why)}): untick FP8 or better to see them."
+    )
+
+
 class _HostRow(QTreeWidgetItem):
     """Sorts by the number behind a figure, unknowns last."""
 
@@ -129,7 +155,8 @@ class RouteDialog(QDialog):
         self.fp8.setToolTip(
             "Only hosts running the model at 8-bit precision or more. Hosts at FP4, or "
             "whose precision isn't listed, are left out: on the scene read an FP4 host "
-            "was slower and less accurate."
+            "was slower and less accurate. With NanoGPT's choice it only narrows the list "
+            "below: nothing is sent for it."
         )
         self.privacy_note = QLabel(
             "Privacy is each host's own terms. Your NanoGPT account or API key can require "
@@ -292,12 +319,10 @@ class RouteDialog(QDialog):
             self.table.setSortingEnabled(True)
             self.table.sortByColumn(3, Qt.AscendingOrder)
             count = len(hosts.available)
-            hidden = count - len(shown)
-            below = f", {hidden} more below FP8 (untick it to see them)" if hidden else ""
             self.status.setText(
-                f"{len(shown)} hosts{below}. The figures are NanoGPT's current measurements "
-                "and time the first token: a model that reasons takes longer to its first "
-                "word. Test speed… in Settings measures it."
+                f"{_hosts_shown(len(shown), hosts.available, shown)} The figures are "
+                "NanoGPT's current measurements and time the first token: a model that "
+                "reasons takes longer to its first word. Test speed… in Settings measures it."
                 if count >= 2
                 else "This model has only one host: there is no route to choose."
             )
@@ -339,7 +364,6 @@ class RouteDialog(QDialog):
             self.radios["subscription"].setChecked(True)
         priority = self._priority()
         self.host.setEnabled(priority == "host" and self.host.count() > 0)
-        self.fp8.setEnabled(priority != "subscription")
         self.ok_button.setEnabled(priority != "host" or self.host.currentData() is not None)
 
     # --- the answer ---------------------------------------------------------
