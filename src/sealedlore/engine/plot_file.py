@@ -53,6 +53,7 @@ from sealedlore.models.plot_file import (
     PlotDocument,
     VariantDoc,
 )
+from sealedlore.models.story import TONES
 
 # Where a line of the rendered file came from: a section, the item's index
 # in it, and for an event the variant's index (-1 for the event itself).
@@ -81,6 +82,7 @@ _FRONT_KEYS = (
     "agency",
     "world_activity",
     "perspective",
+    "tone",
     "length",
     "picture_style",
     "background",
@@ -239,6 +241,7 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
             ("agency", document.agency),
             ("world activity", document.world_activity),
             ("perspective", document.perspective),
+            ("tone", document.tone),
             ("length", document.length),
         )
         if value
@@ -577,6 +580,7 @@ class _Reader:
             ("agency", ("fiat", "plausible", "contested", "dice")),
             ("world_activity", ("quiet", "normal", "eventful")),
             ("perspective", ("whole_story", "with_character")),
+            ("tone", TONES),
             (
                 "length",
                 ("adaptive", "brief", "standard", "two_paragraphs", "descriptive", "literary"),

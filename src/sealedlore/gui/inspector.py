@@ -42,6 +42,7 @@ SECTION_LABELS = {
     "system.private_notes": "Private scene notes",
     "system.style": "Style",
     "system.perspective": "Perspective",
+    "system.tone": "Tone",
     "system.world_activity": "World activity",
     "system.world_bible": "World",
     "system.storyteller_notes": "Storyteller's notes",

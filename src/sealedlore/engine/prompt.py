@@ -52,6 +52,7 @@ from sealedlore.engine.rules import (
     render_storyteller_notes,
     render_style_block,
     render_summaries_block,
+    render_tone_block,
     render_turn_directives,
     render_world_bible,
     render_world_block,
@@ -82,6 +83,7 @@ _OUT_OF_CHARACTER = (DIRECTOR_SPEAKER_ID, NARRATOR_SPEAKER_ID)
 SECTION_ENGINE_RULES = "system.engine_rules"
 SECTION_STYLE = "system.style"
 SECTION_PERSPECTIVE = "system.perspective"
+SECTION_TONE = "system.tone"
 SECTION_WORLD_ACTIVITY = "system.world_activity"
 SECTION_WORLD = "system.world_bible"
 SECTION_NOTES = "system.storyteller_notes"
@@ -310,6 +312,7 @@ def story_rules_sections(
         (SECTION_ENGINE_RULES, texts["storyteller.rules"]),
         (SECTION_STYLE, render_style_block(story.style, texts)),
         (SECTION_PERSPECTIVE, render_perspective_block(story.style.perspective, texts)),
+        (SECTION_TONE, render_tone_block(story.style.tone, texts)),
         (SECTION_WORLD_ACTIVITY, render_world_block(story.defaults.world_activity, texts)),
     )
 

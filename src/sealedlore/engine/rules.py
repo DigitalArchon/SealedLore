@@ -136,6 +136,11 @@ def render_style_block(style: StyleDirectives, texts: PromptTexts = DEFAULT_TEXT
 # the presence rules, which must survive a hand edit.
 
 
+def render_tone_block(tone: str | None, texts: PromptTexts = DEFAULT_TEXTS) -> str:
+    """How dark the story may go, or "" when the story says nothing."""
+    return texts[f"storyteller.tone.{tone}"] if tone else ""
+
+
 def render_perspective_block(perspective: Perspective, texts: PromptTexts = DEFAULT_TEXTS) -> str:
     return texts[f"storyteller.perspective.{perspective}"]
 

@@ -36,8 +36,8 @@ def private_rules_sections(
     elif prompt.mode == "custom" and prompt.custom.strip():
         sections = [(SECTION_PRIVATE_RULES, prompt.custom.strip())]
     else:
-        # Compact: the short rules, with the story's own style and perspective.
-        keep = {"system.style", "system.perspective"}
+        # Compact: the short rules, with the story's own style, perspective and tone.
+        keep = {"system.style", "system.perspective", "system.tone"}
         sections = [(SECTION_PRIVATE_RULES, texts["private.rules"].strip())]
         sections += [(name, text) for name, text in full if name in keep]
     if prompt.notes.strip():

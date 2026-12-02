@@ -336,6 +336,7 @@ def document_from_story(
         agency=story.defaults.agency_mode,
         world_activity=story.defaults.world_activity,
         perspective=style.perspective,
+        tone=style.tone,
         # A length of the author's own words is set in the app, never in a file.
         length=None if style.response_style == "custom" else style.response_style,
         picture_style=write_style(story.picture_style, story.image_style),
@@ -1031,6 +1032,8 @@ def apply_document(
         story.defaults.world_activity = scenario.world_activity
     if document.perspective != before.perspective:
         story.style.perspective = scenario.style.perspective
+    if document.tone != before.tone:
+        story.style.tone = scenario.style.tone
     if document.length != before.length:
         story.style.response_style = scenario.style.response_style
     if document.picture_style != before.picture_style:

@@ -71,6 +71,7 @@ from sealedlore.models.scene import OffstageCharacter, SceneState
 from sealedlore.models.story import (
     DEFAULT_WORLD_ACTIVITY,
     STORY_MODEL_FIELDS,
+    TONES,
     NarrativePerson,
     NarrativeTense,
     OpeningMode,
@@ -93,6 +94,7 @@ REVIEW_NPC_SCOPES: tuple[str, ...] = tuple(scope for scope in NPC_SCOPES if scop
 WORLD_ACTIVITIES: tuple[str, ...] = get_args(WorldActivity)
 PERSONS: tuple[str, ...] = get_args(NarrativePerson)
 TENSES: tuple[str, ...] = get_args(NarrativeTense)
+TONE_CHOICES: tuple[str, ...] = TONES
 OPENING_MODES: tuple[str, ...] = get_args(OpeningMode)
 # The story model's reasoning levels (Settings → Generation), as the review
 # may suggest one; "least" is as little as the model allows.
@@ -186,6 +188,7 @@ STYLE_CHOICE_FIELDS: dict[str, tuple[str, ...]] = {
     "perspective": PERSPECTIVES,
     "person": PERSONS,
     "tense": TENSES,
+    "tone": TONE_CHOICES,
 }
 STYLE_FIELDS = (*STYLE_CHOICE_FIELDS, *STYLE_TEXT_FIELDS, "forbidden_phrases")
 

@@ -58,6 +58,7 @@ start: day 1, 15:30          <!-- the clock at the first passage -->
 agency: contested            <!-- fiat | plausible | contested | dice -->
 world activity: normal       <!-- quiet | normal | eventful -->
 perspective: whole story     <!-- whole story | with character -->
+tone: balanced               <!-- gritty | balanced | light: how dark the story may go -->
 length: adaptive             <!-- adaptive | brief | standard | two_paragraphs | descriptive | literary (never custom) -->
 picture style: gritty and realistic   <!-- how its pictures look: see below -->
 background: pictures/farm.jpg   <!-- the picture behind the story (see Pictures) -->

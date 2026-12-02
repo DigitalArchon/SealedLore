@@ -36,7 +36,7 @@ from sealedlore.models.plot import (
 )
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
-from sealedlore.models.story import Perspective, WorldActivity, new_story_style
+from sealedlore.models.story import Perspective, Tone, WorldActivity, new_story_style
 
 PLOT_SUFFIX = ".md"
 
@@ -1380,6 +1380,9 @@ class _Parser:
         perspective = self.literal(front, "perspective", get_args(Perspective))
         if perspective:
             style.perspective = perspective  # type: ignore[assignment]
+        tone = self.literal(front, "tone", get_args(Tone))
+        if tone:
+            style.tone = tone  # type: ignore[assignment]
         length = self.literal(front, "length", get_args(ResponseStyle))
         if length == "custom":
             self.error(front["length"][0], "A custom length is set in the app, not in the file.")

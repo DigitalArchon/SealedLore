@@ -33,7 +33,7 @@ from sealedlore.engine.rules import (
 )
 from sealedlore.gui.fields import FormScroll, SharedLabels, set_field_text
 from sealedlore.gui.sizing import GrowingText
-from sealedlore.models.story import StyleDirectives
+from sealedlore.models.story import TONE_LABELS, TONE_TIPS, TONES, StyleDirectives
 
 STYLE_HEADING = "# STYLE\n\n"
 
@@ -113,6 +113,10 @@ class StylePanel(QWidget):
             [("not set", None), ("first", "first"), ("second", "second"), ("third", "third")]
         )
         self.tense = _choice_combo([("not set", None), ("past", "past"), ("present", "present")])
+        # How dark the story may go: its own section of the system block.
+        self.tone = _choice_combo([("not set", None), *((TONE_LABELS[t], t) for t in TONES)])
+        for tone in TONES:
+            self.tone.setItemData(self.tone.findData(tone), TONE_TIPS[tone], Qt.ToolTipRole)
         # Fixed once the story has begun (authoring.FIXED_ONCE_STARTED): shown,
         # greyed, for reference.
         self.fixed_hint = QLabel()
@@ -138,6 +142,7 @@ class StylePanel(QWidget):
         self.custom_length.textChanged.connect(self._typed)
         self.person.currentIndexChanged.connect(self._apply_form)
         self.tense.currentIndexChanged.connect(self._apply_form)
+        self.tone.currentIndexChanged.connect(self._apply_form)
         # Typed into, or a stop chosen from the list: either way, text.
         for combo in (self.density, self.balance, self.pacing, self.rating):
             combo.currentTextChanged.connect(self._typed)
@@ -163,6 +168,7 @@ class StylePanel(QWidget):
         form.addRow("Person", self.person)
         form.addRow("Tense", self.tense)
         form.addRow("", self.fixed_hint)
+        form.addRow("Tone", self.tone)
         form.addRow("Prose density", self.density)
         form.addRow("Dialogue / narration", self.balance)
         form.addRow("Pacing", self.pacing)
@@ -266,6 +272,7 @@ class StylePanel(QWidget):
         self._select(self.perspective, style.perspective)
         self._select(self.person, style.person)
         self._select(self.tense, style.tense)
+        self._select(self.tone, style.tone)
         set_field_text(self.density, style.prose_density or "")
         set_field_text(self.balance, style.dialogue_narration_balance or "")
         set_field_text(self.pacing, style.pacing or "")
@@ -330,6 +337,7 @@ class StylePanel(QWidget):
         style.perspective = self.perspective.currentData()
         style.person = self.person.currentData()
         style.tense = self.tense.currentData()
+        style.tone = self.tone.currentData()
         style.prose_density = self.density.currentText().strip() or None
         style.dialogue_narration_balance = self.balance.currentText().strip() or None
         style.pacing = self.pacing.currentText().strip() or None

@@ -49,6 +49,10 @@ from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen, type
 from sealedlore.models.story import (
     DEFAULT_RESPONSE_STYLE,
     NEW_STORY_TENSE,
+    NEW_STORY_TONE,
+    TONE_LABELS,
+    TONE_TIPS,
+    TONES,
     Story,
     new_story_style,
 )
@@ -264,6 +268,11 @@ class NewStoryGuide(QDialog):
         # A new story's own: second person (the first listed), as it happens.
         self.tense.setCurrentIndex(self.tense.findData(NEW_STORY_TENSE))
         form.addRow("Tense", self.tense)
+        self.tone = QComboBox()
+        for tone in TONES:
+            self.tone.addItem(f"{TONE_LABELS[tone]}: {TONE_TIPS[tone].rstrip('.')}", tone)
+        self.tone.setCurrentIndex(self.tone.findData(NEW_STORY_TONE))
+        form.addRow("Tone", self.tone)
         self.length = QComboBox()
         for key in PRESET_ORDER:
             self.length.addItem(f"{PRESETS[key].label}: {PRESETS[key].summary}", key)
@@ -430,6 +439,7 @@ class NewStoryGuide(QDialog):
         story.picture_style, story.image_style = self.picture_style.value()
         story.style.person = self.person.currentData()
         story.style.tense = self.tense.currentData()
+        story.style.tone = self.tone.currentData()
         story.style.response_style = self.length.currentData()
         if story.style.response_style == "custom":
             story.style.length_target = self.custom_length.text().strip() or None

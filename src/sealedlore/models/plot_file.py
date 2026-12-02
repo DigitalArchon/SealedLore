@@ -25,7 +25,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from sealedlore.models.node import AgencyMode
-from sealedlore.models.story import OpeningMode, Perspective, WorldActivity
+from sealedlore.models.story import OpeningMode, Perspective, Tone, WorldActivity
 
 CharacterRole = Literal["player", "storyteller", "supporting", "author"]
 PacingChoice = Literal["quiet", "any"]
@@ -156,6 +156,7 @@ class PlotDocument(BaseModel):
     agency: AgencyMode | None = None
     world_activity: WorldActivity | None = None
     perspective: Perspective | None = None
+    tone: Tone | None = None
     length: FileLength | None = None
     # How its pictures look (`picture style:`): a ready-made style's name
     # ("gritty and realistic") or the author's own words, as written.

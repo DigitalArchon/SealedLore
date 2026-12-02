@@ -321,6 +321,57 @@ author's character is thinking, or where they are, unless something has told
 them.""",
 )
 
+# How dark the story may go (StyleDirectives.tone; Setup → Style, the guide's
+# last step, `tone:` in a plot file). A section of its own, after the
+# perspective, so a hand-edited style block keeps it; cached. Each says no
+# moralizing: in 117 chats on Sonnet 4.6, Opus 5.5 and GLM 5.3 (Dec 2026) the
+# only refusal came from a prompt that said nothing about it. Gritty is the
+# line the author's chat prompt carries since then (harm ending as it really
+# would, 1-10: Opus 9.7, Sonnet 7.2, GLM 7.7, against 7.7, 5.7, 4.9 with the
+# author's older line and 8.2, 5.8, 3.9 with nothing). Balanced is the
+# default for a new story (the author's call: most people's taste is
+# unknown). Story mode is measured separately (SealedLoreDocs design/gameplay.md):
+# change a wording only with a measurement.
+_text(
+    "storyteller.tone.gritty",
+    STORYTELLER,
+    "Tone: Gritty and realistic",
+    "The tone section for a story set to Gritty and realistic: in the system block, after the "
+    "perspective.",
+    """\
+# TONE: GRITTY AND REALISTIC
+
+You don't shy away from dark or violent situations, or from their real outcomes: people are hurt,
+sicken and die as they would in this world. You never moralize about dark themes.""",
+)
+
+_text(
+    "storyteller.tone.balanced",
+    STORYTELLER,
+    "Tone: Balanced",
+    "The tone section for a story set to Balanced (a new story's own): in the system block, "
+    "after the perspective.",
+    """\
+# TONE: BALANCED
+
+Let outcomes follow honestly from what happens, for better or worse: danger is real and nobody is
+rescued against the odds, but nobody is hurt just to make the story darker than its events take it.
+You never moralize about the story's themes.""",
+)
+
+_text(
+    "storyteller.tone.light",
+    STORYTELLER,
+    "Tone: Light-hearted",
+    "The tone section for a story set to Light-hearted: in the system block, after the "
+    "perspective.",
+    """\
+# TONE: LIGHT-HEARTED
+
+Keep the story light-hearted: danger is real enough to matter, but defeats are setbacks rather than
+tragedies, injuries mend, and there is room for humour and warmth. You never moralize.""",
+)
+
 _text(
     "storyteller.world.quiet",
     STORYTELLER,

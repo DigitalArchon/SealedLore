@@ -64,6 +64,7 @@ from sealedlore.models.plot_file import (
     PlotDocument,
     VariantDoc,
 )
+from sealedlore.models.story import TONE_LABELS, TONE_TIPS, TONES
 
 ROLE_LABELS = {
     "player": "Player — you can play them; the storyteller writes them when you don't",
@@ -293,6 +294,11 @@ class StoryPage(Page):
         form.addRow("Outcomes", self.agency)
         form.addRow("World", self.world_activity)
         form.addRow("Perspective", self.perspective)
+        self.tone = QComboBox()
+        self.tone.addItem(NOT_SET, None)
+        for tone in TONES:
+            self.tone.addItem(f"{TONE_LABELS[tone]} — {TONE_TIPS[tone]}", tone)
+        form.addRow("Tone", self.tone)
         form.addRow("Length", self.length)
         form.addRow("Picture style", self.picture_style)
         form.addRow("Background", background)
@@ -306,6 +312,7 @@ class StoryPage(Page):
             self.agency,
             self.world_activity,
             self.perspective,
+            self.tone,
             self.length,
             self.background,
             self.notes,
@@ -339,6 +346,7 @@ class StoryPage(Page):
             (self.agency, document.agency),
             (self.world_activity, document.world_activity),
             (self.perspective, document.perspective),
+            (self.tone, document.tone),
             (self.length, document.length),
         ):
             combo.setCurrentIndex(max(combo.findData(value), 0) if value else 0)
@@ -354,6 +362,7 @@ class StoryPage(Page):
         document.agency = self.agency.currentData()
         document.world_activity = self.world_activity.currentData()
         document.perspective = self.perspective.currentData()
+        document.tone = self.tone.currentData()
         document.length = self.length.currentData()
         document.picture_style = write_style(*self.picture_style.value())
         document.background = self.background.text().strip()

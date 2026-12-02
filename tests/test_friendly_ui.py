@@ -460,6 +460,7 @@ def test_the_guide_starts_a_story_told_to_the_player_as_it_happens(app, window):
     style = window.session.story.style
     assert (style.person, style.tense) == ("second", "present")
     assert (guide.person.currentData(), guide.tense.currentData()) == ("second", "present")
+    assert guide.tone.currentData() == "balanced" and style.tone == "balanced"
     assert {guide.person.itemData(i) for i in range(guide.person.count())} == {
         "first",
         "second",

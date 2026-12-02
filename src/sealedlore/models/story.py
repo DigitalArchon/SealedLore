@@ -31,6 +31,19 @@ BUDGET_MOST = 100_000_000
 
 NarrativePerson = Literal["first", "second", "third"]
 NarrativeTense = Literal["past", "present"]
+# How dark the story may go (StyleDirectives.tone; engine/rules.py).
+Tone = Literal["gritty", "balanced", "light"]
+TONES: tuple[str, ...] = ("gritty", "balanced", "light")
+TONE_LABELS: dict[str, str] = {
+    "gritty": "Gritty and realistic",
+    "balanced": "Balanced",
+    "light": "Light-hearted",
+}
+TONE_TIPS: dict[str, str] = {
+    "gritty": "Nothing shied away from: people are hurt, sicken and die as they would.",
+    "balanced": "Outcomes follow from what happens, never darker than the story goes.",
+    "light": "Real stakes, but setbacks rather than tragedies, and room for humour.",
+}
 # Human testing wanted both: some roleplays should show only what the author's
 # character perceives; others want the wider story too, cutting to the
 # command centre while the author's character hides in a maintenance corridor.
@@ -63,6 +76,10 @@ DEFAULT_RESPONSE_STYLE: ResponseStyle = "adaptive"
 # "not set", the storyteller's choice.
 NEW_STORY_PERSON: NarrativePerson = "second"
 NEW_STORY_TENSE: NarrativeTense = "present"
+# Balanced: harm follows from what happens, never pushed darker than the
+# story goes, and nothing moralized (the author, Dec 2026: most people's
+# taste is unknown; Gritty and Light-hearted are a choice away).
+NEW_STORY_TONE: Tone = "balanced"
 
 
 class StyleDirectives(BaseModel):
@@ -72,6 +89,10 @@ class StyleDirectives(BaseModel):
     length_target: str | None = None
     person: NarrativePerson | None = None
     tense: NarrativeTense | None = None
+    # How dark the story may go: its own section of the system block
+    # (engine/rules.py `render_tone_block`), so a hand-edited style block
+    # keeps it. None: nothing said, as every story before it.
+    tone: Tone | None = None
     prose_density: str | None = None
     dialogue_narration_balance: str | None = None
     pacing: str | None = None
@@ -103,9 +124,9 @@ STORY_MODEL_FIELDS = {
 
 def new_story_style() -> StyleDirectives:
     """The style a story made new starts with: second person, present tense,
-    everything else as a bare `StyleDirectives()`. The author changes it in
+    a balanced tone, everything else as a bare `StyleDirectives()`. The author changes it in
     Setup before the story begins."""
-    return StyleDirectives(person=NEW_STORY_PERSON, tense=NEW_STORY_TENSE)
+    return StyleDirectives(person=NEW_STORY_PERSON, tense=NEW_STORY_TENSE, tone=NEW_STORY_TONE)
 
 
 class StoryDefaults(BaseModel):
