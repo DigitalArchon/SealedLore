@@ -41,6 +41,16 @@ PRESETS: dict[ResponseStyle, ResponsePreset] = {
     "standard": ResponsePreset(
         key="standard", label="Standard", summary="about a paragraph, ~60–150 words"
     ),
+    # Room for the other side to answer and to bring something, whatever the
+    # length of the author's turn: what an author's own chat prompt ("no more
+    # than two concise paragraphs") gave that Match my turn doesn't on a short
+    # turn. Told in the second person it ranked first or second with blind
+    # judges over sixteen turns; in the third person it ranked last (Dec 2026).
+    "two_paragraphs": ResponsePreset(
+        key="two_paragraphs",
+        label="Two paragraphs",
+        summary="an answer and something new each time, ~120–180 words",
+    ),
     "descriptive": ResponsePreset(
         key="descriptive", label="Descriptive", summary="2–4 paragraphs, ~150–300 words"
     ),
@@ -54,6 +64,7 @@ PRESET_ORDER: tuple[ResponseStyle, ...] = (
     "adaptive",
     "brief",
     "standard",
+    "two_paragraphs",
     "descriptive",
     "literary",
     "custom",

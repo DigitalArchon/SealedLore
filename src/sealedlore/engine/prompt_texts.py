@@ -6407,6 +6407,35 @@ _text(
     "Length: about one paragraph, 60 to 150 words.",
 )
 
+# Two paragraphs: the author's own chat length ("no more than two concise
+# paragraphs"), with numbers and with what the second paragraph is for. The
+# plain wording gave about 180 words on Sonnet 4.6 and 260 on Opus 5.5 and GLM
+# 5.3; this one 170 to 200 on all three (Dec 2026, eight scripted turns, two
+# chains each). Over sixteen turns of free play in the second person it and
+# Match my turn both beat a story told in the third person; this brought more
+# of the storyteller's own (momentum 8 to 9 of 10 against 6 to 8) and more
+# slips of writing for the author's character, most on short turns.
+_text(
+    "length.two_paragraphs",
+    STORYTELLER,
+    "Length: Two paragraphs",
+    "The length instruction for Two paragraphs: in the style block when it is the story's "
+    "length, in the turn directives when chosen for one turn.",
+    "Two short paragraphs, about 120 to 180 words. Answer the author's turn, then have "
+    "someone in the scene bring something of their own: a question, a proposal, news, a "
+    "decision. Describe only what bears on what happens next, and stop where the author's "
+    "character can act.",
+)
+
+_text(
+    "length.two_paragraphs.short",
+    TURN,
+    "Length: Two paragraphs (short form)",
+    "The same length in a few words, on the REMEMBER line.",
+    "Length: two short paragraphs, about 120 to 180 words: answer the author's turn, then "
+    "have someone bring something of their own.",
+)
+
 _text(
     "length.descriptive",
     STORYTELLER,

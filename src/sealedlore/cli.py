@@ -116,7 +116,7 @@ Commands
   /npc <all|choice|name,...>
                          who the model voices: everyone here, its choice, or these
   /len <preset|text>     length for the next turn: adaptive, brief, standard,
-                         descriptive, literary — or your own wording
+                         two_paragraphs, descriptive, literary — or your own wording
   /style <preset|text>   the story's default length (same choices)
   /regen                 another take on the last passage (kept beside it, not over it)
   /begin [name]          start an unplayed story from its opening, playing <name>

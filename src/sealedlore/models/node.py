@@ -16,7 +16,9 @@ AgencyMode = Literal["fiat", "plausible", "contested", "dice"]
 NpcScope = Literal["all", "selected", "model_choice"]
 # How long, and how dense, the model's passage should be. The wording for
 # each lives in sealedlore.engine.response_style.
-ResponseStyle = Literal["adaptive", "brief", "standard", "descriptive", "literary", "custom"]
+ResponseStyle = Literal[
+    "adaptive", "brief", "standard", "two_paragraphs", "descriptive", "literary", "custom"
+]
 RollBand = Literal[
     "critical_success", "success", "success_at_a_cost", "failure", "critical_failure"
 ]

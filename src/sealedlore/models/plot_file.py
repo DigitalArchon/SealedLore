@@ -33,7 +33,7 @@ PacingChoice = Literal["quiet", "any"]
 # of, kept as the author wrote it so the importer can say what is wrong.
 ConditionKind = Literal["fact", "at", "visited", "happened", "text"]
 # The length choices the file accepts: `custom` is set in the app.
-FileLength = Literal["adaptive", "brief", "standard", "descriptive", "literary"]
+FileLength = Literal["adaptive", "brief", "standard", "two_paragraphs", "descriptive", "literary"]
 # What a name in a list or a condition can stand for (`references`); a lore
 # entry is named as a place is.
 ReferenceKind = Literal["fact", "place", "event", "character"]

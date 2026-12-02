@@ -2817,6 +2817,7 @@ or press **Continue** to add that much to the passage you have.
 | Match my turn (default) | scales with what you write; a simple action gets under ~60 words, never more than ~250 |
 | Brief | 1–3 sentences, ~20–60 words |
 | Standard | about a paragraph, ~60–150 words |
+| Two paragraphs | an answer and something new each time, ~120–180 words |
 | Descriptive | 2–4 paragraphs, ~150–300 words |
 | Literary | several paragraphs, ~300–600 words |
 | Custom | your own wording |

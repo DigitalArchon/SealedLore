@@ -577,7 +577,10 @@ class _Reader:
             ("agency", ("fiat", "plausible", "contested", "dice")),
             ("world_activity", ("quiet", "normal", "eventful")),
             ("perspective", ("whole_story", "with_character")),
-            ("length", ("adaptive", "brief", "standard", "descriptive", "literary")),
+            (
+                "length",
+                ("adaptive", "brief", "standard", "two_paragraphs", "descriptive", "literary"),
+            ),
         ):
             if key in front:
                 line, value = front[key]
