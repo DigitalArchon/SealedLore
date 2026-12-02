@@ -3895,6 +3895,18 @@ summarised in parts as a story is (Settings → Context), with a plain summarise
   the tail; one saved before SealedLore kept tails leaves it as it is.
   Saving those of a chat kept in memory only asks first: saved prompts are
   kept in SealedLore's settings on this computer.
+  - One comes with SealedLore: **Roleplay**, for playing a scenario you
+    describe in your first message. It tells the model to address you as
+    "you", to speak and act for everyone but you, and to answer in no more
+    than two concise paragraphs, and its tail says so again after every
+    message. Its two texts are among SealedLore's own (File → Prompts
+    (advanced)…, under Simple chat).
+  - Saving offers the name of the prompt you put in the boxes, so a prompt
+    you have changed is saved over the old one by pressing OK and answering
+    the question, or as a new one by typing another name. A chat's Setup
+    knows the saved prompt the chat still has word for word. Saving your own
+    under the name Roleplay puts yours in place of the one that comes with
+    SealedLore, until you forget yours.
 - **A chat can have private scenes**, as a story can (see "Private
   scenes"). The **Private scene** button beside the message box sends what
   you write next to your private model (Settings → Private) and to nothing
