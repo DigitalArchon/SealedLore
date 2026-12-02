@@ -371,7 +371,9 @@ def test_settings_saved_asks_for_the_password_once(prompting, tmp_path):
 
 
 def test_whether_the_keychain_is_locked_is_asked_without_unlocking_it(monkeypatch):
-    import secretstorage
+    # The Secret Service (GNOME Keyring, KWallet) is Linux's: secretstorage isn't
+    # installed on Windows (the 3.5.0b5 lab round on Windows 11).
+    secretstorage = pytest.importorskip("secretstorage")
     from keyring.backends import SecretService
     from secretstorage.exceptions import ItemNotFoundException
 
@@ -1437,6 +1439,9 @@ def test_windows_open_of_a_file_on_a_share_it_gave_up_on_is_said_as_gone(monkeyp
         asked.append(str(path))
         return real_stat(path, *args, **kwargs)
 
+    # Set, as Windows is above: on Windows itself the real platform would take
+    # Windows' path (the 3.5.0b5 lab round on Windows 11).
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(os, "stat", counted)
     code, _printed, said = _child_here(monkeypatch, "read", target, "-1", names={"open": missing})
     assert code == 2 and said == "No such file or directory" and target not in asked
