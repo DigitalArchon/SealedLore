@@ -53,8 +53,19 @@ def _run_python(code: str, *, timeout: float = 60.0, env: dict | None = None) ->
 # --- pools of daemon threads ------------------------------------------------------------
 
 
+def _ended(before: int, within: float = 5.0) -> bool:
+    """Whether the pool threads a test let go of have ended (counted back down to
+    `before`): left still ending, they were counted by the next test (one run in
+    five on Fedora 44, Dec 2 2026)."""
+    deadline = time.monotonic() + within
+    while threads.alive() > before and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return threads.alive() <= before
+
+
 def test_a_pool_left_by_an_exception_waits_for_nothing():
     gate = threading.Event()
+    before = threads.alive()
     began = time.monotonic()
     with pytest.raises(RuntimeError, match="given up"):
         with thread_pool(2) as pool:
@@ -62,6 +73,7 @@ def test_a_pool_left_by_an_exception_waits_for_nothing():
             raise RuntimeError("given up")
     assert time.monotonic() - began < 2
     gate.set()
+    assert _ended(before)
 
 
 def test_a_pools_threads_are_daemons_and_counted_until_the_last_ends():
@@ -78,16 +90,14 @@ def test_a_pools_threads_are_daemons_and_counted_until_the_last_ends():
     assert seen == [True]
     assert threads.alive() == before + 1, "a pool let go of is counted while its thread works"
     gate.set()
-    deadline = time.monotonic() + 5
-    while threads.alive() > before and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert threads.alive() == before
+    assert _ended(before) and threads.alive() == before
     threads.resume_collector()
 
 
 def test_a_stopped_map_gives_up_the_wait():
     gate = threading.Event()
     stop = threading.Event()
+    before = threads.alive()
     threading.Timer(0.2, stop.set).start()
     began = time.monotonic()
     with pytest.raises(Stopped):
@@ -95,6 +105,7 @@ def test_a_stopped_map_gives_up_the_wait():
             list(pool.map(lambda _: gate.wait(30), range(2), stopped=stop.is_set))
     assert time.monotonic() - began < 2
     gate.set()
+    assert _ended(before)
 
 
 def test_a_calls_own_timeout_is_its_failure_not_the_waits():
