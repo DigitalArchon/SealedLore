@@ -402,6 +402,29 @@ def test_the_private_client_refuses_any_other_model(fake, setup):
     assert fake.wire == []
 
 
+def test_a_cache_scope_that_isnt_64_hexadecimal_characters_sends_nothing(fake):
+    """As the proxy holds it (preflight.js): the scope is hashed into a header,
+    so a malformed one says the relay didn't establish cache isolation."""
+    for scope in ("zz" * 32, "ab" * 31, " " + "ab" * 32 + "x"):
+        provider = PrivateModeProvider(
+            ProviderConfig(name="nano", base_url=BASE, api_key="sk-test"),
+            enclave=Enclave(RELAY, verifier=lambda relay, secret: record(fake)),
+            transport_factory=lambda key, route=None: EHBPTransport.from_public_key_hex(
+                key, inner=httpx.MockTransport(fake.handler)
+            ),
+            preflight_client=httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda r, s=scope: httpx.Response(
+                        200, json={"cacheScope": s, "upstreamModel": "glm-5-3"}
+                    )
+                )
+            ),
+        )
+        with pytest.raises(ProviderError, match="didn't say where to send it"):
+            list(provider.stream(request()))
+    assert fake.wire == []
+
+
 def test_each_model_family_is_shaped_as_the_router_takes_it():
     def shaped(model, upstream, **params):
         req = request(model, **params)
@@ -428,6 +451,23 @@ def test_each_model_family_is_shaped_as_the_router_takes_it():
     assert "temperature" not in kimi and "top_p" not in kimi
     deepseek = shaped("private/deepseek-v4-1-flash", "deepseek-v4-1-flash")
     assert deepseek["chat_template_kwargs"] == {"thinking": False}
+    # Kimi K3.1 Pro is shaped as Kimi K3 (proxy 0.2.29).
+    pro = shaped("private/kimi-k3-1-pro", "kimi-k3-1-pro", temperature=0.9, reasoning=light)
+    assert "temperature" not in pro and pro["reasoning_effort"] == "low"
+
+    # Inkling 2 Small (proxy 0.2.32): its effort in the template, "none" when
+    # not reasoning, the model's "high" for a level it doesn't name.
+    def inkling(reasoning=None):
+        params = {} if reasoning is None else {"reasoning": reasoning}
+        body = shaped("private/inkling-2-small", "inkling-2-small", **params)
+        assert "reasoning" not in body and "reasoning_effort" not in body
+        return body["chat_template_kwargs"]
+
+    assert inkling() == {"reasoning_effort": "none"}
+    assert inkling({"effort": "none"}) == {"reasoning_effort": "none"}
+    assert inkling(light) == {"reasoning_effort": "low"}
+    assert inkling({"enabled": True, "effort": "xhigh"}) == {"reasoning_effort": "xhigh"}
+    assert inkling({"enabled": True}) == {"reasoning_effort": "high"}
     # No cache_control blocks: plain text.
     assert all(isinstance(m["content"], str) for m in glm["messages"])
 

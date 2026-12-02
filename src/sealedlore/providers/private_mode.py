@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 import httpx
@@ -265,7 +266,8 @@ class PrivateModeProvider(SealedEhbpProvider):
             raise ProviderError("nano-gpt's Private Mode check wasn't JSON") from exc
         scope = str(data.get("cacheScope") or "").strip()
         upstream = str(data.get("upstreamModel") or "").strip()
-        if len(scope) != 64 or not upstream:
+        # 64 hexadecimal characters, as the proxy holds it (its preflight.js).
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", scope) or not upstream:
             raise ProviderError("nano-gpt's Private Mode check didn't say where to send it")
         return scope, upstream
 
@@ -317,6 +319,9 @@ def _missing_seal(error: ProviderError) -> bool:
 
 # --- the request body ------------------------------------------------------------------
 
+# The efforts Inkling's template takes (the proxy's inklingReasoning.js).
+_INKLING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"})
+
 _GLM_EFFORT = {
     "none": "low",
     "minimal": "low",
@@ -362,11 +367,26 @@ def shape_body(payload: dict[str, Any], request: ChatRequest, upstream: str) -> 
         light = str(effort).lower() in ("low", "minimal")
         kwargs["enable_thinking"] = thinking_suffix or (enabled and not light)
     elif upstream.startswith("kimi"):
-        # Kimi K3's template fixes its own sampling and always reasons.
+        # Kimi K3's template fixes its own sampling and always reasons. Kimi K3.1
+        # Pro (kimi-k3-1-pro) is shaped as Kimi K3, as the proxy does from 0.2.29.
         for field in ("temperature", "top_p", "frequency_penalty", "presence_penalty"):
             body.pop(field, None)
         if effort:
             body["reasoning_effort"] = _GLM_EFFORT.get(str(effort).lower(), "high")
+    elif upstream.startswith("inkling"):
+        # Inkling 2 Small (proxy 0.2.32, inklingReasoning.js): the effort goes in
+        # the template, "none" when not reasoning, and the model's own "high" for
+        # anything else; sent nothing, it would reason at high every call.
+        level = str(effort).lower() if effort else ""
+        kwargs.pop("thinking", None)
+        kwargs.pop("enable_thinking", None)
+        kwargs["reasoning_effort"] = (
+            "none"
+            if not enabled or level == "none"
+            else level
+            if level in _INKLING_EFFORTS
+            else "high"
+        )
     if kwargs:
         body["chat_template_kwargs"] = kwargs
     return {key: value for key, value in body.items() if key in ALLOWED_FIELDS}
