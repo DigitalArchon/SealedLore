@@ -45,7 +45,7 @@ from sealedlore.models.image import ImageRef
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
-from sealedlore.models.story import OpeningPicture, StyleDirectives
+from sealedlore.models.story import OpeningPicture, new_story_style
 from sealedlore.models.tavern import CardAsset, TavernFields
 from sealedlore.storage.atomic import (
     NestedTooDeep,
@@ -1232,7 +1232,7 @@ def scenario_from_card(
         title=card.name,
         # The Stories list's line, for the author's eyes: the names in.
         description=macro_filler(card.name, player)(card.text("creator_notes")).strip() or None,
-        style=StyleDirectives(),
+        style=new_story_style(),
     )
     scenario.placeholders.user_id = you.id
     setting = fill(card.text("scenario")).strip()

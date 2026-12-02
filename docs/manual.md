@@ -2793,7 +2793,19 @@ voice, so they are shown greyed for reference, and Story → Restart as new
 playthrough… or Duplicate settings tells the story another way. One not set
 when the story began can be set once. The rest can change at any time. Person
 and tense are also restated on the last line the storyteller reads, which is
-what makes it keep them. The **Length** control in
+what makes it keep them.
+
+**A new story is told to you, as it happens**: the second person and the
+present tense ("you step inside, and everyone turns"). That is what a story
+starts with when you write it from scratch, draft it from an idea, or make it
+from a sample or another plot file, a character card or a lorebook. Any other
+choice is yours before the story begins, on Setup's Style tab: the first or
+third person, the past tense, or *not set*, which leaves it to the storyteller
+(most models then write a novel in the third person, seen from the other
+characters' side). A restart, a copy and an imported scenario keep what the
+story they come from had.
+
+The **Length** control in
 the bottom bar overrides it from here on: your choice stays until you change it
 back, and the story's own setting is the first entry, marked *(story default)*.
 **Outcome** works the same way. Regenerate uses whatever the two are set to

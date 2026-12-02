@@ -39,6 +39,7 @@ from sealedlore.gui.worker import GenerationWorker
 from sealedlore.gui.workers import WorkerThread, stop_then_let_go
 from sealedlore.models.character import Character
 from sealedlore.models.generation import ReasoningConfig
+from sealedlore.models.story import NEW_STORY_PERSON, NEW_STORY_TENSE
 from sealedlore.providers.base import ChatProvider
 from sealedlore.storage.tavern_lore import lore_from_book
 
@@ -185,6 +186,9 @@ class GenerateDialog(QDialog):
         self.tense = QComboBox()
         for label, value in (("From the premise", None), ("Past", "past"), ("Present", "present")):
             self.tense.addItem(label, value)
+        # A new story's own to begin with; "From the premise" leaves either to the draft.
+        self.person.setCurrentIndex(self.person.findData(NEW_STORY_PERSON))
+        self.tense.setCurrentIndex(self.tense.findData(NEW_STORY_TENSE))
         voice_hint = QLabel(
             "The opening is written in these, and they stay for the whole story once it "
             "begins. You can still change them in Setup before you start."

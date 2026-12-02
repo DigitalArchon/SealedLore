@@ -36,7 +36,7 @@ from sealedlore.models.plot import (
 )
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
-from sealedlore.models.story import Perspective, StyleDirectives, WorldActivity
+from sealedlore.models.story import Perspective, WorldActivity, new_story_style
 
 PLOT_SUFFIX = ".md"
 
@@ -1374,7 +1374,9 @@ class _Parser:
         if plot is None and "start" in front:
             self.note(front["start"][0], "`start` sets the clock, but there are no events.")
 
-        style = StyleDirectives()
+        # A plot file names no person or tense: a story made from one starts as
+        # any new story does, and Setup changes it before the story begins.
+        style = new_story_style()
         perspective = self.literal(front, "perspective", get_args(Perspective))
         if perspective:
             style.perspective = perspective  # type: ignore[assignment]

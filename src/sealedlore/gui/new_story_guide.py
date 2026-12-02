@@ -46,7 +46,12 @@ from sealedlore.gui.picture_style import PictureStyleField
 from sealedlore.gui.plot_wishes import ABOUT as PLOT_ABOUT
 from sealedlore.gui.plot_wishes import PlotWishesForm
 from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen, typed_texts
-from sealedlore.models.story import DEFAULT_RESPONSE_STYLE, Story
+from sealedlore.models.story import (
+    DEFAULT_RESPONSE_STYLE,
+    NEW_STORY_TENSE,
+    Story,
+    new_story_style,
+)
 from sealedlore.storage.repository import StoryBundle
 
 STEPS = ("The story", "Characters", "How it begins", "How it reads", "A plot")
@@ -256,6 +261,8 @@ class NewStoryGuide(QDialog):
         self.tense = QComboBox()
         for label, value in TENSES:
             self.tense.addItem(label, value)
+        # A new story's own: second person (the first listed), as it happens.
+        self.tense.setCurrentIndex(self.tense.findData(NEW_STORY_TENSE))
         form.addRow("Tense", self.tense)
         self.length = QComboBox()
         for key in PRESET_ORDER:
@@ -364,7 +371,7 @@ class NewStoryGuide(QDialog):
     def _make(self) -> bool:
         """The story, made with what the first step holds, and opened in the
         window behind the guide."""
-        story = Story(title=self.title.text().strip())
+        story = Story(title=self.title.text().strip(), style=new_story_style())
         story.world_bible = self.world.toPlainText().strip() or None
         story.picture_style, story.image_style = self.picture_style.value()
         self.made = self._host.guide_make_story(StoryBundle(story=story))

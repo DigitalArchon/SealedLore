@@ -26,7 +26,7 @@ from sealedlore.models.character import Character
 from sealedlore.models.lorebook import StoredLorebook
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
-from sealedlore.models.story import StyleDirectives
+from sealedlore.models.story import new_story_style
 from sealedlore.storage.atomic import atomic_write_bytes, atomic_write_json, read_json
 from sealedlore.storage.formats import FORMAT_KEY, LOREBOOK_FORMAT, format_of, with_format
 from sealedlore.storage.paths import data_home, ensure_data_home, is_plain_id
@@ -225,7 +225,7 @@ def scenario_from(
         title=title.strip() or book.name,
         description=description or None,
         lore=imported.entries,
-        style=StyleDirectives(),
+        style=new_story_style(),
         lore_firing="sillytavern" if lore_firing == "sillytavern" else "sealedlore",
     )
     if player.strip():

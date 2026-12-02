@@ -52,6 +52,19 @@ DEFAULT_PERSPECTIVE: Perspective = "whole_story"
 DEFAULT_RESPONSE_STYLE: ResponseStyle = "adaptive"
 
 
+# How a story made new is told unless its author chooses otherwise (the guide,
+# a draft from an idea, a plot file or sample, a character card, a lorebook):
+# to the player, as it happens. Played over sixteen turns against a story with
+# neither set, which most models tell in the third person from inside the
+# other characters' heads, blind judges ranked the second person first or
+# second and the unset story last, on two models, two scenarios and two kinds
+# of player (Dec 2026). A story with neither set (every story made before
+# this, and a copy of one) keeps what it has: `StyleDirectives()` is still
+# "not set", the storyteller's choice.
+NEW_STORY_PERSON: NarrativePerson = "second"
+NEW_STORY_TENSE: NarrativeTense = "present"
+
+
 class StyleDirectives(BaseModel):
     response_style: ResponseStyle = DEFAULT_RESPONSE_STYLE
     perspective: Perspective = DEFAULT_PERSPECTIVE
@@ -86,6 +99,13 @@ STORY_MODEL_FIELDS = {
     "image_prompt": "image_prompt_model",
     "record": "record_model",
 }
+
+
+def new_story_style() -> StyleDirectives:
+    """The style a story made new starts with: second person, present tense,
+    everything else as a bare `StyleDirectives()`. The author changes it in
+    Setup before the story begins."""
+    return StyleDirectives(person=NEW_STORY_PERSON, tense=NEW_STORY_TENSE)
 
 
 class StoryDefaults(BaseModel):

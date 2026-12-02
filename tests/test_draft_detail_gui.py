@@ -66,6 +66,20 @@ def test_the_choices_start_at_standard_and_send_today_s_request(app):
     assert dialog.result() == QDialog.Accepted
     assert dialog.draft.detail == STANDARD_DETAIL
     sent = [message.text for message in provider.last_request.messages]
+    # The detail adds nothing; the voice is a new story's own, said to the draft.
+    assert sent == [
+        message.text
+        for message in build_generation_messages(PREMISE, person="second", tense="present")
+    ]
+
+
+def test_with_the_voice_left_to_the_premise_the_request_is_the_bare_one(app):
+    provider = MockChatProvider([json.dumps(DRAFT)])
+    dialog = GenerateDialog(provider, model="", default_model="m")
+    dialog.person.setCurrentIndex(dialog.person.findData(None))
+    dialog.tense.setCurrentIndex(dialog.tense.findData(None))
+    draft(app, dialog)
+    sent = [message.text for message in provider.last_request.messages]
     assert sent == [message.text for message in build_generation_messages(PREMISE)]
 
 

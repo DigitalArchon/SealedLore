@@ -451,6 +451,23 @@ def test_the_guide_makes_the_story_and_its_characters_on_the_cast_page(app, wind
     guide.deleteLater()
 
 
+def test_the_guide_starts_a_story_told_to_the_player_as_it_happens(app, window):
+    """A new story's own voice: second person, present tense, from the moment
+    the story is made (Advanced setup… leaves the guide before its last step),
+    with the other choices still on its last step."""
+    guide = guide_to_characters(window)
+    settle(app)
+    style = window.session.story.style
+    assert (style.person, style.tense) == ("second", "present")
+    assert (guide.person.currentData(), guide.tense.currentData()) == ("second", "present")
+    assert {guide.person.itemData(i) for i in range(guide.person.count())} == {
+        "first",
+        "second",
+        "third",
+    }
+    assert {guide.tense.itemData(i) for i in range(guide.tense.count())} == {"past", "present"}
+
+
 def test_the_guide_can_direct_without_a_character(app, window):
     guide = guide_to_characters(window)
     guide.player.setCurrentIndex(guide.player.count() - 1)

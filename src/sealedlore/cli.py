@@ -55,7 +55,7 @@ from sealedlore.models.node import (
     NpcScope,
     ResponseStyle,
 )
-from sealedlore.models.story import Story
+from sealedlore.models.story import Story, new_story_style
 from sealedlore.providers import make_session_provider
 from sealedlore.providers.base import ChatProvider, ChatRequest, ProviderError, TextDelta
 from sealedlore.providers.embeddings import EmbeddingBackend
@@ -299,7 +299,7 @@ def key_place(config: Config, slot: str, root: Path | None) -> str:
 
 def cmd_new(args: argparse.Namespace) -> int:
     root: Path | None = args.data_dir
-    story = Story(title=args.title)
+    story = Story(title=args.title, style=new_story_style())
     if args.model:
         story.defaults.main_model = args.model
     save_story_bundle(StoryBundle(story=story), root=root)
