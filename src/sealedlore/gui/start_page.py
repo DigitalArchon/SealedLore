@@ -42,6 +42,7 @@ from sealedlore.storage.paths import sample_stories
 # What a choice is, as `chosen` carries it: the value is the story's id for
 # "open", the plot file for "sample", else None.
 OPEN, PREMISE, BLANK, CHAT, IMPORT, SAMPLE = "open", "premise", "blank", "chat", "import", "sample"
+PASTE = "paste"
 LINK = "link"
 COLLECTION = "collection"
 LOREBOOKS = "lorebooks"
@@ -52,6 +53,13 @@ OWN: tuple[tuple[str, str, str], ...] = (
         "Draft a story from an idea",
         "Describe the story you want in a few sentences. The model drafts its world, its "
         "characters and its lore, and you look them over before you begin.",
+    ),
+    (
+        PASTE,
+        "Start from your own text",
+        "Paste a scenario as you would give it to a chat: the world, who you play, who else is "
+        "there and your first turn. It's sorted into a story's parts, never rewritten, and your "
+        "first turn waits in the box.",
     ),
     (
         BLANK,

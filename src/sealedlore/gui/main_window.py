@@ -94,6 +94,7 @@ from sealedlore.gui.model_trouble import (
 )
 from sealedlore.gui.model_tuning_dialog import show_model_tuning
 from sealedlore.gui.new_story_guide import NewStoryGuide
+from sealedlore.gui.paste_start_dialog import PasteStartDialog
 from sealedlore.gui.people_page import PeoplePage, chat_view, people_view
 from sealedlore.gui.phone_status import PhoneStatusButton
 from sealedlore.gui.plain_text import plain_tip
@@ -1616,6 +1617,8 @@ class MainWindow(
             self.open_story(str(value))
         elif kind == start_page.PREMISE:
             self.new_story_from_premise()
+        elif kind == start_page.PASTE:
+            self.start_from_text()
         elif kind == start_page.BLANK:
             self.new_story()
         elif kind == start_page.CHAT:
@@ -4906,6 +4909,57 @@ class MainWindow(
         if chosen != self.config.authoring_model:
             self.config.authoring_model = chosen
             save_config(self.config, root=self.root)
+
+    def start_from_text(self) -> None:
+        """Start from your own text (gui/paste_start_dialog.py): a pasted
+        scenario sorted into a story's parts and checked by the author, the
+        story made from their own paragraphs, the character they play held,
+        and their opening turn left in the box to send. Nothing is written
+        for them: the story has no opening of its own."""
+        if self._busy or self._needs_provider():
+            return
+        provider_config = self.config.active_provider()
+        chat_model = provider_config.model if provider_config and provider_config.model else ""
+        dialog = PasteStartDialog(
+            self._current_provider(),
+            model=self.config.authoring_model or "",
+            default_model=chat_model,
+            browse=self._browse_models,
+            texts=texts_in_force(self.config.prompt_edits),
+            parent=self,
+            route_for=lambda model: config_route(self.config, "authoring", model),
+            reasoning_for=lambda model: config_reasoning(self.config, "side", model),
+            privacy_of=self._privacy_of,
+        )
+        accepted = dialog.exec() == PasteStartDialog.Accepted
+        self._remember_authoring_model(dialog.model_text())
+        made, sorting = dialog.made, dialog.sorting
+        # Read, then freed: kept as the window's child, it held the paste.
+        dialog.deleteLater()
+        if not accepted or made is None or sorting is None:
+            return
+        bundle = bundle_from_scenario(made.scenario)
+        save_story_bundle(bundle, root=self.root)
+        sorting.log(bundle.story.id, root=self.root)
+        self.stories.refresh(selected_id=bundle.story.id)
+        self.open_story(bundle.story.id)
+        if self.session is None or self.session.story.id != bundle.story.id:
+            return
+        held = made.player_id
+        # As Start does for a story with no opening: held first, so the
+        # composer shows who speaks; begin() writes nothing.
+        self._on_held_changed(held or "")
+        list(self.session.begin(held))
+        self.reload_transcript()
+        self._reassemble_inspector()
+        self._update_controls()
+        if made.opening_turn:
+            self.composer.set_draft(made.opening_turn)
+        self.statusBar().showMessage(
+            "Your story is ready: your first turn is in the box. Story → Setup… changes "
+            "anything first.",
+            10000,
+        )
 
     def new_story_from_premise(self, characters: list | None = None) -> None:
         """`characters`: the author's own (Your characters) to build the story

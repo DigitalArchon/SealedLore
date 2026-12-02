@@ -58,6 +58,7 @@ KIND_LABELS: dict[str, str] = {
     "own_response": "Own-model characters",
     "recollect_response": "Own-model characters' memories",
     "draft_response": "Story drafting",
+    "paste_sort_response": "Sorting a pasted story",
     "plot_draft_response": "Plot writing",
     "followup_response": "Changes asked for",
     "review_response": "Settings reviews",

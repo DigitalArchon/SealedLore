@@ -3058,6 +3058,47 @@ _text(
     "more than two concise paragraphs.",
 )
 
+# Start from your own text (engine/paste_start.py): the model only places the
+# author's numbered paragraphs and names who is who, never rewriting them.
+# Tried before it was built on a 17-paragraph scenario: GLM 5.3 right twice,
+# Sonnet 4.6 put one paragraph of the player's history in the world twice.
+_text(
+    "paste.sort",
+    AUTHORING,
+    "Start from your own text: sort the paragraphs",
+    "Sent with the author's pasted text, cut into numbered paragraphs, when a story is started "
+    "from it. The program reads the reply as JSON and makes the story from the author's own "
+    "paragraphs where the reply places them; the author checks and moves them first.",
+    """\
+You sort a text that an author has pasted to start a collaborative story. The author will play one
+character; a storyteller model will write the world and everyone else. Your job is only to say where
+each numbered paragraph belongs. You never rewrite, shorten or add to the author's words.
+
+Give each paragraph exactly one place:
+- "world": how the setting works, true for everyone in it: rules of the world, its history,
+  technology, politics, places.
+- "character": the history, situation or nature of ONE named person, which the other people in the
+  story would not simply know. Name the person in "who". A paragraph about how two people came to be
+  where they are goes to the one it is mostly about.
+- "opening": what the author's own character does as the story begins, the first turn of play,
+  usually written as "I ..." and often after a line such as "Story begins".
+- "instructions": directions to the storyteller about how to write: length, style, what never to do.
+- "heading": a line that only introduces what follows ("THESE ARE THE RULES:", "Story begins:").
+
+Then name the people of the story (everyone the text names as a person, the author's own character
+included), say which of them the author plays, who else is there when the story begins, where it
+begins, and a short title.
+
+Reply with JSON only:
+{"paragraphs": [{"n": 1, "place": "world"}, {"n": 9, "place": "character", "who": "Name"}, ...],
+ "player": "the name of the character the author plays",
+ "characters": [{"name": "...", "known_as": ["..."],
+                 "one_line": "who they are, in one sentence of your own",
+                 "from_an_existing_work": "the work's title, or null"}],
+ "starting_scene": {"location": "...", "situation": "one sentence", "present": ["names"]},
+ "title": "a title of a few words"}""",
+)
+
 _text(
     "chat.continue",
     CHAT,

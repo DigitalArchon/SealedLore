@@ -24,6 +24,7 @@ part of the window, and what each feature does. The README's
 - [Your characters](#your-characters)
 - [Lorebooks](#lorebooks)
 - [SillyTavern cards and lorebooks](#sillytavern-cards-and-lorebooks)
+- [Starting from your own text](#starting-from-your-own-text)
 - [Drafting a story, and reviewing its settings](#drafting-a-story-and-reviewing-its-settings)
 - [Changing the prompts (advanced)](#changing-the-prompts-advanced)
 - [Perspective and supporting characters](#perspective-and-supporting-characters)
@@ -623,8 +624,9 @@ the models it may move to.
 
 **The start page.** With no story open, the window shows every way to begin,
 each with a line on what it does: the stories you played last, to pick up
-where you left off; **Draft a story from an idea**, **Write a story from
-scratch**, **Have a simple chat**, **Import a file** and **Your characters**;
+where you left off; **Draft a story from an idea**, **Start from your own
+text**, **Write a story from scratch**, **Have a simple chat**, **Import a
+file** and **Your characters**;
 and the sample stories, each with its picture. **File → New…** (Ctrl+N), and
 **New…** under the Stories list, show the same choices. A story saves itself
 as you go (Ctrl+S saves at once).
@@ -1893,6 +1895,34 @@ written.
 
 Saving a character back to their card keeps the placeholders where the card
 had them.
+
+## Starting from your own text
+
+**Start from your own text** (on the start page, or File → New…) is the
+quickest way into a story when you already know what you want: paste your
+scenario as you would give it to a chat, with the world and its rules, who you
+play, who else is there, and your first turn ("I move through the snow…").
+
+1. **Sort it** sends the text, cut into paragraphs, to the authoring model
+   (the **Sorted by** field; blank uses your story model). The model only says
+   where each paragraph belongs. Your words are never rewritten.
+2. The next page shows where each paragraph went: **The world**, a person's
+   own card, **Your opening turn**, **Notes for the storyteller** (how to
+   write: length, style), or **Left out** (a heading such as "THE RULES:").
+   Change any that are wrong. A person's own history belongs on their card,
+   where the others in the story don't simply know it: put in the world, it
+   is known to everyone, and characters start quoting what nobody told them.
+   **You play** chooses your character, **Add a person…** adds one the model
+   missed, and the ticks say who is there when the story begins.
+3. **Start** makes the story, told to you in the second person and the present
+   tense, and opens it with your character held and your opening turn waiting
+   in the box. Nothing is sent until you send it, and Story → Setup… changes
+   anything first.
+
+If the model can't sort the text, everything starts in the world for you to
+place by hand. The call is counted in the story's cost under *Sorting a pasted
+story*. Someone the text names who has nothing of their own and isn't there at
+the start becomes one of the story's people (Cast board), not its cast.
 
 ## Drafting a story, and reviewing its settings
 
