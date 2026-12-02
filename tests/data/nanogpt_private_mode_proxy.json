@@ -1,10 +1,10 @@
 {
   "_about": "NanoGPT's own Private Mode client (@nanogpt/private-mode, npm) is the reference for the relay's contract. This records the release last read against this app's private-mode client, taken from that release's published source (the npm tarball); the maintainer's own checker, outside this repo, compares it with npm's latest, and the tests hold the client to it.",
   "package": "@nanogpt/private-mode",
-  "reviewed_version": "0.2.26",
-  "reviewed_on": "2026-10-22",
-  "tinfoil_js": "1.1.12",
-  "ehbp_js": "0.3.1",
+  "reviewed_version": "0.2.32",
+  "reviewed_on": "2026-12-02",
+  "tinfoil_js": "1.4.0",
+  "ehbp_js": "0.5.0",
   "body_fields": [
     "chat_template_kwargs",
     "frequency_penalty",
@@ -17,9 +17,7 @@
     "model",
     "n",
     "parallel_tool_calls",
-    "pii_check_options",
     "presence_penalty",
-    "prompt_injection_check_options",
     "reasoning_effort",
     "response_format",
     "seed",
@@ -31,8 +29,7 @@
     "tools",
     "top_logprobs",
     "top_p",
-    "user",
-    "web_search_options"
+    "user"
   ],
   "body_fields_note": "PRIVATE_TINFOIL_CHAT_COMPLETION_BODY_FIELDS in lib/requestTransforms.js: what the proxy lets through to the sealed body. user_cache_secret is not among them: Tinfoil's SDK puts it inside the sealed body.",
   "request_headers": [
@@ -67,12 +64,13 @@
   "cache_scope_header_is": "sha256 hex of the preflight's cacheScope (lib/cacheScope.js)",
   "models": [
     "private/deepseek-v4-1-flash",
-    "private/kimi-k3",
+    "private/kimi-k3-1-pro",
     "private/gpt-oss-120b",
     "private/llama3-3-70b",
     "private/glm-5-3",
     "private/gemma4-31b",
-    "private/gemma4-31b:thinking"
+    "private/gemma4-31b:thinking",
+    "private/inkling-2-small"
   ],
   "relay_paths": {
     "preflight": "/api/v1/private/tinfoil/preflight",
