@@ -79,6 +79,12 @@ DEFAULT_RESPONSE_STYLE: ResponseStyle = "adaptive"
 # "not set", the storyteller's choice.
 NEW_STORY_PERSON: NarrativePerson = "second"
 NEW_STORY_TENSE: NarrativeTense = "present"
+# And two short paragraphs a passage, numbers stated (the author, Dec 2026:
+# "Match my turn seems to consistently be worse"). Over sixteen turns, second
+# person with two paragraphs led on momentum and Match my turn on flow and
+# errors; the stated numbers held every model to about 175-200 words. A story
+# made before keeps the length it has.
+NEW_STORY_LENGTH: ResponseStyle = "two_paragraphs"
 
 
 class StyleDirectives(BaseModel):
@@ -122,10 +128,12 @@ STORY_MODEL_FIELDS = {
 
 
 def new_story_style() -> StyleDirectives:
-    """The style a story made new starts with: second person, present tense, the model's own
-    tone, everything else as a bare `StyleDirectives()`. The author changes it in Setup before
-    the story begins."""
-    return StyleDirectives(person=NEW_STORY_PERSON, tense=NEW_STORY_TENSE)
+    """The style a story made new starts with: second person, present tense, two paragraphs a
+    passage, the model's own tone, everything else as a bare `StyleDirectives()`. The author
+    changes it in Setup before the story begins."""
+    return StyleDirectives(
+        person=NEW_STORY_PERSON, tense=NEW_STORY_TENSE, response_style=NEW_STORY_LENGTH
+    )
 
 
 class StoryDefaults(BaseModel):

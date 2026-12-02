@@ -531,7 +531,7 @@ def test_a_hand_written_style_block_refuses_fields_it_would_ignore(bundle: Story
 def test_a_drafted_custom_length_needs_its_wording():
     draft = dict(DRAFT, style={"response_style": "custom"})
     scenario, warnings = parse_generated(json.dumps(draft))
-    assert scenario.style.response_style == "adaptive"
+    assert scenario.style.response_style == "two_paragraphs"  # a new story's own
     assert any("custom length" in warning for warning in warnings)
     draft = dict(DRAFT, style={"length_target": WORDING})
     scenario, _ = parse_generated(json.dumps(draft))

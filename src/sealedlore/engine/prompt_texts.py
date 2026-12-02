@@ -4900,8 +4900,9 @@ _text(
     "The style fields",
     "What each style field means, in the drafting and review prompts.",
     """\
-  - "response_style": one of {styles}. "adaptive" (the
-    default) scales each passage to the author's turn.
+  - "response_style": one of {styles}. "two_paragraphs"
+    (the default) gives two short paragraphs a passage; "adaptive" scales each
+    passage to the author's turn.
   - "length_target": a length in your own words ("two to four paragraphs,
     mostly dialogue"). Setting it selects a custom length by itself; never set
     "response_style" to "custom" — without this wording it means nothing.
@@ -5051,7 +5052,7 @@ Reply with one JSON object in exactly this shape, and nothing else:
     "present": ["cast names"], "nearby": [ {"name": "...", "note": "..."} ]
   },
   "storyteller_notes": "...",
-  "style": {"response_style": "adaptive", "perspective": "whole_story", ...},
+  "style": {"response_style": "two_paragraphs", "perspective": "whole_story", ...},
   "agency_mode": "contested",
   "world_activity": "normal",
   "picture_style": null

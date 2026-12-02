@@ -70,6 +70,7 @@ from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import OffstageCharacter, SceneState
 from sealedlore.models.story import (
     DEFAULT_WORLD_ACTIVITY,
+    NEW_STORY_LENGTH,
     STORY_MODEL_FIELDS,
     TONES,
     NarrativePerson,
@@ -542,7 +543,9 @@ def _choice(value: object, allowed: Sequence[str], label: str, warnings: list[st
 
 def _style(value: object, warnings: list[str]) -> StyleDirectives:
     data = value if isinstance(value, dict) else {}
-    style = StyleDirectives()
+    # A new story's length unless the draft names one; person and tense are the
+    # dialog's to choose (GenerateDialog), so they start unset.
+    style = StyleDirectives(response_style=NEW_STORY_LENGTH)
     for field, allowed in STYLE_CHOICE_FIELDS.items():
         chosen = _choice(data.get(field), allowed, field.replace("_", " "), warnings)
         if chosen is not None:
@@ -556,7 +559,7 @@ def _style(value: object, warnings: list[str]) -> StyleDirectives:
     if style.length_target:
         style.response_style = "custom"
     elif style.response_style == "custom":
-        style.response_style = StyleDirectives().response_style
+        style.response_style = NEW_STORY_LENGTH
         warnings.append("a custom length came without its wording; using the default length")
     return style
 

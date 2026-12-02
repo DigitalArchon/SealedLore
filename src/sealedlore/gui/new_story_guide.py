@@ -47,9 +47,9 @@ from sealedlore.gui.plot_wishes import ABOUT as PLOT_ABOUT
 from sealedlore.gui.plot_wishes import PlotWishesForm
 from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen, typed_texts
 from sealedlore.models.story import (
-    DEFAULT_RESPONSE_STYLE,
     MODEL_DEFAULT_TONE,
     MODEL_DEFAULT_TONE_TIP,
+    NEW_STORY_LENGTH,
     NEW_STORY_TENSE,
     TONE_LABELS,
     TONE_TIPS,
@@ -278,7 +278,7 @@ class NewStoryGuide(QDialog):
         self.length = QComboBox()
         for key in PRESET_ORDER:
             self.length.addItem(f"{PRESETS[key].label}: {PRESETS[key].summary}", key)
-        self.length.setCurrentIndex(max(0, self.length.findData(DEFAULT_RESPONSE_STYLE)))
+        self.length.setCurrentIndex(max(0, self.length.findData(NEW_STORY_LENGTH)))
         form.addRow("Passages", self.length)
         # One's own length wording (the author, Oct 2026: the quick setup
         # offered every preset but a custom one), as the Style page offers it.
