@@ -329,7 +329,10 @@ def _child(
                     heard[0] = time.monotonic()
             proc.stdin.close()  # type: ignore[union-attr]
         except (OSError, ValueError):
-            return
+            # The child went first (it refused, or was ended): this thread is the
+            # pipe's only writer, so it closes it here. Left open with unsent
+            # bytes, the collector closed it later and printed a BrokenPipeError.
+            _close_quietly(proc.stdin)
 
     BackgroundThread(target=listen, name="share-read").start()
     if data is not None or source is not None:
@@ -346,14 +349,34 @@ def _child(
     except subprocess.TimeoutExpired:
         _end(proc)
         raise ShareGone(path) from None
+    # The child has ended and its output has been read to the end: its pipes
+    # are closed here (never while a reader may still be blocked on one: a
+    # child let go of above keeps its pipes until it ends on its own).
+    said = ""
+    try:
+        if proc.returncode != 0 and proc.stderr is not None:
+            said = proc.stderr.read(400).decode("utf-8", "replace")
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            _close_quietly(pipe)
     if proc.returncode != 0:
-        said = proc.stderr.read(400).decode("utf-8", "replace") if proc.stderr else ""  # type: ignore[union-attr]
         if proc.returncode == 3:
             raise OSError(f"{Path(path).name} is larger than any file of its kind")
         if proc.returncode == _GONE:
             raise ShareGone(path, said=True)
         raise OSError(said or f"{Path(path).name} couldn't be reached")
     return b"".join(pieces)
+
+
+def _close_quietly(pipe) -> None:
+    """Close one of a child's pipes; one whose other end has gone may still
+    say so (a writer's unsent bytes), which changes nothing here."""
+    if pipe is None:
+        return
+    try:
+        pipe.close()
+    except (OSError, ValueError):
+        pass
 
 
 def ask(path: str | os.PathLike[str], timeout: float) -> tuple[bool, bool, bool] | None:
@@ -500,6 +523,9 @@ class _Pipe:
             self._proc.stdin.close()  # type: ignore[union-attr]
         except (OSError, ValueError) as exc:
             self._failed.append(exc)
+            # This thread is the pipe's only writer: closed here, not left with
+            # unsent bytes for the collector (a BrokenPipeError printed then).
+            _close_quietly(self._proc.stdin)
 
     def _put(self, piece: bytes | None) -> None:
         while True:
@@ -595,8 +621,17 @@ def writing(
         over.set()
     if why:
         raise why[0]
+    # The child has ended (waited for above) and said all it will: its pipes are
+    # closed here. One given up on above keeps them until it ends on its own.
+    whole = proc.returncode == 0 and b"".join(said).endswith(b"!")
+    words = ""
+    try:
+        if not whole and proc.returncode != _GONE and proc.stderr is not None:
+            words = proc.stderr.read(400).decode("utf-8", "replace")
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            _close_quietly(pipe)
     if proc.returncode == _GONE:
         raise ShareGone(path, said=True)
-    if proc.returncode != 0 or not b"".join(said).endswith(b"!"):
-        words = proc.stderr.read(400).decode("utf-8", "replace") if proc.stderr else ""  # type: ignore[union-attr]
+    if not whole:
         raise OSError(words or f"{Path(path).name} wasn't written whole")

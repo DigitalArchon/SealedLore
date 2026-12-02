@@ -108,6 +108,42 @@ def test_a_stopped_map_gives_up_the_wait():
     assert _ended(before)
 
 
+def test_a_share_childs_pipes_are_closed_once_it_has_ended(tmp_path):
+    """A write the child refused left its stdin pipe open with unsent bytes,
+    and the collector closed it later with a BrokenPipeError printed (the
+    3.5.0b5 lab round, four of five suites); its output pipes were left even
+    when it succeeded."""
+    import gc
+    import warnings
+
+    from sealedlore.storage import disk
+
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a folder", encoding="utf-8")
+    kept = tmp_path / "kept.bin"
+    kept.write_bytes(b"kept")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        with pytest.raises(OSError):
+            disk._child("write", blocker / "x.bin", data=b"x" * (8 << 20))
+        assert disk._child("read", kept, "100") == b"kept"
+        # The streaming writer (exports), refused and whole.
+        with pytest.raises(OSError):
+            with disk.writing(blocker / "y.bin") as stream:
+                stream.write(b"x" * (8 << 20))
+        with disk.writing(tmp_path / "whole.bin") as stream:
+            stream.write(b"whole")
+        assert (tmp_path / "whole.bin").read_bytes() == b"whole"
+        deadline = time.monotonic() + 5
+        while any(t.name in ("share-write", "share-feed") for t in threading.enumerate()):
+            assert time.monotonic() < deadline, "the writing thread ended"
+            time.sleep(0.01)
+        gc.collect()
+    assert not [w for w in caught if "unclosed file" in str(w.message)], [
+        str(w.message) for w in caught
+    ]
+
+
 def test_a_calls_own_timeout_is_its_failure_not_the_waits():
     """A socket's timeout is a TimeoutError, as a future's wait is: taken for
     the wait's, a stoppable map waited for good."""
