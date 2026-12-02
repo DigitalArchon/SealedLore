@@ -330,8 +330,10 @@ them.""",
 # would, 1-10: Opus 9.7, Sonnet 7.2, GLM 7.7, against 7.7, 5.7, 4.9 with the
 # author's older line and 8.2, 5.8, 3.9 with nothing). Balanced is the
 # default for a new story (the author's call: most people's taste is
-# unknown). Story mode is measured separately (SealedLoreDocs design/gameplay.md):
-# change a wording only with a measurement.
+# unknown). Measured in story mode too (SealedLoreDocs design/chat-and-story.md):
+# Gritty raised how honestly harm ends on every model and didn't darken a light
+# story; Balanced let a player's dark plan land less fully on Sonnet and GLM.
+# Change a wording only with a measurement.
 _text(
     "storyteller.tone.gritty",
     STORYTELLER,
