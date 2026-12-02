@@ -84,8 +84,50 @@ def draft_for(text: str) -> dict:
     }
 
 
+def sort_for(text: str) -> dict:
+    """Start from your own text (engine/paste_start.py): each numbered
+    paragraph placed by how it reads, and the people of the lab walk's paste."""
+    places = []
+    for number, para in re.findall(r"^\[(\d+)\] (.*)$", text, re.M):
+        para = para.strip()
+        if para.startswith("I "):
+            places.append({"n": int(number), "place": "opening"})
+        elif para.endswith(":") and len(para) < 40:
+            places.append({"n": int(number), "place": "heading"})
+        elif para.startswith("Tom"):
+            places.append({"n": int(number), "place": "character", "who": "Tom"})
+        else:
+            places.append({"n": int(number), "place": "world"})
+    people = [
+        ("Mara", "A survivor who keeps her brother alive."),
+        ("Tom", "Mara's brother, nineteen."),
+    ]
+    return {
+        "paragraphs": places,
+        "player": "Mara",
+        "characters": [
+            {"name": name, "known_as": [], "one_line": line, "from_an_existing_work": None}
+            for name, line in people
+        ],
+        "starting_scene": {
+            "location": "The pharmacy on Mill Street",
+            "situation": f"The dead are at the door. ({TAG})",
+            "present": ["Mara", "Tom"],
+        },
+        "title": f"A pasted story ({TAG})",
+    }
+
+
 def reply_for(body) -> str:
     text = text_of(body.get("messages", []))
+    if '{"paragraphs": [{"n": 1, "place": "world"}' in text:
+        return json.dumps(sort_for(text))
+    wanted = re.search(r"Reply with a JSON array of (\d+) strings and nothing else", text)
+    if wanted:
+        # Suggest… and the choices after each passage (suggest.rules): what
+        # the author's character might do next.
+        options = ["I bar the back door.", "I look at Tom's arm.", "I listen at the window."]
+        return json.dumps([f"{o} ({TAG})" for o in options[: int(wanted.group(1))]])
     if '{"entries": [' in text and '"kind": "person"' in text:
         # Find the people (engine/lore_people.py): an entry whose title names
         # a sheriff is a person's, the rest are left as lore.
