@@ -2851,19 +2851,18 @@ story they come from had.
 **Tone** sets how dark the story may go, in a section of its own that the
 storyteller reads with its rules:
 
+- *Model default* (a new story's own, and every story made before Tone
+  existed): nothing is said, and the story goes as dark as the storyteller's
+  model takes it.
 - *Gritty and realistic*: nothing is shied away from; people are hurt, sicken
   and die as they would in the story's world.
-- *Balanced* (a new story's own): outcomes follow honestly from what happens,
-  nobody is rescued against the odds, and nobody is hurt just to make the
-  story darker than its events take it.
 - *Light-hearted*: real stakes, but defeats are setbacks rather than
   tragedies, injuries mend, and there is room for humour and warmth.
-- *not set*: nothing is said, as in a story made before Tone existed.
 
-All three ask the storyteller never to moralize about the story's themes.
-Tone is offered in the guide's last step too, can change at any time, and a
-plot file can name it (`tone: gritty`, `balanced` or `light`). **Content
-rating**, below it, stays your own words.
+Both of the last two ask the storyteller never to moralize about the story's
+themes. Tone is offered in the guide's last step too, can change at any time,
+and a plot file can name it (`tone: gritty` or `light`; leave it out for the
+model default). **Content rating**, below it, stays your own words.
 
 The **Length** control in
 the bottom bar overrides it from here on: your choice stays until you change it

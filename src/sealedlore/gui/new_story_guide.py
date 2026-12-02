@@ -48,8 +48,9 @@ from sealedlore.gui.plot_wishes import PlotWishesForm
 from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen, typed_texts
 from sealedlore.models.story import (
     DEFAULT_RESPONSE_STYLE,
+    MODEL_DEFAULT_TONE,
+    MODEL_DEFAULT_TONE_TIP,
     NEW_STORY_TENSE,
-    NEW_STORY_TONE,
     TONE_LABELS,
     TONE_TIPS,
     TONES,
@@ -269,9 +270,10 @@ class NewStoryGuide(QDialog):
         self.tense.setCurrentIndex(self.tense.findData(NEW_STORY_TENSE))
         form.addRow("Tense", self.tense)
         self.tone = QComboBox()
+        # A new story's own: the model default (first), nothing said.
+        self.tone.addItem(f"{MODEL_DEFAULT_TONE}: {MODEL_DEFAULT_TONE_TIP.rstrip('.')}", None)
         for tone in TONES:
             self.tone.addItem(f"{TONE_LABELS[tone]}: {TONE_TIPS[tone].rstrip('.')}", tone)
-        self.tone.setCurrentIndex(self.tone.findData(NEW_STORY_TONE))
         form.addRow("Tone", self.tone)
         self.length = QComboBox()
         for key in PRESET_ORDER:

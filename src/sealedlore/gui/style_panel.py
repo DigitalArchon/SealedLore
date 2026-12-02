@@ -33,7 +33,14 @@ from sealedlore.engine.rules import (
 )
 from sealedlore.gui.fields import FormScroll, SharedLabels, set_field_text
 from sealedlore.gui.sizing import GrowingText
-from sealedlore.models.story import TONE_LABELS, TONE_TIPS, TONES, StyleDirectives
+from sealedlore.models.story import (
+    MODEL_DEFAULT_TONE,
+    MODEL_DEFAULT_TONE_TIP,
+    TONE_LABELS,
+    TONE_TIPS,
+    TONES,
+    StyleDirectives,
+)
 
 STYLE_HEADING = "# STYLE\n\n"
 
@@ -114,7 +121,10 @@ class StylePanel(QWidget):
         )
         self.tense = _choice_combo([("not set", None), ("past", "past"), ("present", "present")])
         # How dark the story may go: its own section of the system block.
-        self.tone = _choice_combo([("not set", None), *((TONE_LABELS[t], t) for t in TONES)])
+        self.tone = _choice_combo(
+            [(MODEL_DEFAULT_TONE, None), *((TONE_LABELS[t], t) for t in TONES)]
+        )
+        self.tone.setItemData(0, MODEL_DEFAULT_TONE_TIP, Qt.ToolTipRole)
         for tone in TONES:
             self.tone.setItemData(self.tone.findData(tone), TONE_TIPS[tone], Qt.ToolTipRole)
         # Fixed once the story has begun (authoring.FIXED_ONCE_STARTED): shown,

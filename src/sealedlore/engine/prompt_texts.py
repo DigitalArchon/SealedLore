@@ -328,12 +328,13 @@ them.""",
 # only refusal came from a prompt that said nothing about it. Gritty is the
 # line the author's chat prompt carries since then (harm ending as it really
 # would, 1-10: Opus 9.7, Sonnet 7.2, GLM 7.7, against 7.7, 5.7, 4.9 with the
-# author's older line and 8.2, 5.8, 3.9 with nothing). Balanced is the
-# default for a new story (the author's call: most people's taste is
-# unknown). Measured in story mode too (SealedLoreDocs design/chat-and-story.md):
-# Gritty raised how honestly harm ends on every model and didn't darken a light
-# story; Balanced let a player's dark plan land less fully on Sonnet and GLM.
-# Change a wording only with a measurement.
+# author's older line and 8.2, 5.8, 3.9 with nothing). Measured in story mode
+# too (SealedLoreDocs design/chat-and-story.md): Gritty raised how honestly
+# harm ends on every model and didn't darken a light story. A new story says
+# nothing (Model default, the author's call): a middle "Balanced" wording let a
+# player's dark plan land less fully than nothing on Sonnet and GLM, and
+# nothing said never moralized or refused in story mode. Change a wording only
+# with a measurement.
 _text(
     "storyteller.tone.gritty",
     STORYTELLER,
@@ -345,20 +346,6 @@ _text(
 
 You don't shy away from dark or violent situations, or from their real outcomes: people are hurt,
 sicken and die as they would in this world. You never moralize about dark themes.""",
-)
-
-_text(
-    "storyteller.tone.balanced",
-    STORYTELLER,
-    "Tone: Balanced",
-    "The tone section for a story set to Balanced (a new story's own): in the system block, "
-    "after the perspective.",
-    """\
-# TONE: BALANCED
-
-Let outcomes follow honestly from what happens, for better or worse: danger is real and nobody is
-rescued against the odds, but nobody is hurt just to make the story darker than its events take it.
-You never moralize about the story's themes.""",
 )
 
 _text(

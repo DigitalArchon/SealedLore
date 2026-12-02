@@ -47,8 +47,8 @@ def test_a_new_story_is_told_in_the_second_person_and_the_present_tense():
     # Nothing else about the style differs from a bare one.
     bare = StyleDirectives().model_dump()
     new = new_story_style().model_dump()
-    assert {k for k in bare if bare[k] != new[k]} == {"person", "tense", "tone"}
-    assert new_story_style().tone == "balanced" and StyleDirectives().tone is None
+    assert {k for k in bare if bare[k] != new[k]} == {"person", "tense"}
+    assert new_story_style().tone is None and StyleDirectives().tone is None
 
 
 def test_a_style_with_neither_set_is_still_not_set():

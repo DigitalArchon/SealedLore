@@ -64,7 +64,13 @@ from sealedlore.models.plot_file import (
     PlotDocument,
     VariantDoc,
 )
-from sealedlore.models.story import TONE_LABELS, TONE_TIPS, TONES
+from sealedlore.models.story import (
+    MODEL_DEFAULT_TONE,
+    MODEL_DEFAULT_TONE_TIP,
+    TONE_LABELS,
+    TONE_TIPS,
+    TONES,
+)
 
 ROLE_LABELS = {
     "player": "Player — you can play them; the storyteller writes them when you don't",
@@ -295,7 +301,7 @@ class StoryPage(Page):
         form.addRow("World", self.world_activity)
         form.addRow("Perspective", self.perspective)
         self.tone = QComboBox()
-        self.tone.addItem(NOT_SET, None)
+        self.tone.addItem(f"{MODEL_DEFAULT_TONE} — {MODEL_DEFAULT_TONE_TIP}", None)
         for tone in TONES:
             self.tone.addItem(f"{TONE_LABELS[tone]} — {TONE_TIPS[tone]}", tone)
         form.addRow("Tone", self.tone)

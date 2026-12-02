@@ -1,5 +1,6 @@
-"""A story's tone: Gritty and realistic, Balanced (a new story's own), Light-hearted, or not
-set; its own section of the cached system block, chosen wherever person and tense are."""
+"""A story's tone: the model default (a new story's own: nothing said), Gritty and realistic or
+Light-hearted; its own section of the cached system block, chosen wherever person and tense
+are."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from sealedlore.engine.plot_file import read_plot_document, render_plot_markdown
 from sealedlore.engine.plot_md import parse_plot_markdown  # noqa: E402
 from sealedlore.engine.private_prompt import private_rules_sections  # noqa: E402
 from sealedlore.engine.prompt import SECTION_TONE, TurnRequest, story_rules_sections  # noqa: E402
-from sealedlore.engine.prompt_texts import DEFAULT_TEXTS  # noqa: E402
+from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, TEXTS  # noqa: E402
 from sealedlore.engine.session import StorySession  # noqa: E402
 from sealedlore.gui.inspector import SECTION_LABELS  # noqa: E402
 from sealedlore.models.config import Config  # noqa: E402
@@ -40,14 +41,15 @@ def tone_text(story: Story) -> str:
     return dict(story_rules_sections(story))[SECTION_TONE]
 
 
-def test_each_tone_says_no_moralizing_and_not_set_says_nothing():
+def test_each_tone_says_no_moralizing_and_the_model_default_says_nothing():
     for tone in TONES:
         text = DEFAULT_TEXTS[f"storyteller.tone.{tone}"]
         assert text.startswith("# TONE: ") and "never moralize" in text
     assert "shy away" in DEFAULT_TEXTS["storyteller.tone.gritty"]
     assert "light-hearted" in DEFAULT_TEXTS["storyteller.tone.light"]
     assert tone_text(Story(title="Older")) == ""
-    assert tone_text(Story(title="New", style=new_story_style())).startswith("# TONE: BALANCED")
+    assert tone_text(Story(title="New", style=new_story_style())) == ""
+    assert "storyteller.tone.balanced" not in TEXTS
     assert SECTION_LABELS[SECTION_TONE] == "Tone"
 
 
@@ -84,9 +86,9 @@ def test_a_plot_file_names_it_and_the_editor_keeps_it():
         assert document.tone == tone
         again = parse_plot_markdown(render_plot_markdown(document).text)
         assert again.scenario.style.tone == tone
-    # Not named: a new story's own.
-    assert parse_plot_markdown(FARM.format(front="")).scenario.style.tone == "balanced"
-    bad = parse_plot_markdown(FARM.format(front="tone: grim\n"))
+    # Not named: a new story's own, the model default.
+    assert parse_plot_markdown(FARM.format(front="")).scenario.style.tone is None
+    bad = parse_plot_markdown(FARM.format(front="tone: balanced\n"))
     assert any("tone" in problem.message for problem in bad.problems)
 
 
@@ -100,7 +102,7 @@ def test_the_style_page_and_the_guide_offer_it(app):
     panel = StylePanel()
     style = StyleDirectives()
     panel.set_style(style)
-    assert panel.tone.currentData() is None
+    assert panel.tone.currentData() is None and panel.tone.currentText() == "Model default"
     panel.tone.setCurrentIndex(panel.tone.findData("light"))
     assert style.tone == "light"
     panel.deleteLater()
