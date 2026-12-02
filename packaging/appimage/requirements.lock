@@ -1142,9 +1142,9 @@ tinfoil==0.15.0 \
     --hash=sha256:6676e0014ef8a992b26d7f47d4e99f3a440ab6e38488d1f21f34b537d12869d8 \
     --hash=sha256:dbc5012dd65ab5d2211b9f32a5bdb823550f0310ab79c4ab21175ab4dd4abccd
     # via -r requirements.in
-tinfoil-ehbp==0.4.1 \
-    --hash=sha256:215ddc47a1f336efec813af7df7a11f56dbad120859dd236dce8513a0b81e090 \
-    --hash=sha256:cb76cd944daf94fa6ba1d3a4a99aa935dad9248a892e243fc160543c65f5a246
+tinfoil-ehbp==0.7.1 \
+    --hash=sha256:85c66dddf1c18b0441eb7a741e3aa27dd3a2a3909fce359bb5c09aa874b9a5b7 \
+    --hash=sha256:df017b365602c45895c916aa150783c3d1bc04c90cac78cb168b017c43c79e53
     # via
     #   -r requirements.in
     #   tinfoil

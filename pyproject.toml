@@ -40,7 +40,7 @@ dependencies = [
     # opens the bodies, and the HPKE under it, are pinned here too, at the
     # AppImage lock's versions (tests/test_private_mode.py checks they agree).
     "tinfoil==0.15.0",
-    "tinfoil-ehbp==0.4.1",
+    "tinfoil-ehbp==0.7.1",
     "pyhpke==0.6.5",
     # The guard on the attestation's fetches (providers/sdk_guard.py) rests on
     # sigstore 4.5's and tuf 7.0's internals and refuses any other, so every

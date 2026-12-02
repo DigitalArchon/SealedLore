@@ -3,7 +3,7 @@
  "sdk": {
   "package": "tinfoil",
   "version": "0.15.0",
-  "ehbp_version": "0.4.1"
+  "ehbp_version": "0.7.1"
  },
  "router_repo": "tinfoilsh/confidential-model-router",
  "router_release": "v0.0.176",
