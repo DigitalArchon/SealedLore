@@ -95,6 +95,14 @@ from playing with them:
   system prompt, and put both back. The route dialog says how many of a
   model's hosts **FP8 or better** hides, and why, and it can be unticked
   whichever route is chosen.
+- **3.5.0b5 plays more like a story told to you**: a new story is told in
+  the second person and the present tense, two short paragraphs a passage,
+  and its **Tone** can be Gritty and realistic, Light-hearted, or left to the
+  model. **Start from your own text** turns a pasted scenario into a story
+  without rewording it, a story can **offer choices** after each passage, and
+  simple chats come with a **Roleplay** prompt (the
+  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b5)
+  list everything).
 
 What versions 2 and 3 brought is in [CHANGELOG.md](CHANGELOG.md), and every
 release's notes are on the
