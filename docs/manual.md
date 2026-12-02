@@ -1124,7 +1124,8 @@ Everything else keeps its default and is in Setup and on the cast board;
 **Story → Setup…** holds what a story is built on:
 - **About**: the story's title and description, how outcomes are decided
   (see [Outcomes and dice](#outcomes-and-dice)), how much the world does on
-  its own, and the story's picture style;
+  its own, whether to offer choices after each passage (see **Suggest…**
+  below), and the story's picture style;
 - **World**: the setting and its rules, sent with every turn and cached;
 - **Storyteller's notes**: the story's secrets, for the storyteller alone
   (see "The storyteller's notes" below);
@@ -2731,6 +2732,18 @@ you, outside it. It needs a character under **Playing**, costs one call (the
 story's own model, counted under Story → Usage and cost… as Turn
 suggestions), and Stop ends it. A simple chat has it too, for what you might
 write next. In a private scene the scene's own model is asked.
+
+**Offer choices after each passage** (Story → Setup… → About, off unless
+you tick it) does the same every turn, by itself: once a passage is in, three
+things your character might do next appear over the box, each a line to
+click. A click puts it in the box, as a suggestion from **Suggest…** does, for
+you to change and send; clicking another replaces it. They are fetched in the
+background, so you can start typing at once (a turn sent before they come
+waits a moment for them), and they go when you send. It is one more short
+call a turn on the story's model, counted as Turn suggestions; if it fails,
+the status bar says so and nothing else changes. Made for players who write a
+word or two a turn: about half of the scenario players in the published chat
+logs we looked at asked the model to give them options.
 
 A **branch** is a line of the story you split off on purpose. **Edit** on a
 message corrects it in place (a typo, a name); on a turn of yours the editor

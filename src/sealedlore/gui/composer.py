@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from sealedlore.engine.dice import DIFFICULTY_ORDER
 from sealedlore.engine.response_style import PRESET_ORDER, PRESETS, label_for
+from sealedlore.gui.choices_row import ChoicesRow
 from sealedlore.gui.sizing import GrowingText
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.models.character import Character
@@ -253,6 +254,8 @@ class Composer(QWidget):
     image_requested = Signal()
     # Suggest…: the author asks what their character might do next.
     suggest_requested = Signal()
+    # A choice offered after a passage, clicked (gui/choices_row.py).
+    choice_chosen = Signal(str)
     # The author pressed Private scene: True to begin one, False to end it.
     private_requested = Signal(bool)
     held_character_changed = Signal(str)
@@ -492,6 +495,9 @@ class Composer(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         layout.addWidget(self.controls_host)
+        self.choices = ChoicesRow()
+        self.choices.chosen.connect(self.choice_chosen)
+        layout.addWidget(self.choices)
         layout.addWidget(self.ooc)
         layout.addLayout(entry, 1)
 
@@ -1042,6 +1048,8 @@ class Composer(QWidget):
     def clear_turn(self) -> None:
         self.input.clear()
         self.ooc.clear()
+        # Offered for the passage just answered: the next one brings its own.
+        self.choices.clear()
         # Length and outcome stay as the author left them. They used to reset
         # to the story default after every send, so choosing a longer passage
         # meant choosing it again on the next turn and the one after; the only

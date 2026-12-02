@@ -123,6 +123,13 @@ class StoryDefaults(BaseModel):
     # errors on both judges). story.json stores the field, so a story saved
     # since it came keeps its "together"; only older ones take the default.
     round_order: Literal["together", "after"] = "after"
+    # A few things the author's character might do next, fetched after each
+    # passage and shown over the box to take with a click (Setup → About;
+    # gui/choices_row.py). For players who write a word or two a turn: in the
+    # published logs of real players' scenario play, half of the setups ask
+    # the model to offer options (Dec 2026). Off by default: it is one more
+    # short call a turn on the story model, the author's to try.
+    offer_choices: bool = False
     # How the lore's entries are chosen each turn: SealedLore's own ways
     # (Settings → Lore), or exactly as SillyTavern fires a lorebook's, with
     # its own settings (engine/tavern_firing.py; the Lore page).

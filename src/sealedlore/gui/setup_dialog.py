@@ -22,6 +22,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -108,6 +109,13 @@ WRITTEN = {
     "chat_prompt",
     "chat_tail",
 }
+# Setup → About's choices after each passage (StoryDefaults.offer_choices).
+OFFER_CHOICES_LABEL = "Offer choices after each passage"
+OFFER_CHOICES_HINT = (
+    "After each passage, a few things your character might do next appear over the box: click "
+    "one to put it there, change it if you like, and send it. Asked of the story's model, one "
+    "short call a turn; nothing is sent for you."
+)
 # Setup → About's {{user}} and {{char}} (engine/placeholders.py).
 PLACEHOLDER_FIRST_PLAYED = "Whoever you play when it begins"
 PLACEHOLDER_NOBODY = "Nobody (“the character”)"
@@ -638,6 +646,10 @@ class SetupDialog(QDialog):
         )
         form.addRow(ROUND_ORDER_LABEL, self.round_order)
         form.addRow(self._round_hint)
+        self.offer_choices = QCheckBox(OFFER_CHOICES_LABEL)
+        self.offer_choices.setChecked(self.story.defaults.offer_choices)
+        form.addRow("Choices", self.offer_choices)
+        form.addRow(_hint(OFFER_CHOICES_HINT))
         self._about_form = form
         self._sync_round_order()
         self.picture_style = PictureStyleField(
@@ -1063,6 +1075,7 @@ class SetupDialog(QDialog):
         story.defaults.agency_mode = self.agency.currentData()
         story.defaults.world_activity = self.world_activity.currentData()
         story.defaults.round_order = self.round_order.currentData()
+        story.defaults.offer_choices = self.offer_choices.isChecked()
         story.style = self.style
         story.picture_style, story.image_style = self.picture_style.value()
         story.private_prompt.mode = self.private_mode.currentData()

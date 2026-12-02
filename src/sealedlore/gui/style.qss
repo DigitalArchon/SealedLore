@@ -768,6 +768,11 @@ QPushButton {
   color: @text;
 }
 
+/* Choices over the box (gui/choices_row.py): each reads as a line of text. */
+QPushButton#choiceButton {
+    text-align: left;
+}
+
 QPushButton:focus {
   border-color: @hover_border_accent;
 }

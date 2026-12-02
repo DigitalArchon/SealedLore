@@ -207,14 +207,19 @@ class RetakesWindow:
         self._start_suggesting(show)
 
     def _start_suggesting(
-        self, done: Callable[[list[str] | None], None], *, dialog: bool = True
+        self,
+        done: Callable[[list[str] | None], None],
+        *,
+        dialog: bool = True,
+        background: bool = False,
     ) -> None:
         """The job that asks for suggestions, and `done` with what it brought
         once it is in: None when nothing came (stopped, failed) or another
         story is open by then. The caller has checked it may be asked.
         `dialog`: the desktop's progress dialog while it runs; a phone's
         asking (gui/window_phone.py) opens no dialog there. The options are
-        handed to `done` and kept nowhere."""
+        handed to `done` and kept nowhere. `background`: the choices after a
+        passage, asked while the author may already be typing (`_start`)."""
         session = self.session
         session.provider = self._current_provider()
         made: dict[str, list[str]] = {}
@@ -230,8 +235,59 @@ class RetakesWindow:
             job,
             streaming=False,
             busy_text=SUGGESTING[self.in_chat] if dialog else None,
-            job="Suggesting a turn",
+            job="Offering choices" if background else "Suggesting a turn",
+            background=background,
         )
+
+    # --- Choices after each passage (Setup → About) -----------------------------
+
+    def _choices_due(self, result) -> bool:
+        """After a job: whether a story that offers choices should have them
+        for the passage just written. Not after a Question, a stopped or
+        refused passage, in a chat, or with nobody played."""
+        session = self.session
+        return bool(
+            session is not None
+            and session.story.defaults.offer_choices
+            and not self.in_chat
+            and self._streaming_job
+            and not self._asking
+            and result is not None
+            and result is not self._result_before
+            and result.node is not None
+            and not result.stopped_early
+            and not result.refused
+            and not self._close_when_idle
+            and session.can_suggest()
+        )
+
+    def _offer_choices(self) -> None:
+        """The choices, asked in the background: the box stays open, and
+        they show over it once in, unless the story has moved on meanwhile."""
+        session = self.session
+        if session is None or self._busy or session.tee_block:
+            return
+        leaf = session.story.active_leaf_id
+        session.provider = self._current_provider()
+
+        def show(options: list[str] | None) -> None:
+            if options and self.session is session and session.story.active_leaf_id == leaf:
+                self.composer.choices.set_choices(options)
+
+        self._start_suggesting(show, dialog=False, background=True)
+
+    def _take_choice(self, text: str) -> None:
+        """A choice clicked: into the box, as a suggestion is. Another choice
+        clicked over one taken a moment ago replaces it without asking."""
+        composer = self.composer
+        typed = composer.input.toPlainText().strip()
+        if typed and typed not in composer.choices.options():
+            self._take_suggestion(text)
+            return
+        if not composer.input.isEnabled():
+            self._take_suggestion(text)
+            return
+        composer.take_suggestion(text)
 
     def _show_suggestions(self, options: list[str]) -> None:
         """The options in a menu at the Suggest… button (at the box, if the

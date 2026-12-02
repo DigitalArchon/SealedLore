@@ -597,6 +597,7 @@ class MainWindow(
         self.composer.regenerate_requested.connect(self.regenerate)
         self.composer.continue_requested.connect(self.continue_passage)
         self.composer.suggest_requested.connect(self.suggest_turn)
+        self.composer.choice_chosen.connect(self._take_choice)
         self.composer.held_character_changed.connect(self._on_held_changed)
         self.composer.set_more(self.config.composer_more)
         self.composer.more_toggled.connect(self._keep_composer_more)
@@ -2054,6 +2055,7 @@ class MainWindow(
             self.session.close(wait_seconds=0)
             self.session.save()
         self.session = None
+        self.composer.choices.clear()
         self._sync_answers_action()
         # Its messages' drawings go with it (a memory-only chat's words
         # mustn't stay in the process after it), and its pictures as shown.
@@ -2466,6 +2468,8 @@ class MainWindow(
         # Length and outcome stick from turn to turn, but not from one story
         # to the next: this story's defaults are its own.
         self.composer.reset_turn_shape()
+        # Choices offered were the last story's.
+        self.composer.choices.clear()
         # Nor who speaks: kept, a chat's Narration (or a character the next
         # story hasn't) opened the story as "Playing John / Speaking as
         # Narration" (the mode audit, Oct 29 2026). Emptied, as Close story
@@ -4244,6 +4248,7 @@ class MainWindow(
         continuing: str | None = None,
         revising: str | None = None,
         progress: bool = False,
+        background: bool = False,
     ) -> None:
         """Run a job on the worker thread.
 
@@ -4255,7 +4260,10 @@ class MainWindow(
         writes more of, which streams onto its end; `revising` the passage it
         writes again with a change, which a phone shows written in that
         passage's place. `progress`: the job's notices say how far it has
-        got, in its progress dialog (a plot being written).
+        got, in its progress dialog (a plot being written). `background`: a
+        job the author shouldn't wait on (the choices after a passage): the
+        box stays open, a turn sent meanwhile waits for it as for a passage's
+        reads, and a failure is said in the status bar, not a dialog.
         """
         # What was typed on the pages is in the story already: saved before
         # the worker becomes its only writer.
@@ -4300,7 +4308,11 @@ class MainWindow(
         # job's start says so, and the page shows Stop from the first word.
         # Set after, the page kept Send until the passage was in.
         self._busy = True
-        self._background = False
+        self._background = background
+        self._quiet_job = background
+        if streaming and not background:
+            # Choices offered for the passage this job answers or rewrites.
+            self.composer.choices.clear()
         self._phone_job_started(
             worker,
             streaming=streaming,
@@ -4391,6 +4403,9 @@ class MainWindow(
         if failed is None:
             return
         title = f"{self._job_name} failed"
+        if getattr(self, "_quiet_job", False):
+            self.statusBar().showMessage(f"{title}: {failed}", 10000)
+            return
         if returned:
             failed += (
                 f"\n\nYour {'message' if self.in_chat else 'turn'} is back in the composer, "
@@ -4695,6 +4710,8 @@ class MainWindow(
         if self._queued is not None:
             # After the thread has let go of the job, not inside its signal.
             QTimer.singleShot(0, self, self._run_queued)
+        elif self._choices_due(result):
+            QTimer.singleShot(0, self, self._offer_choices)
 
     # --- panels ------------------------------------------------------------
 
