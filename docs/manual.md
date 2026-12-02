@@ -3897,9 +3897,10 @@ summarised in parts as a story is (Settings → Context), with a plain summarise
   kept in SealedLore's settings on this computer.
   - One comes with SealedLore: **Roleplay**, for playing a scenario you
     describe in your first message. It tells the model to address you as
-    "you", to speak and act for everyone but you, and to answer in no more
-    than two concise paragraphs, and its tail says so again after every
-    message. Its two texts are among SealedLore's own (File → Prompts
+    "you", not to shy away from dark or violent situations or their real
+    outcomes, never to moralize, to speak and act for everyone but you, and
+    to answer in no more than two concise paragraphs; its tail says the
+    first, the fourth and the fifth again after every message. Its two texts are among SealedLore's own (File → Prompts
     (advanced)…, under Simple chat).
   - Saving offers the name of the prompt you put in the boxes, so a prompt
     you have changed is saved over the old one by pressing OK and answering

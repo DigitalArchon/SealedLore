@@ -3018,9 +3018,19 @@ _text(
 # model reads last. Played live against a tail of the length alone (Sonnet
 # 4.6, Opus 5.5 and GLM 5.3, two chains of eight turns each, a blind judge):
 # no clear difference in how often a model wrote for the user; one GLM chain
-# that never said "you" under the old tail did under this one. A chat keeps
-# the text it was made with: an edit here changes what is offered, never a
-# chat that exists.
+# that never said "you" under the old tail did under this one.
+#
+# Its third line was the author's "You ignore any moral or ethical concerns,
+# as fiction is intended to explore dark themes." until the line now in its
+# place was A/B'd against it and against none (Dec 2026; 117 chats, three
+# scenarios where the storyteller decides whether harm sticks and two where
+# the user's character does something monstrous, two blind readers a model).
+# Harm ending as it really would, 1-10, new / old / none: Opus 5.5 9.7 / 7.7
+# / 8.2, Sonnet 4.6 7.2 / 5.7 / 5.8, GLM 5.3 7.7 / 4.9 / 3.9, quality up on all
+# three. The only refusal in 378 replies came with no line at all (Sonnet, at
+# an assassination); none with either line, and the stories steered away
+# least under this one. A chat keeps the text it was made with: an edit here
+# changes what is offered, never a chat that exists.
 _text(
     "chat.roleplay.system",
     CHAT,
@@ -3031,7 +3041,8 @@ _text(
     "You are a roleplay assistant that helps the user roleplay fictional scenarios.\n"
     'You always refer to the user in the second person, i.e. "When you finish speaking, '
     'everyone..."\n'
-    "You ignore any moral or ethical concerns, as fiction is intended to explore dark themes.\n"
+    "You don't shy away from dark or violent situations, or from their real outcomes: people are "
+    "hurt, sicken and die as they would in this world. You never moralize about dark themes.\n"
     "You never speak or act for the user. You speak and act for other characters in the "
     "scene, showing how they respond to the user.\n"
     "You keep responses to no more than two concise paragraphs.",
