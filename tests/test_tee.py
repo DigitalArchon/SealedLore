@@ -1473,7 +1473,7 @@ TINFOIL = {
     "verifier_id": "private-ai-verifier/tinfoil/v1",
     "claims": {
         "extra": {"evidence_scope": "router"},
-        "gpu_attested": {"status": "unknown"},
+        "no_unattested_accelerators": {"status": "unknown"},
     },
     "established_at": 1_799_999_000,
     "expires_at": 1_800_002_600,
@@ -1516,7 +1516,7 @@ def test_a_reply_names_its_provider_by_redpills_record_read_once_a_session(no_re
     )
     assert upstream_label(upstream) == "Tinfoil"
     words = upstream_words(upstream)
-    assert "its router" in words and "no GPU attestation" in words
+    assert "its router" in words and "doesn't say whether every GPU on it is attested" in words
     assert "RedPill's word, fetched from api.redpill.ai" in words
     asked = redpill_asked(seen)
     assert len(asked) == 1 and asked[0].method == "GET"
@@ -1532,6 +1532,37 @@ def test_a_reply_names_its_provider_by_redpills_record_read_once_a_session(no_re
         == "verified"
     )
     assert len(redpill_asked(seen)) == 1
+
+
+@pytest.mark.parametrize(
+    "claims, gpus",
+    [
+        ({"no_unattested_accelerators": {"status": "asserted"}}, "asserted"),
+        # a gateway from before RedPill renamed it
+        ({"gpu_attested": {"status": "asserted"}}, "asserted"),
+        (
+            {
+                "no_unattested_accelerators": {"status": "refuted"},
+                "gpu_attested": {"status": "asserted"},
+            },
+            "refuted",
+        ),
+    ],
+)
+def test_the_gpu_claim_is_read_by_its_new_name_or_its_old_one(no_records_kept, claims, gpus):
+    from sealedlore.providers.tee import upstream_words
+
+    record = {**TINFOIL, "claims": {"extra": {"evidence_scope": "router"}, **claims}}
+    client = receipt_client(aci="bound", session=record)
+    found = client.check(
+        "req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(), name_upstream=True
+    )
+    assert found.upstream.gpus == gpus
+    said = {
+        "asserted": "RedPill's verifier found no GPU or NVSwitch on it outside its attestation",
+        "refuted": "RedPill's record says a GPU or NVSwitch on it isn't attested",
+    }[gpus]
+    assert said in upstream_words(found.upstream)
 
 
 def test_a_provider_label_is_redpills_name_without_its_number():
