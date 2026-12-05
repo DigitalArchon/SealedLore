@@ -32,7 +32,8 @@ class TeeUpstream(BaseModel):
     name: str = ""
     # The verifier RedPill's gateway checked that machine with, what it
     # vouched for ("model_instance", "router", "near-ai-gateway"), and what
-    # RedPill says of its GPUs ("asserted", "unknown").
+    # RedPill says of its GPUs ("asserted": none attached is outside its
+    # attestation; "refuted"; "unknown").
     verifier: str = ""
     scope: str = ""
     gpus: str = ""

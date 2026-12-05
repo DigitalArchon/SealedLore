@@ -410,8 +410,9 @@ def upstream_words(upstream: TeeUpstream) -> str:
         else "it"
     )
     gpus = {
-        "asserted": "RedPill's verifier checked its GPUs",
-        "unknown": "RedPill's record has no GPU attestation",
+        "asserted": "RedPill's verifier found no GPU or NVSwitch on it outside its attestation",
+        "refuted": "RedPill's record says a GPU or NVSwitch on it isn't attested",
+        "unknown": "RedPill's record doesn't say whether every GPU on it is attested",
     }.get(upstream.gpus, "")
     model = f" (as {upstream.model})" if upstream.model else ""
     return (
@@ -459,7 +460,10 @@ def _session_record(client: httpx.Client, session_id: str) -> _Record:
         raise ProviderError("the record api.redpill.ai sent isn't the one the receipt names")
     claims = record.get("claims") if isinstance(record.get("claims"), dict) else {}
     extra = claims.get("extra") if isinstance(claims.get("extra"), dict) else {}
-    gpus = claims.get("gpu_attested") if isinstance(claims.get("gpu_attested"), dict) else {}
+    # That no GPU or NVSwitch on it is outside its attestation; gateways before
+    # RedPill renamed it call it gpu_attested.
+    gpus = claims.get("no_unattested_accelerators", claims.get("gpu_attested"))
+    gpus = gpus if isinstance(gpus, dict) else {}
     established, expires = record.get("established_at"), record.get("expires_at")
     found = _Record(
         name=relay_said(str(record.get("upstream_name") or ""), 60),
