@@ -86,6 +86,59 @@ def test_a_part_nobody_can_see_is_noted_and_a_bad_swap_is_an_error():
     assert not bad.ok and any("`swap` should be yes or no" in p.message for p in bad.problems)
 
 
+GENDERED = """---
+title: Words for a part
+---
+
+# World
+Elena keeps the clinic. She has no rifle. Marcus says he trusts Elena.
+
+# Characters
+
+## John
+- role: player
+
+A former soldier. Elena patched him up once.
+
+## Elena Ruiz
+- role: supporting
+- swap: yes
+
+A medic.
+
+## Marcus Webb
+- role: supporting
+
+The town's leader.
+
+# Facts
+- elena: in town (in town, gone) — where Elena Ruiz is and what became of her
+
+# Events
+
+## The broadcast
+- tell: It gives John a direction, and gives Elena the certainty that he is looking.
+"""
+
+
+def test_a_he_or_she_beside_a_part_a_player_may_swap_is_noted():
+    """The name changes for whoever plays the part, the word doesn't: the
+    importer says where to write "they" or the name (the author, Dec 10
+    2026). A sentence naming someone nobody swaps is left alone, as are the
+    characters' own cards."""
+    parsed = parse_plot_markdown(GENDERED)
+    notes = [p.message for p in parsed.problems if "a part a player may swap" in p.message]
+    assert parsed.ok and not any(p.error for p in parsed.problems)
+    assert len(notes) == 3, notes
+    # The sentence after the one naming her.
+    assert notes[0].startswith("“She has no rifle.” says “She” beside Elena Ruiz")
+    # A fact's line on its own.
+    assert "says “her” beside Elena Ruiz" in notes[1]
+    # Both parts a sentence names.
+    assert "beside John or Elena Ruiz" in notes[2]
+    assert not any("Marcus" in note or "patched" in note for note in notes)
+
+
 def test_the_file_reads_and_writes_as_it_was():
     document = read_plot_document(FILE).document
     by_name = {c.name: c for c in document.characters}

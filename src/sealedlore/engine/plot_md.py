@@ -16,7 +16,7 @@ from typing import Literal, get_args
 
 from sealedlore.engine.chronicle import time_of_day_minutes
 from sealedlore.engine.picture_styles import read_style
-from sealedlore.engine.plot_lint import hidden_named
+from sealedlore.engine.plot_lint import gendered_near, hidden_named
 from sealedlore.engine.validators import name_forms
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
@@ -327,6 +327,41 @@ class _Block:
             parts.append(f"{'#' * child.level} {child.title}")
             parts.append(child.text())
         return _prose([(0, part) for part in parts])
+
+
+def _paragraphs(block: _Block) -> list[tuple[int, str]]:
+    """A section's text as paragraphs, each with the line it begins on; a
+    list item (`- …`) is a paragraph of its own."""
+    found: list[tuple[int, str]] = []
+    current: list[str] = []
+    start = 0
+
+    def close() -> None:
+        if current:
+            found.append((start, " ".join(current)))
+            current.clear()
+
+    def walk(part: _Block) -> None:
+        nonlocal start
+        for line, text in part.lines:
+            stripped = text.strip()
+            if not stripped or stripped.startswith("- "):
+                close()
+            if not stripped:
+                continue
+            if not current:
+                start = line
+            current.append(stripped)
+        close()
+        for child in part.children:
+            walk(child)
+
+    walk(block)
+    return found
+
+
+def _clip(sentence: str, most: int = 90) -> str:
+    return sentence if len(sentence) <= most else sentence[: most - 1].rstrip() + "…"
 
 
 @dataclass
@@ -1217,6 +1252,31 @@ class _Parser:
         scene.situation = values.get("situation", (0, ""))[1] or None
         return found.prose, mode
 
+    def gendered_parts(
+        self, sections: dict[str, _Block], cast: list[Character], supporting: list[Character]
+    ) -> None:
+        """A he or she in a sentence naming a part a player may swap for their
+        own character: noted, since whoever plays it the name changes and the
+        word doesn't (the author, Dec 10 2026: write "they" for such a part).
+        Characters' cards are left out: a he or she in one is nearly always
+        that card's own character; so is a sentence naming someone nobody
+        swaps, whose word it most likely is."""
+        people = [c for c in cast if c.swaps()]
+        people += [c for c in supporting if c.swaps(supporting=True)]
+        if not people:
+            return
+        others = [c for c in (*cast, *supporting) if c not in people]
+        for name, block in sections.items():
+            if name == "characters":
+                continue
+            for line, paragraph in _paragraphs(block):
+                for name, word, sentence in gendered_near(paragraph, people, others):
+                    self.note(
+                        line,
+                        f"“{_clip(sentence)}” says “{word}” beside {name}, a part a player may "
+                        "swap for a character of their own: write “they” or the name.",
+                    )
+
     def storyteller_notes(
         self,
         block: _Block | None,
@@ -1335,6 +1395,7 @@ class _Parser:
             )
         titles = [entry.title for entry in lore]
         self.names_like_places(cast + supporting, titles)
+        self.gendered_parts(sections, cast, supporting)
         notes = self.storyteller_notes(
             sections.get("storyteller"),
             cast + supporting,

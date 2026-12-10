@@ -129,7 +129,7 @@ A series of caves in the hills near Hellsville. There is not much there.
 # Facts
 
 - hellsville: standing (standing, under attack, saved, fallen) [watch] — the state of the town. Saved only if an attack on it is beaten off; fallen once the dead overrun it
-- elena: in hellsville (in hellsville, fleeing east, with the player, dead) — where Elena Ruiz is and what became of her
+- elena: in hellsville (in hellsville, fleeing east, with the player, dead) — where Elena Ruiz is, and whether Elena Ruiz is still alive
 - has_companions: no [watch] — yes once another living person (not an animal) has joined the player's character to travel on with them or to live alongside them, as a party or a place in a community; meeting someone, talking with them, sharing a meal or being shown the way is not enough; no if they are alone again
 
 # Timeline
@@ -153,7 +153,7 @@ A horde of the dead descends on Hellsville.
 ### The player's character has been, but is away
 - requires: visited Hellsville, at != Hellsville
 - brings: Elena Ruiz
-- tell: Elena Ruiz, fleeing east from Hellsville, crosses the player's character's path, frightened and exhausted. She tells them the town is under attack. If they go back at once they can still help hold it; if they don't, it falls.
+- tell: Elena Ruiz, fleeing east from Hellsville, crosses the player's character's path, frightened and exhausted, and tells them the town is under attack. If they go back at once they can still help hold it; if they don't, it falls.
 - sets: hellsville = under attack, elena = fleeing east
 
 ### The player's character has never been

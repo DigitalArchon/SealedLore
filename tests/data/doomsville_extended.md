@@ -44,7 +44,7 @@ John and Jane are on opposite sides of something nobody crosses.
 ## How to tell it
 
 The story lives in the gap between two people who each think the other may be
-dead. Hellsville's people should find Jane as strange as she finds them. John's
+dead. Hellsville's people should find Jane as strange as Jane finds them. John's
 sections have a different texture: slower, colder, the perspective of someone
 who has seen a great deal and is now seeing something new. Make regular, brief
 use of other characters' inner lives: what they notice, and what they feel but
@@ -53,7 +53,7 @@ do not say.
 # Opening
 - location: The east gate of Hellsville, in sight of the watchtower
 - time: Mid-morning, deep winter
-- situation: Jane has just reached the gate on foot, injured and alone. The gate guards have rifles on her. The river crossing behind her is gone.
+- situation: Jane has just reached the gate on foot, injured and alone. The gate guards have rifles on Jane. The river crossing behind Jane is gone.
 
 Open on two scenes in close alternation before they collide.
 
@@ -65,7 +65,7 @@ does; Jane and the truck are on the south.
 Then: Hellsville's gate. Constable Hollis is on the watchtower with Frank Hale.
 They see a figure stumbling out of the tree line, and a truck behind her with
 its bonnet steaming. End the passage the moment Jane's vision clears enough to
-take in where she is: leave her next action entirely to the author.
+take in where Jane is: leave Jane's next action entirely to the author.
 
 # Characters
 
@@ -291,7 +291,7 @@ has not said so.
 # Facts
 
 - john: at the camp (at the camp, in the belt, at the tower, at hellsville) — where John Carver's search has got to, whichever character the author is holding
-- john_bearing: no — yes once John has a direction to Jane he can follow
+- john_bearing: no — yes once John has a direction to Jane that John can follow
 - truck: safe (safe, stolen) — whether Jane's truck has been stolen from the town
 - hellsville: standing (standing, under attack, fallen) [watched] — the state of the town; fallen once the dead overrun it
 
@@ -302,7 +302,7 @@ has not said so.
 
 John goes before the Camp's council. It will not send a search party into the
 Belt on no evidence at all: the Belt is too dangerous and every rifle is needed
-on the palisade. John may go himself, with the council's blessing and nothing
+on the palisade. John may go alone, with the council's blessing and nothing
 else. If the author is with Jane, show it as a cutaway.
 
 ## A guide across the Belt
@@ -337,7 +337,7 @@ John, show it as a cutaway to Hellsville.
 ## The broken broadcast
 - when: day 12
 - lead-in: yes
-- tell: For a few seconds a voice comes through the static on both sides of the Belt — Jane's on the Camp's set, John's on Hellsville's — faint but unmistakable. It gives John a direction, and gives Jane the certainty that he is looking. Show it from whichever side the author is on; the other side may be a brief cutaway.
+- tell: For a few seconds a voice comes through the static on both sides of the Belt — Jane's on the Camp's set, John's on Hellsville's — faint but unmistakable. It gives John a direction, and gives Jane the certainty that John is looking. Show it from whichever side the author is on; the other side may be a brief cutaway.
 - sets: john_bearing = yes
 - aftermath: John and Jane have each heard the other over the radio. John knows which way to go.
 
@@ -379,8 +379,8 @@ The broadcast was not as private as they thought.
 - must happen: yes
 - reveals: The Relay Tower
 - sets: john = at the tower
-- trigger: John follows his bearing deeper into the Belt — or, if the author is with Jane, the story has a lull for a cutaway.
-- tell: The bearing leads John to the Relay Tower, a ruined radio mast on the only high ground in the Belt. From its platform he can see Hellsville's smoke. If the author is with Jane, show it as a cutaway.
+- trigger: John follows the bearing deeper into the Belt — or, if the author is with Jane, the story has a lull for a cutaway.
+- tell: The bearing leads John to the Relay Tower, a ruined radio mast on the only high ground in the Belt. From its platform John can see Hellsville's smoke. If the author is with Jane, show it as a cutaway.
 - aftermath: John has found the Relay Tower, a ruined mast in the Belt within sight of Hellsville.
 
 ## Across the river

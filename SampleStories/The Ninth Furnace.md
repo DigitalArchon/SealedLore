@@ -44,7 +44,7 @@ take others with them.
 - situation: Maren and Calix have just reached the cult's waystation on the bank of a river of fire, and a procession of cultists is coming down the road.
 
 Sister Maren Vey and Calix the Unbound, the living knight and the damned thief
-she has paid in promises to guide her, arrive together at the Pilgrims' Rest, a
+paid in promises to be the knight's guide, arrive together at the Pilgrims' Rest, a
 walled cult waystation of black stone beside a river of lava, hot wind full of
 ash, as the drums of a cult procession sound on the road behind them.
 

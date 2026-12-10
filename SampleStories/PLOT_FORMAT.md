@@ -132,7 +132,16 @@ yes`, which is how a best friend or a love interest becomes the player's
 own. `part:` is what the player is told when choosing: who this character is
 to theirs ("your closest friend"), never what will happen to them. A hidden
 character may be swappable too: until the event that brings them in, the
-player sees only the part.
+player sees only the part. Before the story starts the player may give each
+character they swapped in a backstory for this story, how they came to be in
+this world and in the part, written by them or drafted by the AI from the
+character's card, the world and the opening (never the plot).
+
+Speak of a swappable character as "they" or by name, in the world, the
+opening, the notes, the lore and the plot: the name changes for whoever plays
+the part, but a "she" stays a "she". The importer notes a he or she in a
+sentence that names one (or follows a sentence that does), unless it also
+names someone who can't be swapped, whose word it probably is.
 
 Names are matched by their *parts* when the scene read and the supporting
 cards look for who a passage mentions. The importer warns when two

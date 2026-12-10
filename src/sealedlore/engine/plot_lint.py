@@ -15,6 +15,12 @@ writes is sent back to be put right when it fails it (engine/plot_draft.py).
 The storyteller's notes (a plot file's `# Storyteller's notes`) are sent from
 the first passage, so a hidden name in them is early whatever the events say:
 `hidden_named`, which the importer notes (engine/plot_md.py).
+
+A part a player may swap for a character of their own is better spoken of as
+"they" or by name: whoever plays it, the name is changed for theirs, but a
+"she" stays a "she" (the author, Dec 10 2026). `gendered_near` finds the
+sentences that name such a part with a he or she in them, which the importer
+notes.
 Pure.
 """
 
@@ -213,4 +219,29 @@ def named_too_early(
             found += [
                 TooEarly(event.title, way, name, entry) for name, entry in named(text, allowed)
             ]
+    return found
+
+
+_GENDERED = re.compile(r"\b(?:she|her|hers|herself|he|him|his|himself)\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.!?…])[\"”’)]*\s+")
+
+
+def gendered_near(
+    text: str, people: Sequence[Character], others: Sequence[Character] = ()
+) -> list[tuple[str, str, str]]:
+    """Each sentence of `text` with a he or she in it that names one of
+    `people` (the parts a player may swap), or follows a sentence that does:
+    (their names, "John or Jane", the word, the sentence). Where either sentence also names
+    one of `others` (the characters nobody swaps), the word is most likely
+    theirs, and nothing is found. What is found is said as a "may"."""
+    found = []
+    before = ""
+    for sentence in _SENTENCE_END.split(text):
+        word = _GENDERED.search(sentence)
+        if word is not None:
+            near = f"{before} {sentence}"
+            named = [p.name for p in people if mentions(near, p)]
+            if named and not any(mentions(near, other) for other in others):
+                found.append((" or ".join(named), word.group(0), " ".join(sentence.split())))
+        before = sentence
     return found

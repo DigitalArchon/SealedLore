@@ -430,7 +430,7 @@ def test_the_storytellers_notes_are_a_section_of_prose_imported_unread():
     read them (Setup keeps them unread until asked)."""
     written = (
         "The harbour master is in the smugglers' pay,\nand has been for years.\n\n"
-        "## What they hide\n\nMara Quill owes him money."
+        "## What they hide\n\nMara Quill owes the harbour master money."
     )
     parsed = parse_plot_markdown(NOTED.format(notes=written))
     assert parsed.ok and parsed.problems == []
@@ -438,7 +438,7 @@ def test_the_storytellers_notes_are_a_section_of_prose_imported_unread():
     # As prose is read anywhere in a file: a wrapped line joins the one before.
     assert scenario.storyteller_notes == (
         "The harbour master is in the smugglers' pay, and has been for years.\n\n"
-        "## What they hide\nMara Quill owes him money."
+        "## What they hide\nMara Quill owes the harbour master money."
     )
     assert scenario.storyteller_notes_by == "model"
     # Never lore: nothing to reveal, nowhere to be, no keywords to wake it.

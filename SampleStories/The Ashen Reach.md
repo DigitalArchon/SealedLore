@@ -207,7 +207,7 @@ The cruiser's deadline expires.
 
 ### The Choir is silenced
 - requires: choir = silenced
-- tell: The cruiser hails one last time. If the investigator, or someone with his seal, declares the world clean and gives proof the taint is gone, the guns stay cold and the Verdict breaks orbit. Write the long, silent wait for the answer.
+- tell: The cruiser hails one last time. If the investigator, or someone carrying the investigator's seal, declares the world clean and gives proof the taint is gone, the guns stay cold and the Verdict breaks orbit. Write the long, silent wait for the answer.
 - sets: sanction = called off
 
 ### The Choir still sings

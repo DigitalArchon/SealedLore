@@ -39,9 +39,9 @@ the street to stare up at the Engine tower, ticking in unison.
 - time: Evening, in the rain
 - situation: A wounded automaton has stumbled into the workshop with a message stamped on a brass card, and the Constabulary's whistles are close behind it.
 
-Professor Adelaide Quill is at her bench in the Gilded Gear, her cluttered
+Professor Adelaide Quill is at the bench in the Gilded Gear, a cluttered
 workshop on Tinker's Row, and Captain Silas Thorne has come in out of the rain
-for a compass she mended, when a damaged brass automaton staggers in through the
+for a compass the professor mended, when a damaged brass automaton staggers in through the
 door, leaking oil, presses a punched brass card into the nearest hand and says,
 in a voice like a music box winding down, "They mean to stop the Engine."
 

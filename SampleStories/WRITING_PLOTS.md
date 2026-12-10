@@ -323,16 +323,20 @@ event is seen or learned of, whichever way it went, on screen or off.
 ## Characters a player can swap for their own
 
 When a player puts their own character in a swappable one's place, the
-program renames every mention of the original and then checks the player's
-character against what the plot needs of the part, offering changes where
-they clash. Help it:
+program renames every mention of the original, and the player may give them a
+backstory for how they came to be in this world and in the part. Nothing else
+changes. Help it:
 
-- **Put what the plot relies on in the card**, where the check can read it:
-  "not a fighter: freezes when it comes to violence" on the friend who gets
-  hurt in an ambush. A need the plot leaves unsaid is one nobody can check.
+- **Write "they" or the name, never "she" or "he"**, wherever the story
+  speaks of a swappable character: "Elena tells them the town is under
+  attack", not "She tells them". The name becomes the player's character's;
+  a pronoun doesn't. The importer points out the ones it finds.
 - **Let events say what happens, not who the person is**: "Elena is taken
   from the clinic at night" holds for whoever plays Elena; "Elena, being
   frail, cannot fight off her captors" holds only for the original.
+- **Put the part's place at the start in the card**: what they are here,
+  where they live, whom they are tied to ("the town's doctor, who keeps the
+  clinic"). It is what a player's backstory is written to fit.
 - **Write the part for the player, without spoilers**: `part: your closest
   friend`, never `part: the friend who betrays you`.
 - **`swap: no` on whoever must stay as written**: a character whose history
