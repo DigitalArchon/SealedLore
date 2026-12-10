@@ -11,7 +11,7 @@ from __future__ import annotations
 from html import escape
 
 from sealedlore.gui import theme
-from sealedlore.models.config import KITANI_FREE_BUDGET, KITANI_STORY_MODEL, Config
+from sealedlore.models.config import KITANI_FREE_BUDGET, Config
 from sealedlore.providers.http import is_local
 
 NANO_GPT_URL = "https://nano-gpt.com/"
@@ -56,20 +56,19 @@ def welcome_html(missing: list[str], *, partly_set: bool, nothing_saved: bool = 
     def a(url: str, text: str) -> str:
         return f'<a href="{url}" style="color: {link};">{escape(text)}</a>'
 
-    story = escape(KITANI_STORY_MODEL)
     if nothing_saved:
         nano_start = "Press <b>Set up NanoGPT…</b> below (or File → Settings)."
         kitani_start = (
             "Press <b>Set up Kitani…</b> below. Kitani's address is filled in, and its "
-            f"free models on the <b>Models</b> page ({story} writes the story)."
+            "free models on the <b>Models</b> page."
         )
     else:
         nano_start = "Open <b>Settings</b> (the button below, or File → Settings)."
         kitani_start = (
             "In <b>Settings</b>, <b>Add Kitani</b> on the <b>Endpoints</b> page fills in "
             "its address; <b>Make default</b> plays on it. On the <b>Models</b> page "
-            f"choose {story} (free) as the <b>Story model</b>, and <b>Use recommended "
-            "models</b> fills in the rest."
+            "choose one of its free models as the <b>Story model</b> (<b>Choose</b> lists "
+            "them), and <b>Use recommended models</b> fills in the rest."
         )
     still = f"<p>Still missing: {escape(_listed(missing))}.</p>" if partly_set else ""
     return (
@@ -85,8 +84,8 @@ def welcome_html(missing: list[str], *, partly_set: bool, nothing_saved: bool = 
         "most NanoGPT website and API default route usage, including images and "
         "video. You get a 5% discount there, and the developer gets credit worth up "
         "to 10% of it, which helps support SealedLore.</p>"
-        "<p><b>Kitani</b> has a generous free tier for new users: open models, "
-        "including uncensored ones, with no card needed. Signing up through "
+        "<p><b>Kitani</b> has a generous free tier for new users, with some open "
+        "models and no card needed. Signing up through "
         f"SealedLore's {a(KITANI_REFERRAL_URL, 'referral link')} doubles the free "
         "requests from 200 to 400 a day; or sign up at "
         f"{a(KITANI_URL, 'kitani.ai')}. Its models aren't private: the computers "
@@ -112,8 +111,10 @@ def welcome_html(missing: list[str], *, partly_set: bool, nothing_saved: bool = 
         f"story a context budget of {KITANI_FREE_BUDGET:,} or less (Settings → "
         "Context, with the story open).</li>"
         "</ol>"
-        "<p>Any other OpenAI-compatible endpoint (OpenRouter, a local server) "
-        "works too: put its base URL on the Endpoints page instead. So does "
-        "Anthropic's own API, with an Anthropic key and "
-        "<b>https://api.anthropic.com</b> as the base URL.</p>"
+        "<p>If you use neither, set up any other service by hand in <b>Settings</b>, "
+        "on the <b>Endpoints</b> page: <b>Add Tinfoil</b> and <b>Add Chutes</b> fill in "
+        "their addresses, and any other OpenAI-compatible endpoint (OpenRouter, a local "
+        "server) takes its base URL there. So does Anthropic's own API, with an "
+        "Anthropic key and <b>https://api.anthropic.com</b> as the base URL. Then choose "
+        "its models on the <b>Models</b> page.</p>"
     )

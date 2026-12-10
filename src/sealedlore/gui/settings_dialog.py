@@ -87,6 +87,7 @@ from sealedlore.models.config import (
     RECOMMENDED_IMAGE_MODELS,
     RECOMMENDED_TEXT_MODELS,
     SEALED_APIS,
+    SERVICE_LABELS,
     SERVICE_MODELS,
     TINFOIL_BASE_URL,
     Config,
@@ -97,6 +98,7 @@ from sealedlore.models.config import (
     _same_host,
     chat_api,
     credentials,
+    endpoint_service,
     in_the_clear,
     is_loopback_host,
     key_origin,
@@ -742,6 +744,7 @@ class SettingsDialog(QDialog):
             self._loading_rows = False
         self.remove_endpoint.setEnabled(len(self._endpoints) > 1)
         self.make_default.setEnabled(self._selected != self._default_index)
+        self._sync_recommended_for()
 
     def _on_endpoint_row(self, row: int) -> None:
         if row < 0 or self._loading_rows:
@@ -763,6 +766,7 @@ class SettingsDialog(QDialog):
         if item is not None:
             item.setText(self._endpoint_row_text(self._selected))
         self._show_routes()
+        self._sync_recommended_for()
 
     def _carry_name(self) -> None:
         """A rename carries the Models page's references to the endpoint
@@ -1701,6 +1705,11 @@ class SettingsDialog(QDialog):
             "which costs far more. Nothing is saved until you press Save."
         )
         self.recommended.clicked.connect(self._fill_recommended)
+        # Says whose recommendations the button fills in: the current default
+        # endpoint's service (`_sync_recommended_for`, kept as endpoints change).
+        self.recommended_for = QLabel()
+        self.recommended_for.setObjectName("hintLabel")
+        self.recommended_for.setWordWrap(True)
         self.recommended_note = QLabel()
         self.recommended_note.setObjectName("hintLabel")
         self.recommended_note.setWordWrap(True)
@@ -1717,8 +1726,10 @@ class SettingsDialog(QDialog):
         row.addWidget(self.recommended)
         row.addWidget(self.speed_test)
         row.addStretch(1)
+        form.addRow(self.recommended_for)
         form.addRow(row)
         form.addRow(self.recommended_note)
+        self._sync_recommended_for()
 
         # Each role's route: which of NanoGPT's hosts serves its model.
         self._route_fields = {
@@ -1943,6 +1954,38 @@ class SettingsDialog(QDialog):
             return nano
         return next((p for p in endpoints if recommended_models(p.base_url, p.api)), None)
 
+    def _sync_recommended_for(self) -> None:
+        """The line over Use recommended models: whose recommendations it
+        fills in, as the endpoints stand now."""
+        if not hasattr(self, "recommended_for"):
+            return  # the Models page isn't built yet
+        default = self._default_endpoint()
+        endpoint = self._recommending_endpoint()
+        if endpoint is None:
+            text = (
+                f"Use recommended models has nothing for the default endpoint, {default.name}: "
+                "its recommendations are for NanoGPT, Tinfoil, Chutes and Kitani. Choose a "
+                "small, fast model for the scene and the plot with Choose."
+            )
+        else:
+            service = SERVICE_LABELS[endpoint_service(endpoint.base_url, endpoint.api)]
+            if endpoint.name == default.name:
+                which = (
+                    default.name
+                    if default.name.casefold() == service.casefold()
+                    else f"{default.name} ({service})"
+                )
+                text = (
+                    "Use recommended models fills in the models recommended for the default "
+                    f"endpoint, {which}."
+                )
+            else:
+                text = (
+                    f"The default endpoint, {default.name}, has no recommended models: Use "
+                    f"recommended models fills in {service}'s, on {endpoint.name}."
+                )
+        self.recommended_for.setText(text)
+
     def _fill_recommended(self) -> None:
         """Put the recommended model in each field it has one for: the models
         of the default endpoint's service (models/config.py SERVICE_MODELS),
@@ -1960,8 +2003,14 @@ class SettingsDialog(QDialog):
             )
             getattr(self, name).setText(ref)
             filled.append(ref)
+        where = ""
+        if endpoint is not None:
+            service = SERVICE_LABELS[endpoint_service(endpoint.base_url, endpoint.api)]
+            where = f"{service}'s recommended models"
+            if endpoint.name.casefold() != service.casefold():
+                where += f", for {endpoint.name}"
         self.recommended_note.setText(
-            "Filled in: " + ", ".join(filled) + ". Save to keep them."
+            f"Filled in {where}: " + ", ".join(filled) + ". Save to keep them."
             if found
             else "The recommendations are for NanoGPT, Tinfoil, Chutes and Kitani. On these "
             "endpoints, choose a small, fast model for the scene and plot with Choose"

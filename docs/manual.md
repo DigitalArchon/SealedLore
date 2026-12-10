@@ -444,7 +444,7 @@ proprietary ones among them, and the end-to-end encrypted private models for
 private scenes and chats; you pay for what you use. **Set up NanoGPT…** opens
 Settings on its address, with Claude Sonnet 4.6 as the story model, for your
 NanoGPT key. **Kitani** has a free tier for new users (an account with a
-verified email, no card): open models, including uncensored ones, 200
+verified email, no card) with some open models, 200
 requests a day, or 400 when you sign up through SealedLore's referral link,
 `https://kitani.ai/signup?ref=sealedlore`. **Set up Kitani…** opens Settings
 with Kitani's address (`https://api.kitani.ai/v1`) in NanoGPT's place and its
@@ -462,7 +462,9 @@ when the day's requests are used up, and SealedLore says which it may be. A
 turn takes about four requests (the passage, then the scene read, and in a
 story with a plot the clock read and often the plot's director), so 400 a day
 is about a hundred turns; the free tier also takes at most 20 requests a
-minute. Either way, any other endpoint can be added later.
+minute. If you use neither, set up any other service by hand in Settings →
+Endpoints (Add Tinfoil, Add Chutes, or any OpenAI-compatible address, or
+Anthropic's own API), and choose its models on the Models page.
 
 One SealedLore at a time uses a data folder, since each would save over the
 other's work: a second window on the same folder says SealedLore is already
@@ -964,8 +966,9 @@ Kitani starts with that service's own models for the story and the small
 calls (below), and so does an endpoint added with **Add Tinfoil**, **Add
 Chutes** or **Add Kitani**, for its story model.
 Settings → Models has **Use recommended models** to fill in the small calls'
-models on a setup you already have, for the default endpoint's service (else
-NanoGPT's); nothing changes until you press Save.
+models on a setup you already have, for the current default endpoint's service
+(the line above it names which; with none of the four, NanoGPT's); nothing
+changes until you press Save.
 
 | Service | Story and scene | Plot and lore |
 |---|---|---|

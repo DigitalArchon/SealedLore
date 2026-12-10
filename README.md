@@ -442,8 +442,8 @@ Windows offers weaker privacy on the machine itself (see
    NanoGPT website and API default route usage, including images and video.
    You get a 5% discount there, and the developer gets credit worth up to 10%
    of it. To try SealedLore for free, [Kitani](https://kitani.ai/) has a
-   generous free tier for new users: open models, including uncensored ones,
-   with no card needed; signing up through SealedLore's
+   generous free tier for new users, with some open models and no card
+   needed; signing up through SealedLore's
    [referral link](https://kitani.ai/signup?ref=sealedlore) doubles the free
    requests from 200 to 400 a day. Its models aren't private (the computers
    that run them can read what you send), and on the free tier Kitani first

@@ -841,6 +841,13 @@ SERVICE_MODELS: dict[str, dict[str, str]] = {
         "lore_model": KITANI_SMALL_MODEL,
     },
 }
+# How each is named to the author.
+SERVICE_LABELS = {
+    "nanogpt": "NanoGPT",
+    "tinfoil": "Tinfoil",
+    "chutes": "Chutes",
+    "kitani": "Kitani",
+}
 KITANI_DOMAIN = "kitani.ai"
 
 

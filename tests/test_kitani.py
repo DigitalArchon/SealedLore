@@ -47,6 +47,9 @@ def test_the_welcome_offers_both_services_with_what_each_is_for():
     assert "free tier" in text[kitani:] and "from 200 to 400 a day" in text
     assert "aren't private" in text, "Kitani's models are said to be readable"
     assert "OpenAI for a content check" in text, "the free tier's moderation is said"
+    # The models' own names may say it, but never the welcome (the author's call).
+    assert "uncensored" not in text.lower()
+    assert "Add Tinfoil" in text and "Add Chutes" in text, "others are set up by hand"
     assert f"{KITANI_FREE_BUDGET:,}" in text and "32,768" in text
     assert "<b>Set up Kitani…</b>" in text and "<b>Set up NanoGPT…</b>" in text
 

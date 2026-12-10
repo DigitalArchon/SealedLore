@@ -173,3 +173,45 @@ def test_a_preset_endpoint_asks_only_for_its_key(app):
     assert "Give it its key" in dialog.endpoints_note.text()
     dialog.add_endpoint.click()
     assert "a name, its address and its key" in dialog.endpoints_note.text()
+
+
+def test_use_recommended_says_whose_models_it_fills_in(app):
+    """The line over the button names the default endpoint and its service,
+    and follows Make default."""
+    config = _saved(
+        ProviderConfig(name="Main", base_url=DEFAULT_BASE_URL, api_key="n"),
+        ProviderConfig(name="Kit", base_url=KITANI_BASE_URL, api_key="k"),
+    )
+    dialog = SettingsDialog(config, None)
+    assert "default endpoint, Main (NanoGPT)" in dialog.recommended_for.text()
+    dialog.endpoint_list.setCurrentRow(1)
+    dialog._make_default()
+    assert "default endpoint, Kit (Kitani)" in dialog.recommended_for.text()
+    dialog._fill_recommended()
+    assert dialog.recommended_note.text().startswith(
+        "Filled in Kitani's recommended models, for Kit:"
+    )
+
+
+def test_with_no_service_of_its_own_the_line_says_whose_it_uses(app):
+    config = _saved(
+        ProviderConfig(name="Local", base_url="https://llm.example.com/v1", api_key="l"),
+        ProviderConfig(name="Main", base_url=DEFAULT_BASE_URL, api_key="n"),
+    )
+    dialog = SettingsDialog(config, None)
+    assert "Local, has no recommended models" in dialog.recommended_for.text()
+    assert "NanoGPT's, on Main" in dialog.recommended_for.text()
+    alone = SettingsDialog(
+        _saved(ProviderConfig(name="Local", base_url="https://llm.example.com/v1")), None
+    )
+    assert "has nothing for the default endpoint, Local" in alone.recommended_for.text()
+
+
+def test_an_endpoint_named_for_its_service_is_named_once(app):
+    config = _saved(
+        ProviderConfig(name="Tinfoil", base_url=TINFOIL_BASE_URL, api="tinfoil", api_key="t")
+    )
+    dialog = SettingsDialog(config, None)
+    assert dialog.recommended_for.text().endswith("the default endpoint, Tinfoil.")
+    dialog._fill_recommended()
+    assert dialog.recommended_note.text().startswith("Filled in Tinfoil's recommended models:")
