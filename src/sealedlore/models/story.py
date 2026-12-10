@@ -295,6 +295,12 @@ class Story(BaseModel):
     # Characters the player put their own in place of at the start
     # (engine/swap.py), in the order swapped.
     swaps: list[Swap] = Field(default_factory=list)
+    # The plot's texts as written with placeholders for the parts a player
+    # may swap (`{Elena}`, `{Elena:they}`: engine/part_words.py), by the
+    # text's key (engine/swap.py `story_texts`); the texts themselves are
+    # filled for whoever plays each part, and filled again from these at a
+    # swap. One the story has changed since it was filled is no longer used.
+    part_templates: dict[str, str] = Field(default_factory=dict)
     setup: StorySetup = Field(default_factory=StorySetup)
     defaults: StoryDefaults = Field(default_factory=StoryDefaults)
     style: StyleDirectives = Field(default_factory=StyleDirectives)

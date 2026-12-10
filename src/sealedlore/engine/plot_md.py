@@ -78,6 +78,7 @@ _CHARACTER_FIELDS = {
     "hidden",
     "swap",
     "part",
+    "gender",
     "picture",
 }
 _PLACE_FIELDS = {"keywords", "always", "hidden", "picture"}
@@ -1117,6 +1118,13 @@ class _Parser:
                         f"{child.title} has a part but can't be swapped (`swap: yes` lets "
                         "the player swap them): nobody sees it.",
                     )
+            if "gender" in values:
+                line, said = values["gender"]
+                gender = said.strip().casefold()
+                if gender in ("male", "female"):
+                    character.gender = gender  # type: ignore[assignment]
+                else:
+                    self.error(line, f"`gender` is male or female, not “{said.strip()}”.")
             self.keep_pictures(found, "character", character.id, character.name)
             if _norm(character.name) in named:
                 # Said as events are: everything that names them takes the
@@ -1274,7 +1282,8 @@ class _Parser:
                     self.note(
                         line,
                         f"“{_clip(sentence)}” says “{word}” beside {name}, a part a player may "
-                        "swap for a character of their own: write “they” or the name.",
+                        "swap for a character of their own: make it a placeholder (Convert to "
+                        "placeholders, in the plot editor) or write the name.",
                     )
 
     def storyteller_notes(

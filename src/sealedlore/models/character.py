@@ -77,6 +77,10 @@ class Character(BaseModel):
     # The part they play, said without spoilers, shown to the player when
     # choosing ("your best friend", "the love interest"); None says nothing.
     part: str | None = None
+    # Whose pronouns a plot's placeholders take for them, "male" or "female"
+    # (engine/part_words.py): a swappable character's, from the plot file;
+    # the player's character's, said when they are swapped in. None: "they".
+    gender: Literal["male", "female"] | None = None
     # A SillyTavern card's fields a story has no place for (models/tavern.py):
     # None for a character never on a card.
     tavern: TavernFields | None = None

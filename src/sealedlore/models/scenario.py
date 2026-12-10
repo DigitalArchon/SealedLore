@@ -55,6 +55,8 @@ class Scenario(BaseModel):
     # Characters the player swapped for their own (engine/swap.py): a new
     # playthrough keeps the story as swapped, and what was there before.
     swaps: list[Swap] = Field(default_factory=list)
+    # The texts as written with placeholders for swappable parts (Story's).
+    part_templates: dict[str, str] = Field(default_factory=dict)
     opening_text: str = ""
     opening_mode: OpeningMode = "generate"
     opening_pictures: list[OpeningPicture] = Field(default_factory=list)

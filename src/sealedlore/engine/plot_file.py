@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from sealedlore.engine.plot_md import (
     _CHARACTER_FIELDS,
@@ -299,6 +300,7 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
             if character.swap is not None:
                 writer.field("swap", "yes" if character.swap else "no")
             writer.field("part", character.part)
+            writer.field("gender", character.gender or "")
             writer.pictures(character.pictures)
             writer.prose(character.description)
 
@@ -445,6 +447,7 @@ class _Reader:
             hidden=bool(self._flag(values, "hidden", "hidden")),
             swap=self._flag(values, "swap", "swap"),
             part=values.get("part", (0, ""))[1],
+            gender=_gender(values.get("gender", (0, ""))[1]),
             pictures=self._pictures(found, block.title),
             description=found.prose,
         )
@@ -838,3 +841,10 @@ __all__ = [
     "render_fact",
     "render_plot_markdown",
 ]
+
+
+def _gender(said: str) -> Literal["male", "female"] | None:
+    """A character's `gender:` as the document keeps it: the importer refuses
+    anything else, so the check says so against the line."""
+    said = said.strip().casefold()
+    return said if said in ("male", "female") else None  # type: ignore[return-value]

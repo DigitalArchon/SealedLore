@@ -6,11 +6,11 @@ playing the same story" — a wizard in the survival story).
 The player's character takes the original's id, so everything the story ties
 to the part by id holds for them: an event that brings them in, a condition
 on where they are, the opening scene, a "play one of these". What the story
-says of the part in words is renamed: every text that names the original by
-their name, a distinctive part of it or an alias that is a name, now names
-the player's character. Whether the rest of what it says still fits them (a
-"she", a trait the plot relies on) is the review's to say (step 4), from the
-original card kept on the story (`Story.swaps`).
+says of the part in words follows them: a text written with placeholders
+for the part (engine/part_words.py) is filled for them, exactly, its name
+and its pronouns; every other text that names the original by their name, a
+distinctive part of it or an alias that is a name, is renamed. The original
+card is kept on the story (`Story.swaps`).
 
 Pure: the window makes the player's character the story's (a linked copy,
 their pictures copied in) before handing it over.
@@ -21,8 +21,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 
+from sealedlore.engine.part_words import Player, fill, has_placeholders, name_pairs
 from sealedlore.engine.scene_state import rename_in_scene
-from sealedlore.engine.validators import TITLES
 from sealedlore.models.character import Character
 from sealedlore.models.swap import Swap
 from sealedlore.storage.repository import StoryBundle
@@ -37,75 +37,6 @@ def swappable(bundle: StoryBundle) -> list[tuple[Character, bool]]:
     found = [(card, False) for card in bundle.cast if card.swaps()]
     found += [(card, True) for card in bundle.supporting.characters if card.swaps(supporting=True)]
     return found
-
-
-# A part of a name that is a word: letters, an apostrophe or a hyphen between.
-_WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
-
-
-def _is_name(word: str) -> bool:
-    return bool(word) and word[0].isupper() and word.strip(".").casefold() not in TITLES
-
-
-def _name_parts(name: str) -> list[str]:
-    """The words of a name that are names: its titles left out ("Investigator
-    Teodor Vance"), and an epithet after "the" too ("Calix the Unbound" is
-    Calix): "the Unbound" said alone is no surname to rename."""
-    words = name.split()
-    folded = [word.casefold() for word in words]
-    if "the" in folded[1:]:
-        words = words[: folded.index("the", 1)]
-    return [word for word in words if _is_name(word)]
-
-
-def name_pairs(
-    original: Character, newcomer: Character, others: Sequence[Character] = ()
-) -> list[tuple[str, str]]:
-    """What the story's words should say instead of what: the whole name
-    (one of a single word as the new first name, as it is said), then each
-    part of it that is a name and no one else's ("Elena" of "Elena Ruiz",
-    not "Captain" nor a surname a sister shares), the part in the same place
-    of the new name (else its first), and each alias that is a name rather
-    than an epithet ("Ellie", not "the medic"), as the new first name.
-    Longest first, each looked for once."""
-    new = newcomer.name.strip()
-    new_parts = [part for part in new.split() if _is_name(part)] or [new]
-    if not all(_WORD.fullmatch(part) for part in new_parts):
-        # Not a given name and a family name ("Unit K-7"): said whole.
-        new_parts = [new]
-    others_parts = {
-        part.casefold()
-        for other in others
-        for name in (other.name, *other.aliases)
-        for part in name.split()
-    }
-    pairs: dict[str, str] = {}
-    old = original.name.strip()
-    parts = _name_parts(old)
-    if old and old != new:
-        # A name of one word is said as a first name is ("John hears of
-        # it"): the new first name, not the whole new name, in its place.
-        pairs[old] = new_parts[0] if len(old.split()) == 1 else new
-    # The given name for the new given name, the family name for the new
-    # family name; a middle name is left alone. A name of one part with a
-    # title before it is a family name ("Captain Thorne" is Thorne), and
-    # with an epithet after it a given name ("Calix the Unbound" is Calix).
-    if len(parts) > 1:
-        placed = {parts[0]: new_parts[0], parts[-1]: new_parts[-1]}
-    elif parts and parts[0] != old:
-        titled = not _is_name(old.split()[0])
-        placed = {parts[0]: new_parts[-1] if titled else new_parts[0]}
-    else:
-        placed = {}
-    for part, new_part in placed.items():
-        if part.casefold() not in others_parts and len(part) >= 2:
-            pairs.setdefault(part, new_part)
-    for alias in original.aliases:
-        alias = alias.strip()
-        if alias and _is_name(alias.split()[0]) and alias.casefold() not in others_parts:
-            pairs.setdefault(alias, new_parts[0])
-    pairs = {old_name: new_name for old_name, new_name in pairs.items() if old_name != new_name}
-    return sorted(pairs.items(), key=lambda pair: len(pair[0]), reverse=True)
 
 
 def renamer(pairs: Sequence[tuple[str, str]]) -> Callable[[str], str]:
@@ -132,21 +63,13 @@ def _item(items: list, index: int) -> Text:
     return (lambda: items[index], write)
 
 
-def story_texts(bundle: StoryBundle, newcomer_id: str) -> dict[str, Text]:
-    """Every text of the story that may name someone, by a key a model can
-    read ("world", "event The fall of Hellsville: tell", "Jane: description"),
-    but the player's character's own card (their words are theirs: see
-    `card_texts`). Lore and place titles are left as they are: the plot names
-    its places by them. A key that would come twice is numbered."""
+def story_texts(bundle: StoryBundle, leave_out: str | None = None) -> dict[str, Text]:
+    """Every text of the story that may name someone, by a key that holds
+    while the names in it change (ids, not titles: "world", "card <id>:
+    description", "event <id>: tell"), but the card `leave_out` (a swapped-in
+    character's words are theirs). Lore and place titles aren't texts here:
+    the plot names its places by them."""
     texts: dict[str, Text] = {}
-
-    def add(key: str, text: Text) -> None:
-        number, unique = 2, key
-        while unique in texts:
-            unique = f"{key} ({number})"
-            number += 1
-        texts[unique] = text
-
     story = bundle.story
     for key, owner, name in (
         ("world", story, "world_bible"),
@@ -155,35 +78,35 @@ def story_texts(bundle: StoryBundle, newcomer_id: str) -> dict[str, Text]:
         ("opening", story.setup, "opening_text"),
         ("style notes", story.style, "notes"),
     ):
-        add(key, _field(owner, name))
+        texts[key] = _field(owner, name)
     for where, scene in (("starting scene", story.setup.starting_scene), ("scene", story.scene)):
-        add(f"{where}: location", _field(scene, "location"))
-        add(f"{where}: situation", _field(scene, "situation"))
+        texts[f"{where}: location"] = _field(scene, "location")
+        texts[f"{where}: situation"] = _field(scene, "situation")
         for index in range(len(scene.still_open)):
-            add(f"{where}: still open {index + 1}", _item(scene.still_open, index))
-        for offstage in scene.offstage_but_nearby:
-            add(f"{where}: nearby", _field(offstage, "note"))
+            texts[f"{where}: still open {index + 1}"] = _item(scene.still_open, index)
+        for index, offstage in enumerate(scene.offstage_but_nearby):
+            texts[f"{where}: nearby {index + 1}"] = _field(offstage, "note")
     for card in (*bundle.cast, *bundle.supporting.characters):
-        if card.id == newcomer_id:
+        if card.id == leave_out:
             continue
         # (A condensed version is of the text before: out of date now, it is
         # written again, as after any edit.)
         for key, name in CARD_FIELDS:
-            add(f"{card.name}: {key}", _field(card, name))
+            texts[f"card {card.id}: {key}"] = _field(card, name)
     for entry in bundle.lore:
-        add(f"lore {entry.title}: content", _field(entry, "content"))
+        texts[f"lore {entry.id}: content"] = _field(entry, "content")
         for index in range(len(entry.keywords)):
-            add(f"lore {entry.title}: keyword {index + 1}", _item(entry.keywords, index))
+            texts[f"lore {entry.id}: keyword {index + 1}"] = _item(entry.keywords, index)
     plot = story.plot
     if plot is not None:
         for fact in plot.facts:
-            add(f"fact {fact.name}: meaning", _field(fact, "meaning"))
+            texts[f"fact {fact.name}: meaning"] = _field(fact, "meaning")
         for event in plot.events:
             for name in ("title", "trigger", "tell", "aftermath"):
-                add(f"event {event.title}: {name}", _field(event, name))
-            for variant in event.variants:
+                texts[f"event {event.id}: {name}"] = _field(event, name)
+            for index, variant in enumerate(event.variants):
                 for name in ("title", "trigger", "tell"):
-                    add(f"event {event.title} / {variant.title}: {name}", _field(variant, name))
+                    texts[f"event {event.id} / {index + 1}: {name}"] = _field(variant, name)
     return texts
 
 
@@ -194,12 +117,35 @@ CARD_FIELDS = (
     ("voice", "voice_notes"),
     ("personality", "personality"),
 )
-# The player's character's own, by key: what the review may change of them.
-YOU = "you"
 
 
-def card_texts(card: Character) -> dict[str, Text]:
-    return {f"{YOU}: {key}": _field(card, name) for key, name in CARD_FIELDS}
+def players(bundle: StoryBundle) -> list[Player]:
+    """Who plays each of the story's characters now, for the placeholders:
+    the card the plot was written with (a swapped part's first original)
+    and the name and gender of whoever plays it (the original's gender when
+    theirs isn't said, so the story's words stay whole)."""
+    first: dict[str, Character] = {}
+    for record in bundle.story.swaps:
+        first.setdefault(record.original.id, record.original)
+    found = []
+    for card in (*bundle.cast, *bundle.supporting.characters):
+        original = first.get(card.id, card)
+        found.append(Player(original, card.name, card.gender or original.gender))
+    return found
+
+
+def settle_templates(bundle: StoryBundle) -> bool:
+    """Each text holding placeholders kept as written (`Story.part_templates`)
+    and filled for whoever plays each part. True when anything was filled."""
+    who = players(bundle)
+    settled = False
+    for key, (read, write) in story_texts(bundle).items():
+        text = read() or ""
+        if has_placeholders(text):
+            bundle.story.part_templates[key] = text
+            write(fill(text, who))
+            settled = True
+    return settled
 
 
 def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
@@ -236,12 +182,27 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
     if cards is supporting:
         # A supporting card has no skills, as one moved there has none.
         newcomer.competence.tiers = {}
+    # The texts written with placeholders, filled again for the newcomer:
+    # each only while it says what it was filled with (the story's own edit
+    # since is left to the renaming below).
+    before = players(bundle)
     cards[index] = newcomer
+    bundle.story.swaps.append(Swap(original=original))
+    after = players(bundle)
+    bundle.story.swaps.pop()
+    texts = story_texts(bundle, newcomer.id)
+    refilled = 0
+    for key, template in bundle.story.part_templates.items():
+        if key in texts:
+            read, write = texts[key]
+            if (read() or "") == fill(template, before):
+                write(fill(template, after))
+                refilled += 1
     others = [card for card in (*cast, *supporting) if card.id != original.id]
     pairs = name_pairs(original, newcomer, others)
     rename = renamer(pairs)
-    changed = 0
-    for read, write in story_texts(bundle, newcomer.id).values():
+    changed = refilled
+    for read, write in texts.values():
         text = read()
         if not text:
             continue

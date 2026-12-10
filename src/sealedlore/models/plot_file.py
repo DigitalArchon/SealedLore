@@ -75,6 +75,8 @@ class CharacterDoc(BaseModel):
     swap: bool | None = None
     # `part:`, the spoiler-free label a player choosing sees.
     part: str = ""
+    # "male" or "female": the pronouns a plot's placeholders take for them.
+    gender: Literal["male", "female"] | None = None
     pictures: list[PictureDoc] = Field(default_factory=list)
     description: str = ""
     # The story's card this is, in a document made from a story; blank for

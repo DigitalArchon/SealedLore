@@ -193,6 +193,7 @@ def character_doc(
         hidden=hidden,
         swap=character.swappable,
         part=_line(character.part),
+        gender=character.gender,
         pictures=picture_docs(character.reference_images) if pictures else [],
         description=safe_prose(description, under=2),
         story_id=character.id,
@@ -831,9 +832,10 @@ def _apply_character(
             setattr(card, attribute, getattr(made, attribute))
     if doc.hidden != old.hidden:
         card.plot_hidden = doc.hidden
-    if (doc.swap, doc.part) != (old.swap, old.part):
+    if (doc.swap, doc.part, doc.gender) != (old.swap, old.part, old.gender):
         card.swappable = made.swappable
         card.part = made.part
+        card.gender = made.gender
     if doc.role != old.role:
         card.is_player_available = made.is_player_available
         card.author_only = made.author_only

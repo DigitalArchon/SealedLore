@@ -231,7 +231,7 @@ from sealedlore.engine.session_suggest import SuggestRuntime
 from sealedlore.engine.session_tavern import CONTINUE, NEW_TURN, RETAKE, TavernRuntime
 from sealedlore.engine.session_views import ViewsRuntime
 from sealedlore.engine.story_plot import plot_uses, take_out_character
-from sealedlore.engine.swap import swap_in
+from sealedlore.engine.swap import settle_templates, swap_in
 from sealedlore.engine.swap_backstory import (
     SWAP_BACKSTORY_MAX_TOKENS,
     add_backstory,
@@ -730,6 +730,11 @@ class StorySession(
         if self.nodes:
             # Under way with nobody named as its {{user}}: whom they play.
             self.settle_placeholder_user()
+        elif settle_templates(self.bundle):
+            # A plot written with placeholders for its swappable parts
+            # (engine/part_words.py): read as written until a swap fills
+            # them for someone else.
+            self.save()
 
     @classmethod
     def load(

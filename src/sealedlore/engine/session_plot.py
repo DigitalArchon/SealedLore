@@ -99,6 +99,7 @@ from sealedlore.engine.story_plot import (
     plot_changes,
     write_notes,
 )
+from sealedlore.engine.swap import settle_templates
 from sealedlore.engine.validators import (
     mentions,
 )
@@ -422,6 +423,7 @@ class PlotRuntime:
         notes = apply_document(document, self.bundle, before=before, read=read)
         self.forget_review_undo()  # the cards and lore are the document's now
         self.sync_unstarted_scene()
+        settle_templates(self.bundle)  # placeholders, read as written
         self.save()
         return notes
 
