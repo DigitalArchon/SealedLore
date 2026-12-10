@@ -1456,7 +1456,8 @@ part you may swap: the characters you can play, unless the story says not,
 and anyone else the story marks (a plot file's `swap: yes`), each with what
 they are to your character ("your closest friend"). A character the plot
 keeps hidden until an event brings them in is shown by that part alone, not
-by name. **Swap…** chooses who plays the part: one of Your characters, or a
+by name (Doomsville's town doctor is one, to try it with). **Swap…** chooses
+who plays the part: one of Your characters, or a
 card brought in on the spot with **Import a card file…** or **From a
 link…** (kept in Your characters, as any import is). **As written** takes the
 swap back. **Play as** then names your character in the part.

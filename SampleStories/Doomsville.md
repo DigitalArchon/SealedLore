@@ -92,6 +92,8 @@ and how many people he can shoot with them.
 ## Elena Ruiz
 - role: storyteller
 - hidden: yes
+- swap: yes
+- part: the town's doctor
 - picture: pictures/elena.jpg | portrait | look: work clothes | expression: neutral
 - picture: pictures/elena-happy.jpg | look: work clothes | expression: happy
 - picture: pictures/elena-sad.jpg | look: work clothes | expression: sad

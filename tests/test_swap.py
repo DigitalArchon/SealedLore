@@ -65,8 +65,8 @@ def test_names_are_renamed_whole_by_their_parts_and_names_only():
 def test_whom_the_player_may_swap_follows_each_card():
     bundle = doomsville()
     names = [character.name for character, _supporting in swappable(bundle)]
-    # The sample marks no one: its playable characters may be swapped.
-    assert names == ["John", "Jane", "Ben"]
+    # Its playable characters, and the doctor it marks swappable.
+    assert names == ["John", "Jane", "Ben", "Elena Ruiz"]
 
 
 def test_a_swap_keeps_the_part_and_renames_the_story():
@@ -79,7 +79,7 @@ def test_a_swap_keeps_the_part_and_renames_the_story():
     # The original's id, place and part; the player's card otherwise.
     assert newcomer.id == elena.id and bundle.cast.index(newcomer) == 5
     assert newcomer.plot_hidden and not newcomer.is_player_available
-    assert newcomer.swappable is None and newcomer.part is None
+    assert newcomer.swappable is True and newcomer.part == "the town's doctor"
     assert newcomer.full_description == "A hedge wizard who talks to crows."
     # Every text of the plot that named her names him.
     plot = bundle.story.plot.model_dump_json()
