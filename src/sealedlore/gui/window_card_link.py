@@ -265,8 +265,18 @@ class CardLinkWindow:
         their pictures copied in, and `lore`, the entries of their own
         lorebook the author chose to bring (`_lore_to_bring`)."""
         session = self.session
-        user = self._story_user()
-        copy = card_link.story_copy(card, self._kept(), user)
+        copy = self._story_copy_of(card)
+        for entry in lore:
+            # Their lorebook's {{char}} is them (engine/placeholders.py).
+            entry.of_character = copy.id
+        session.add_card(copy, to_cast=to_cast, lore=list(lore))
+        return copy
+
+    def _story_copy_of(self, card: Character) -> Character:
+        """One of the author's characters as the open story's own: a linked
+        copy, their pictures copied in and marked as the card's."""
+        session = self.session
+        copy = card_link.story_copy(card, self._kept(), self._story_user())
         source = self._collection_store()
         marks = []
         for ref in card.reference_images:
@@ -276,10 +286,6 @@ class CardLinkWindow:
                 data = session.pictures.read(new.file) or b""
                 marks.append(picture_mark(ref, data))
         copy.linked.pictures = marks
-        for entry in lore:
-            # Their lorebook's {{char}} is them (engine/placeholders.py).
-            entry.of_character = copy.id
-        session.add_card(copy, to_cast=to_cast, lore=list(lore))
         return copy
 
     def _their_lore(self, card: Character) -> LoreImport | None:

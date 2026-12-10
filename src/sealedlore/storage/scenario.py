@@ -67,6 +67,7 @@ def scenario_from_bundle(
         world_bible=story.world_bible,
         storyteller_notes=story.storyteller_notes,
         storyteller_notes_by=story.storyteller_notes_by,
+        swaps=[swap.model_copy(deep=True) for swap in story.swaps],
         opening_text=setup.opening_text,
         opening_mode=setup.opening_mode,
         opening_pictures=[p.model_copy() for p in setup.opening_pictures],
@@ -144,6 +145,7 @@ def bundle_from_scenario(
         world_bible=scenario.world_bible,
         storyteller_notes=scenario.storyteller_notes,
         storyteller_notes_by=scenario.storyteller_notes_by,
+        swaps=[swap.model_copy(deep=True) for swap in scenario.swaps],
         setup=StorySetup(
             description=scenario.description,
             opening_text=scenario.opening_text,

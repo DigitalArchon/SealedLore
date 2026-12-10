@@ -59,6 +59,7 @@ class StartPresence(QWidget):
         grid.setContentsMargins(0, 0, 14, 0)
         grid.setColumnStretch(0, 1)
         self._choices: dict[str, QComboBox] = {}
+        self._labels: dict[str, QLabel] = {}
         # What a row said before it was locked (held, or set aside), so
         # unlocking it, or reading it, gives back the author's own choice.
         self._before_lock: dict[str, int] = {}
@@ -70,9 +71,11 @@ class StartPresence(QWidget):
             # By index: PySide6 doesn't find an item whose data is None.
             index = 1 if character.id in present else 2 if character.id in absent else 0
             combo.setCurrentIndex(index)
-            grid.addWidget(QLabel(character.name), row, 0)
+            label = QLabel(character.name)
+            grid.addWidget(label, row, 0)
             grid.addWidget(combo, row, 1)
             self._choices[character.id] = combo
+            self._labels[character.id] = label
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -111,6 +114,11 @@ class StartPresence(QWidget):
         combo.removeItem(combo.findData("locked"))
         combo.setCurrentIndex(self._before_lock.pop(character_id))
         combo.setEnabled(True)
+
+    def rename(self, character_id: str, name: str) -> None:
+        """Whoever plays the part now (a swap chosen in the Start dialog)."""
+        if character_id in self._labels:
+            self._labels[character_id].setText(name)
 
     def set_locked(self, held: str | None, set_aside: Collection[str] = ()) -> None:
         """The one being played is present; those set aside by that choice

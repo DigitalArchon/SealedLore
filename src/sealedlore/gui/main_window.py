@@ -161,6 +161,7 @@ from sealedlore.gui.window_story_suggestions import (
     ACTION_WORDS as SUGGESTIONS_WORDS,
 )
 from sealedlore.gui.window_story_suggestions import StorySuggestionsWindow
+from sealedlore.gui.window_swap import SwapWindow
 from sealedlore.gui.window_tavern import TavernWindow
 from sealedlore.gui.window_tavern_firing import TavernFiringWindow
 from sealedlore.gui.window_text import TextSizeWindow
@@ -427,6 +428,7 @@ class MainWindow(
     TavernFiringWindow,
     AlwaysOnWindow,
     EditsWindow,
+    SwapWindow,
     QMainWindow,
 ):
     # (origin, text): a turn queued from somewhere other than the composer
@@ -2256,8 +2258,11 @@ class MainWindow(
             browse_models=self._browse_models,
             routes=(self._browse_models_and_route, self._route_endpoint_of, self._hosts_of),
             qualify=self._qualify_recommended,
+            swappable=self._swappable_for_start(),
+            choose_swap=self._choose_swap,
         )
         accepted = dialog.exec() == StartDialog.Accepted
+        swaps = dialog.swaps()
         held = dialog.held_character_id()
         own_models = dialog.own_models()
         round_order = dialog.round_order()
@@ -2268,6 +2273,12 @@ class MainWindow(
         dialog.deleteLater()
         if not accepted:
             return
+        # First: the player's own characters in the parts they chose, under
+        # the parts' ids, so everything after (who plays whom, the pins, the
+        # character held) holds for them.
+        swap_notes = self._apply_swaps(swaps)
+        if swap_notes:
+            self._warn_plain("Not every part was swapped", "\n".join(swap_notes))
         if kept_wanted:
             self._add_kept_pictures(kept)
         # Who a model of their own plays, before the opening: its passage is

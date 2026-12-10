@@ -23,6 +23,7 @@ from sealedlore.models.prompt_edit import PromptEdit
 from sealedlore.models.route import ModelRoute
 from sealedlore.models.scene import SceneLogEntry, SceneState
 from sealedlore.models.story_suggestion import StorySuggestion
+from sealedlore.models.swap import Swap
 
 # The most a story's context budget is read as: fifty times any model's
 # window. A backup may say anything, and a budget of four hundred digits can't
@@ -291,6 +292,9 @@ class Story(BaseModel):
     # `storyteller_notes_by` says a model wrote them.
     storyteller_notes: str | None = None
     storyteller_notes_by: NotesBy = "author"
+    # Characters the player put their own in place of at the start
+    # (engine/swap.py), in the order swapped.
+    swaps: list[Swap] = Field(default_factory=list)
     setup: StorySetup = Field(default_factory=StorySetup)
     defaults: StoryDefaults = Field(default_factory=StoryDefaults)
     style: StyleDirectives = Field(default_factory=StyleDirectives)

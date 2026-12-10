@@ -30,6 +30,7 @@ from sealedlore.models.story import (
     StyleDirectives,
     WorldActivity,
 )
+from sealedlore.models.swap import Swap
 
 SCENARIO_FORMAT = "sealedlore-scenario"
 SCENARIO_VERSION = 1
@@ -51,6 +52,9 @@ class Scenario(BaseModel):
     # A plot file's `# Storyteller's notes` come in as a model's: unread.
     storyteller_notes: str | None = None
     storyteller_notes_by: NotesBy = "author"
+    # Characters the player swapped for their own (engine/swap.py): a new
+    # playthrough keeps the story as swapped, and what was there before.
+    swaps: list[Swap] = Field(default_factory=list)
     opening_text: str = ""
     opening_mode: OpeningMode = "generate"
     opening_pictures: list[OpeningPicture] = Field(default_factory=list)

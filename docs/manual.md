@@ -21,6 +21,7 @@ part of the window, and what each feature does. The README's
 - [Setting up a story](#setting-up-a-story)
   - [A plot written by the model](#a-plot-written-by-the-model)
   - [The plot editor on a story](#the-plot-editor-on-a-story)
+  - [Playing a story with your own characters](#playing-a-story-with-your-own-characters)
 - [Your characters](#your-characters)
 - [Lorebooks](#lorebooks)
 - [SillyTavern cards and lorebooks](#sillytavern-cards-and-lorebooks)
@@ -1445,6 +1446,33 @@ own: the story's **Storyteller's notes** are on their row there in full,
 unread or not. Looking changes nothing. Notes you change in the editor are
 saved as read; left as they are, notes a model wrote are still unread in the
 new story's Setup.
+
+### Playing a story with your own characters
+
+A story can be played with characters of your own in its parts: your wizard
+as the survival story's lead, your favourite character as its best friend.
+The Start dialog lists, under **Play it with your own characters**, every
+part you may swap: the characters you can play, unless the story says not,
+and anyone else the story marks (a plot file's `swap: yes`), each with what
+they are to your character ("your closest friend"). A character the plot
+keeps hidden until an event brings them in is shown by that part alone, not
+by name. **Swap…** chooses who plays the part: one of Your characters, or a
+card brought in on the spot with **Import a card file…** or **From a
+link…** (kept in Your characters, as any import is). **As written** takes the
+swap back. **Play as** then names your character in the part.
+
+Pressing **Start** puts your character in the part's place: their name,
+description, voice, pictures and looks, as a linked copy (see "Into a story"
+under Your characters), so whatever the story changes of them can go back to
+their card later, and their card stays as it is meanwhile. Everything the
+story has in store for the part is theirs now: the events that bring them in
+or happen to them, whether the plot keeps them hidden until then, and where
+they are at the start. Every mention of the original in the story's words is
+renamed: the world, the opening, the storyteller's notes, the other
+characters' cards, the lore, and the plot's events and facts. A place's or
+lore entry's own title stays as it is, since the plot finds its places by
+them. Restart and Duplicate settings keep the story as you swapped it; a part
+can be swapped again at the new Start.
 
 ## Your characters
 

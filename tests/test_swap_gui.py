@@ -1,0 +1,239 @@
+"""Swapping a part for one of the player's own characters at the start, in
+the window (gui/start_dialog.py, gui/swap_chooser.py, gui/window_swap.py)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
+
+from sealedlore.engine.plot_md import parse_plot_markdown  # noqa: E402
+from sealedlore.gui import window_swap  # noqa: E402
+from sealedlore.gui.main_window import MainWindow  # noqa: E402
+from sealedlore.gui.start_dialog import StartDialog, swap_label  # noqa: E402
+from sealedlore.gui.swap_chooser import SwapChooser  # noqa: E402
+from sealedlore.models.character import Character  # noqa: E402
+from sealedlore.models.collection import CollectionInfo  # noqa: E402
+from sealedlore.models.image import ImageRef  # noqa: E402
+from sealedlore.storage.repository import save_story_bundle  # noqa: E402
+from sealedlore.storage.scenario import bundle_from_scenario  # noqa: E402
+from tests.test_plot_editor_story_gui import PNG  # noqa: E402
+
+PLOT = """---
+title: The farm
+---
+
+# World
+John keeps the farm with Jane. Elena is the medic in town.
+
+# Characters
+
+## John
+- role: player
+- part: the survivor
+
+A former soldier.
+
+## Jane
+- role: player
+
+Keeps the farm.
+
+## Elena Ruiz
+- role: supporting
+- swap: yes
+- part: your closest friend
+
+A medic. John trusts her.
+
+# Facts
+- town: standing (standing, fallen)
+
+# Events
+
+## Elena is taken
+- when: day 3 to 5
+- tell: Elena is taken from the clinic at night; John hears of it at dawn.
+"""
+
+
+@pytest.fixture
+def app() -> QApplication:
+    return QApplication.instance() or QApplication([])
+
+
+def merrin() -> Character:
+    return Character(
+        name="Merrin Vale",
+        full_description="A hedge wizard who talks to crows.",
+        reference_images=[ImageRef(id="r1", file="images/refs/merrin.png")],
+        collection=CollectionInfo(),
+    )
+
+
+def test_a_hidden_part_is_shown_by_the_part_alone():
+    ben = Character(name="Ben", plot_hidden=True, part="the boy in the caves")
+    assert (
+        swap_label(ben, hidden_from_you=True)
+        == "Someone the story brings in later: the boy in the caves"
+    )
+    assert swap_label(ben, hidden_from_you=False) == "Ben: the boy in the caves"
+    assert swap_label(Character(name="Jane"), hidden_from_you=False) == "Jane"
+
+
+def test_the_start_dialog_swaps_and_keeps_as_written(app):
+    bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
+    john = next(c for c in bundle.cast if c.name == "John")
+    elena = bundle.supporting.characters[0]
+    wizard = merrin()
+    asked: list[str] = []
+
+    def choose(card, label, _parent):
+        asked.append(label)
+        return wizard
+
+    dialog = StartDialog(
+        bundle.story,
+        bundle.cast,
+        swappable=[(john, "John: the survivor"), (elena, "Elena Ruiz: your closest friend")],
+        choose_swap=choose,
+    )
+    who, swap, keep = dialog._swap_rows[john.id]
+    assert who.text() == "as written" and not keep.isEnabled()
+    swap.click()
+    assert asked == ["John: the survivor"] and dialog.swaps() == {john.id: wizard}
+    assert who.text() == "→ Merrin Vale" and keep.isEnabled()
+    # Play as names whoever plays the part.
+    index = dialog.play_as.findData(john.id)
+    assert dialog.play_as.itemText(index) == "Merrin Vale (in John's part)"
+    # The rows below name whoever plays the part.
+    assert dialog.presence._labels[john.id].text() == "Merrin Vale"
+    assert dialog.players.rows[john.id][0].text() == "Merrin Vale"
+    keep.click()
+    assert dialog.swaps() == {} and dialog.play_as.itemText(index) == "John"
+    assert dialog.presence._labels[john.id].text() == "John"
+    dialog.deleteLater()
+
+
+def test_a_part_set_aside_by_the_choice_of_who_to_play_cant_be_swapped(app):
+    bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
+    john, jane = bundle.cast[0], bundle.cast[1]
+    bundle.story.setup.choose_one_of = [john.id, jane.id]
+    dialog = StartDialog(
+        bundle.story,
+        bundle.cast,
+        swappable=[(john, "John"), (jane, "Jane")],
+        choose_swap=lambda *_a: merrin(),
+    )
+    dialog.play_as.setCurrentIndex(dialog.play_as.findData(jane.id))
+    dialog._swap_rows[jane.id][1].click()
+    assert jane.id in dialog.swaps()
+    dialog.play_as.setCurrentIndex(dialog.play_as.findData(john.id))
+    dialog._sync_swaps()
+    assert jane.id not in dialog.swaps() and not dialog._swap_rows[jane.id][1].isEnabled()
+    dialog.deleteLater()
+
+
+def test_the_chooser_brings_a_card_in_and_chooses_it(app):
+    kept = [merrin(), Character(name="Ann", collection=CollectionInfo(version="Older"))]
+    brought = Character(name="Zed")
+    chooser = SwapChooser("John", kept, from_file=lambda _parent: brought)
+    assert chooser.list.count() == 2 and chooser.list.item(0).text() == "Ann — Older"
+    assert not chooser.ok.isEnabled()
+    chooser.file_button.click()
+    assert chooser.chosen() is brought and chooser.ok.isEnabled()
+    chooser.search.setText("ann")
+    assert chooser.chosen() is None  # the chosen one is filtered out of sight
+    chooser.deleteLater()
+    empty = SwapChooser("John", [])
+    assert not empty.empty.isHidden() and empty.file_button.isHidden()
+    empty.deleteLater()
+
+
+def test_starting_swaps_john_for_your_wizard(app, tmp_path: Path, monkeypatch):
+    bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
+    save_story_bundle(bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        collection = window._collection_session()
+        wizard = merrin()
+        collection.cast.append(wizard)
+        collection.pictures.write("images/refs/merrin.png", PNG)
+        window.open_story(bundle.story.id)
+        john_id = next(c.id for c in window.session.cast if c.name == "John")
+
+        def choose_merrin(chooser) -> int:
+            chooser.list.setCurrentRow(0)
+            return QDialog.Accepted
+
+        def start(dialog) -> int:
+            dialog.play_as.setCurrentIndex(dialog.play_as.findData(john_id))
+            dialog._swap_rows[john_id][1].click()
+            return StartDialog.Accepted
+
+        monkeypatch.setattr(SwapChooser, "exec", choose_merrin)
+        monkeypatch.setattr(StartDialog, "exec", start)
+        window.start_story()
+
+        session = window.session
+        played = next(c for c in session.cast if c.id == john_id)
+        assert played.name == "Merrin Vale" and played.linked.card_id == wizard.id
+        assert session.story.held_character_id == john_id
+        # Their picture is the story's own copy.
+        assert (
+            played.reference_images
+            and session.pictures.read(played.reference_images[0].file) == PNG
+        )
+        assert "Merrin keeps the farm" in session.story.world_bible
+        tell = session.story.plot.events[0].tell
+        assert "Merrin hears of it" in tell and "John" not in tell
+        assert session.story.swaps[0].original.name == "John"
+        # Their card in Your characters is as it was.
+        assert collection.cast[0].name == "Merrin Vale" and collection.cast[0].id == wizard.id
+    finally:
+        window.close()
+
+
+def test_a_card_by_link_is_kept_and_offered(app, tmp_path: Path, monkeypatch):
+    """The link is fetched while the chooser waits, and kept in Your
+    characters as an import would keep it."""
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        monkeypatch.setattr(window_swap.LinkDialog, "exec", lambda self: QDialog.Accepted)
+        monkeypatch.setattr(
+            window_swap.LinkDialog, "link", lambda self: "https://example.test/card.png"
+        )
+        monkeypatch.setattr(
+            window_swap, "read_link", lambda link: type("L", (), {"host": "example.test"})()
+        )
+
+        class Fake:
+            file, name, picture = None, "card.png", None
+            closed = False
+
+            def close(self):
+                Fake.closed = True
+
+        fetched = Fake()
+
+        def start(fetch) -> None:
+            QTimer.singleShot(0, lambda: fetch.fetched.emit(fetch, fetched))
+
+        monkeypatch.setattr(window_swap._LinkFetch, "start", start)
+        card = type("Card", (), {})()
+        monkeypatch.setattr(window_swap, "tavern_from_file", lambda *a, **k: card)
+        monkeypatch.setattr(window_swap, "TavernCard", type(card))
+        kept = Character(name="Lark", collection=CollectionInfo())
+        monkeypatch.setattr(window, "_kept_from_card", lambda c, came_from: (kept, []))
+        got = window._card_link_now(window)
+        assert got is kept and kept in window._collection_session().cast
+        assert Fake.closed
+    finally:
+        window.close()

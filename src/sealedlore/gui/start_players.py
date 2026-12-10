@@ -111,6 +111,12 @@ class StartPlayers(QWidget):
         self._locked: str | None = None
         self._sync()
 
+    def rename(self, character_id: str, name: str) -> None:
+        """Whoever plays the part now (a swap chosen in the Start dialog)."""
+        if character_id in self.rows:
+            self.rows[character_id][0].setText(name)
+            self._names[character_id] = name
+
     def lock(self, held: str | None, aside: Sequence[str] = ()) -> None:
         """The character played is never their own model's, and nor is one
         set aside for this playthrough ("play one of these"): they never

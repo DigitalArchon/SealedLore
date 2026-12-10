@@ -231,6 +231,7 @@ from sealedlore.engine.session_suggest import SuggestRuntime
 from sealedlore.engine.session_tavern import CONTINUE, NEW_TURN, RETAKE, TavernRuntime
 from sealedlore.engine.session_views import ViewsRuntime
 from sealedlore.engine.story_plot import plot_uses, take_out_character
+from sealedlore.engine.swap import swap_in
 from sealedlore.engine.tokens import TokenEstimator, updated_correction_factor
 from sealedlore.engine.validators import locate_quote, mentions
 from sealedlore.ids import new_id, utc_now_iso
@@ -258,6 +259,7 @@ from sealedlore.models.scene import SceneLogEntry, SceneSource, SceneState
 from sealedlore.models.story import Story
 from sealedlore.models.summary import Summary
 from sealedlore.models.supporting import CharacterSuggestion
+from sealedlore.models.swap import Swap
 from sealedlore.providers.base import (
     ChatProvider,
     ChatRequest,
@@ -2129,6 +2131,18 @@ class StorySession(
             ]
         self.save()
         return unchosen
+
+    def swap_in(self, original_id: str, newcomer: Character) -> Swap:
+        """One of the player's own characters (`newcomer`, already the
+        story's: a linked copy with its pictures in) in the place of the
+        story's card `original_id`, before the story begins (engine/swap.py).
+        ValueError once it has begun: the story so far is the original's."""
+        if self.nodes:
+            raise ValueError("A character is swapped before the story begins, not after.")
+        record = swap_in(self.bundle, original_id, newcomer)
+        self.forget_review_undo()
+        self.save()
+        return record
 
     def takes(self, node_id: str) -> list[Node]:
         """The takes of this passage, in order (just itself if it has none)."""

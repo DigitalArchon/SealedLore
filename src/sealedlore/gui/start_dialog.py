@@ -10,7 +10,10 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QGridLayout,
     QLabel,
+    QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +37,27 @@ def opening_note(story: Story) -> str:
     return "The model writes the opening from the setup's notes. Regenerate gives another."
 
 
+SWAP_LEAD = (
+    "Put one of your own characters in a part: the story follows them instead, with "
+    "everything it has in store for the part. Before the story starts you're told what "
+    "about them may not fit."
+)
+AS_WRITTEN = "as written"
+
+
+def swap_label(card: Character, *, hidden_from_you: bool) -> str:
+    """A part as the player is shown it: the name and the part; for someone
+    the plot keeps hidden, only the part (their name is a spoiler)."""
+    part = (card.part or "").strip()
+    if hidden_from_you:
+        return (
+            f"Someone the story brings in later: {part}"
+            if part
+            else ("Someone the story brings in later")
+        )
+    return f"{card.name}: {part}" if part else card.name
+
+
 def _count(n: int, one: str, many: str) -> str:
     """ "3 characters", "1 lore entry"; "" for none."""
     return f"{n} {one if n == 1 else many}" if n else ""
@@ -51,6 +75,8 @@ class StartDialog(QDialog):
         browse_models: Callable[..., str | None] | None = None,
         routes: tuple[Callable, Callable, Callable] | None = None,
         qualify: Callable[[str], str] | None = None,
+        swappable: Sequence[tuple[Character, str]] = (),
+        choose_swap: Callable[[Character, str, QWidget], Character | None] | None = None,
     ) -> None:
         """`without_pictures`: the characters and lore entries the models may
         see that have no picture yet; when there are any, a picture of each
@@ -86,6 +112,14 @@ class StartDialog(QDialog):
             description.setWordWrap(True)
             layout.addWidget(description)
         layout.addLayout(form)
+        # Who the player may swap for one of their own (engine/swap.py): each
+        # (card, how the part is named here), and the one chosen for it.
+        self._swappable = list(swappable)
+        self._choose_swap = choose_swap
+        self._swaps: dict[str, Character] = {}
+        self._swap_rows: dict[str, tuple[QLabel, QPushButton, QPushButton]] = {}
+        if self._swappable and choose_swap is not None:
+            layout.addWidget(self._swap_section())
         # Who a model of their own plays (the trial), for every new story.
         self.players: StartPlayers | None = None
         if cast:
@@ -155,6 +189,87 @@ class StartDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _swap_section(self) -> QWidget:
+        box = QWidget()
+        # As tall as it needs, whatever the roster below takes.
+        box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        column = QVBoxLayout(box)
+        column.setContentsMargins(0, 4, 0, 4)
+        column.addWidget(QLabel("Play it with your own characters"))
+        lead = QLabel(SWAP_LEAD)
+        lead.setObjectName("hintLabel")
+        lead.setWordWrap(True)
+        column.addWidget(lead)
+        grid = QGridLayout()
+        for row, (card, label) in enumerate(self._swappable):
+            part = QLabel(label)
+            part.setToolTip(label)
+            who = QLabel(AS_WRITTEN)
+            who.setObjectName("hintLabel")
+            swap = QPushButton("Swap…")
+            swap.setToolTip("Put one of your own characters in this part")
+            keep = QPushButton("As written")
+            keep.setToolTip("Play the part as the story has it")
+            keep.setEnabled(False)
+            swap.clicked.connect(lambda _c=False, card=card, label=label: self._swap(card, label))
+            keep.clicked.connect(lambda _c=False, card=card: self._unswap(card))
+            grid.addWidget(part, row, 0)
+            grid.addWidget(who, row, 1)
+            grid.addWidget(swap, row, 2)
+            grid.addWidget(keep, row, 3)
+            self._swap_rows[card.id] = (who, swap, keep)
+        grid.setColumnStretch(0, 1)
+        column.addLayout(grid)
+        self.play_as.currentIndexChanged.connect(self._sync_swaps)
+        self._sync_swaps()
+        return box
+
+    def _swap(self, card: Character, label: str) -> None:
+        chosen = self._choose_swap(card, label, self) if self._choose_swap is not None else None
+        if chosen is None:
+            return
+        self._swaps[card.id] = chosen
+        self._sync_swaps()
+
+    def _unswap(self, card: Character) -> None:
+        self._swaps.pop(card.id, None)
+        self._sync_swaps()
+
+    def _sync_swaps(self) -> None:
+        """Each row says who plays the part; whoever a "play one of these"
+        sets aside can't be swapped (they never appear), and Play as names
+        whoever plays the character it offers."""
+        aside = set(self._aside())
+        for card_id in list(self._swaps):
+            if card_id in aside:
+                del self._swaps[card_id]
+        for card_id, (who, swap, keep) in self._swap_rows.items():
+            chosen = self._swaps.get(card_id)
+            who.setText(f"→ {chosen.name}" if chosen is not None else AS_WRITTEN)
+            swap.setEnabled(card_id not in aside)
+            keep.setEnabled(chosen is not None)
+        names = {card.id: card.name for card, _label in self._swappable}
+        for index in range(self.play_as.count()):
+            card_id = self.play_as.itemData(index)
+            if card_id in names:
+                chosen = self._swaps.get(card_id)
+                text = names[card_id]
+                if chosen is not None:
+                    text = f"{chosen.name} (in {names[card_id]}'s part)"
+                self.play_as.setItemText(index, text)
+        # The rows below name whoever plays each part.
+        for card_id, name in names.items():
+            chosen = self._swaps.get(card_id)
+            shown = chosen.name if chosen is not None else name
+            for rows in (getattr(self, "players", None), getattr(self, "presence", None)):
+                if rows is not None:
+                    rows.rename(card_id, shown)
+
+    def swaps(self) -> dict[str, Character]:
+        """The story's card id → the character of Your characters chosen to
+        play it."""
+        return dict(self._swaps)
 
     def _lock_players(self) -> None:
         if self.players is not None:

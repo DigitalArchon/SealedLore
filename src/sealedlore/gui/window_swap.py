@@ -1,0 +1,200 @@
+"""The window's side of swapping a story's character for one of the player's
+own at the start (engine/swap.py, gui/start_dialog.py, gui/swap_chooser.py):
+the parts offered, the chooser, a card brought in on the spot from a file or
+a link (kept in Your characters, as an import keeps one), and the swaps made
+once Start is pressed."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QEventLoop, QObject, Qt, Slot
+from PySide6.QtWidgets import QDialog, QProgressDialog, QWidget
+
+from sealedlore.engine.swap import swappable
+from sealedlore.gui import file_dialogs
+from sealedlore.gui.start_dialog import swap_label
+from sealedlore.gui.swap_chooser import SwapChooser
+from sealedlore.gui.tavern_dialog import LinkDialog
+from sealedlore.gui.window_tavern import CARD_FILTER, LINK_FAILED, _LinkFetch
+from sealedlore.models.character import Character
+from sealedlore.providers.card_links import Fetched, LinkError, read_link
+from sealedlore.storage.tavern_cards import CardError, TavernCard, tavern_from_file
+
+
+class _LinkWait(QObject):
+    """What a link brought, heard on the GUI thread (a QObject's slots are
+    called there, the fetch's signals being emitted from its own thread)."""
+
+    def __init__(self, loop: QEventLoop) -> None:
+        super().__init__()
+        self.loop = loop
+        self.result: Fetched | None = None
+        self.failure = ""
+        self.large: tuple[bool, int | None] = (False, None)
+
+    @Slot(object, object)
+    def fetched(self, _fetch, result) -> None:
+        self.result = result
+        self.loop.quit()
+
+    @Slot(object, str)
+    def failed(self, _fetch, reason: str) -> None:
+        self.failure = reason
+        self.loop.quit()
+
+    @Slot(object, object)
+    def too_large(self, _fetch, size) -> None:
+        self.large = (True, size)
+        self.loop.quit()
+
+
+class SwapWindow:
+    def _swappable_for_start(self) -> list[tuple[Character, str]]:
+        """Each part the player may swap, as the Start dialog names it: one
+        the plot keeps hidden by its part alone, unless spoilers are shown."""
+        spoilers = self.config.show_plot_spoilers
+        return [
+            (card, swap_label(card, hidden_from_you=card.plot_hidden and not spoilers))
+            for card, _supporting in swappable(self.session.bundle)
+        ]
+
+    def _choose_swap(self, card: Character, label: str, parent: QWidget) -> Character | None:
+        """The chooser for one part; the character of Your characters chosen."""
+        writable = not self._collection_problem
+        self._collection_session()
+        chooser = SwapChooser(
+            card.part or label if card.plot_hidden else card.name,
+            self._kept(),
+            parent,
+            from_file=self._card_file_now if writable else None,
+            from_link=self._card_link_now if writable else None,
+        )
+        try:
+            accepted = chooser.exec() == QDialog.Accepted
+            return chooser.chosen() if accepted else None
+        finally:
+            chooser.deleteLater()
+
+    def _keep_brought(self, card: TavernCard, came_from: str) -> Character | None:
+        """A card brought in at the start, kept in Your characters (said
+        what it left out in the status bar), the page left as it is."""
+        if self._collection_unwritable():
+            return None
+        character, notes = self._kept_from_card(card, came_from)
+        self._collection_session().cast.append(character)
+        self._save_collection()
+        message = f"{character.name} is kept in Your characters."
+        if notes:
+            message += " " + " ".join(notes[:2])
+        self.statusBar().showMessage(message, 12000)
+        return character
+
+    def _card_file_now(self, parent: QWidget) -> Character | None:
+        chosen, _ = file_dialogs.open_file_name(
+            parent, "Import a character card", str(Path.home()), CARD_FILTER
+        )
+        if not chosen:
+            return None
+        path = Path(chosen)
+        ok, data = self._fetched(path, "Could not read the card")
+        if not ok:
+            return None
+        card = self._read_card(path, data=data)
+        return self._keep_brought(card, path.name) if card is not None else None
+
+    def _card_link_now(self, parent: QWidget) -> Character | None:
+        """A card by link, fetched while the chooser waits (Stop ends the
+        wait at once; what comes later is closed unread)."""
+        dialog = LinkDialog(
+            "A card from a link",
+            "The card's character is kept in Your characters and can play the part. Paste the "
+            "link to the card's page or its file:",
+            parent,
+        )
+        accepted = dialog.exec() == QDialog.Accepted
+        link = dialog.link()
+        dialog.deleteLater()
+        if not accepted or not link:
+            return None
+        large_ok = False
+        while True:
+            found = self._fetch_now(link, parent, large_ok=large_ok)
+            if found is None:
+                return None
+            result, large = found
+            if large is not None:
+                if large_ok or not self._download_large_card(large[1]):
+                    return None
+                large_ok = True
+                continue
+            try:
+                card = tavern_from_file(result.file, result.name, result.picture)
+            except CardError as exc:
+                self._warn_plain(LINK_FAILED, str(exc))
+                return None
+            finally:
+                result.close()
+            if not isinstance(card, TavernCard):
+                self._warn_plain(
+                    "A lorebook, not a character",
+                    "That link is a SillyTavern lorebook, not a character's card.",
+                )
+                return None
+            return self._keep_brought(card, link)
+
+    def _fetch_now(
+        self, link: str, parent: QWidget, *, large_ok: bool
+    ) -> tuple[Fetched | None, tuple[bool, int | None] | None] | None:
+        """(what came, None) or (None, (True, size)) for a card too large to
+        fetch unasked; None when it failed (said) or was stopped."""
+        try:
+            host = read_link(link).host
+        except LinkError as exc:
+            self._warn_plain(LINK_FAILED, str(exc))
+            return None
+        loop = QEventLoop()
+        wait = _LinkWait(loop)
+        fetch = _LinkFetch(link, wait, large_ok=large_ok)
+        fetch.fetched.connect(wait.fetched)
+        fetch.failed.connect(wait.failed)
+        fetch.large.connect(wait.too_large)
+        progress = QProgressDialog(f"Fetching from {host}…", "Stop", 0, 0, parent)
+        progress.setWindowTitle("SealedLore")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.canceled.connect(loop.quit)
+        progress.show()
+        fetch.start()
+        loop.exec()
+        stopped = wait.result is None and not wait.failure and not wait.large[0]
+        fetch.stop()
+        progress.canceled.disconnect(loop.quit)
+        progress.hide()
+        progress.deleteLater()
+        if stopped:
+            return None
+        if wait.failure:
+            self._warn_plain(LINK_FAILED, wait.failure)
+            return None
+        if wait.large[0]:
+            return None, wait.large
+        return wait.result, None
+
+    def _apply_swaps(self, swaps: dict[str, Character]) -> list[str]:
+        """Each part chosen at the start played by the character chosen: a
+        linked copy of them, their pictures in, in the part's place. What
+        couldn't be done, in words."""
+        notes = []
+        for original_id, card in swaps.items():
+            copy = self._story_copy_of(card)
+            try:
+                self.session.swap_in(original_id, copy)
+            except (KeyError, ValueError) as exc:
+                notes.append(f"{card.name} couldn't take the part: {exc}")
+        if swaps:
+            self._on_cast_changed()
+            self.refresh_panels()
+        return notes
