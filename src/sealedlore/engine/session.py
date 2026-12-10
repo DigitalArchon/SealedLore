@@ -232,13 +232,11 @@ from sealedlore.engine.session_tavern import CONTINUE, NEW_TURN, RETAKE, TavernR
 from sealedlore.engine.session_views import ViewsRuntime
 from sealedlore.engine.story_plot import plot_uses, take_out_character
 from sealedlore.engine.swap import swap_in
-from sealedlore.engine.swap_review import (
-    SWAP_REVIEW_MAX_TOKENS,
-    Finding,
-    SwapReview,
-    apply_finding,
-    build_swap_review_messages,
-    parse_swap_review,
+from sealedlore.engine.swap_backstory import (
+    SWAP_BACKSTORY_MAX_TOKENS,
+    add_backstory,
+    backstory_from_reply,
+    build_swap_backstory_messages,
 )
 from sealedlore.engine.tokens import TokenEstimator, updated_correction_factor
 from sealedlore.engine.validators import locate_quote, mentions
@@ -2152,61 +2150,58 @@ class StorySession(
         self.save()
         return record
 
-    def review_swap(self, record: Swap) -> SwapReview:
-        """What the story relies on of a swapped part that may not fit the
-        player's character in it, with a fix for each (engine/swap_review.py),
-        written by the authoring model; nothing changes here. Raises
-        ProviderError or ValueError."""
-        self._refuse_in_private("Checking a swapped character")
-        self._refuse_in_chat("Checking a swapped character")
-        newcomer = next(
-            (c for c in (*self.cast, *self.supporting) if c.id == record.original.id), None
-        )
-        if newcomer is None:
+    def _swapped_in(self, character_id: str) -> Character:
+        card = next((c for c in (*self.cast, *self.supporting) if c.id == character_id), None)
+        if card is None:
             raise ValueError("the part is no longer in the story")
+        return card
+
+    def write_swap_backstory(self, record: Swap) -> str:
+        """A draft of how the player's character came to be in this world
+        and in the part (engine/swap_backstory.py), by the authoring model,
+        for the player to read and edit; nothing changes here. Raises
+        ProviderError or ValueError."""
+        self._refuse_in_private("Writing a backstory")
+        self._refuse_in_chat("Writing a backstory")
+        newcomer = self._swapped_in(record.original.id)
         model = self.authoring_model
         request = ChatRequest(
             model=model,
             extra_body=self.route_for("authoring"),
-            messages=build_swap_review_messages(
+            messages=build_swap_backstory_messages(
                 self.bundle, record.original, newcomer, texts=self.texts
             ),
-            params=self.side_params(model, max_tokens=SWAP_REVIEW_MAX_TOKENS),
+            params=self.side_params(model, max_tokens=SWAP_BACKSTORY_MAX_TOKENS),
         )
         log_ref = self._log(
-            "swap_review_request",
+            "swap_backstory_request",
             {"character_id": newcomer.id, "payload": self.provider.build_payload(request)},
         )
         text, completed = self.provider.complete(request)
         self._log(
-            "swap_review_response",
+            "swap_backstory_response",
             {"request_log_ref": log_ref, "text": text, "usage": completed.raw_usage},
         )
         self.unreported_usage.append(self.priced(completed.usage, model))
         unfit = why_not_whole(completed)
-        try:
-            return parse_swap_review(text, self.bundle, newcomer)
-        except ValueError:
-            if unfit:
-                raise ValueError(f"the check wasn't whole: {unfit}") from None
-            raise
+        if unfit:
+            raise ValueError(f"the draft wasn't whole: {unfit}")
+        draft = backstory_from_reply(text)
+        if not draft:
+            raise ValueError("the reply held no backstory")
+        return draft
 
-    def fix_swap(self, review: SwapReview, findings: Sequence[Finding]) -> list[str]:
-        """The findings the player took, made: each edit where its words
-        still are. What couldn't be done, in words."""
+    def give_backstory(self, character_id: str, backstory: str) -> bool:
+        """Their backstory, as the player left it, added to their card in
+        this story as "In this story: …", before the story begins. False
+        when there was nothing to add."""
         if self.nodes:
-            raise ValueError("A swapped character is fixed before the story begins, not after.")
-        newcomer = next(
-            (c for c in (*self.cast, *self.supporting) if c.id == review.character_id), None
-        )
-        if newcomer is None:
-            return ["the part is no longer in the story"]
-        notes = []
-        for finding in findings:
-            notes += apply_finding(self.bundle, newcomer, finding)
-        self.forget_review_undo()
-        self.save()
-        return notes
+            raise ValueError("A backstory is given before the story begins, not after.")
+        added = add_backstory(self._swapped_in(character_id), backstory)
+        if added:
+            self.forget_review_undo()
+            self.save()
+        return added
 
     def takes(self, node_id: str) -> list[Node]:
         """The takes of this passage, in order (just itself if it has none)."""

@@ -1475,26 +1475,19 @@ lore entry's own title stays as it is, since the plot finds its places by
 them. Restart and Duplicate settings keep the story as you swapped it; a part
 can be swapped again at the new Start.
 
-Before the story starts, the authoring model checks each swap: what the
-story relies on of the part that your character doesn't fit, such as the
-words it uses of them (a "she" for your man), a skill the part needs (the
-town's doctor, played by a warlord who never healed anyone), or a nature the
-world has no place for (a wizard in a world without magic). **Before the
-story starts** lists what it found, each said without giving the story away,
-with a change ticked to make: your character changed for this story, keeping
-who they are (their magic stays, rare and costly here), or the story's words
-changed to fit them. A change to your character rewrites the whole field, the
-summary along with the description, so their card never says two things.
-Last comes who your character is in this story when it begins (the town's
-doctor, who keeps the clinic), added to their card as "In this story: …":
-the storyteller knows them only by their card, so without it the part's place
-in the story would be lost. Their card in Your characters stays as it is
-either way.
-Untick what you'd rather keep; **Show why (spoiler)** shows what in the story
-the finding is about, and the change itself, which you can reword before it
-is made. **Start the story** makes the changes ticked; **Start without any
-changes** makes none. A check that is stopped or fails never keeps the story
-from starting: it starts with your characters as they are, and says so.
+Then **Your characters in their parts** asks how each came to be here: a
+backstory for this story, how they came to be in this world and in the part
+as the story begins (the town's doctor, who came south after their war band
+broke). Type it, or press **Write one with AI** for the authoring model to
+draft one from the part as the story was written for it, the world, the
+opening and your character's card. It never reads the plot, so the draft
+gives nothing away of what's coming; for a part the story keeps hidden, it
+may tell you who they are to the story, and says so. Change the draft as you
+like, or write another. **Start the story** adds each backstory to your
+character's card in this story as "In this story: …" (their card in Your
+characters stays as it is); a box left blank adds nothing, and **Start
+without them** adds none. The storyteller knows your character only by
+their card, so a backstory is how it learns their place in the story.
 
 ## Your characters
 

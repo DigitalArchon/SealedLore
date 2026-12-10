@@ -2279,8 +2279,8 @@ class MainWindow(
         made, swap_notes = self._apply_swaps(swaps)
         if swap_notes:
             self._warn_plain("Not every part was swapped", "\n".join(swap_notes))
-        # What may not fit them, before anything is written of them.
-        self._check_swaps(made)
+        # How they came to be in their parts, before anything is written of them.
+        self._write_backstories(made)
         if kept_wanted:
             self._add_kept_pictures(kept)
         # Who a model of their own plays, before the opening: its passage is

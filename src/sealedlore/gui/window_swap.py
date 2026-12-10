@@ -1,8 +1,8 @@
 """The window's side of swapping a story's character for one of the player's
 own at the start (engine/swap.py, gui/start_dialog.py, gui/swap_chooser.py):
 the parts offered, the chooser, a card brought in on the spot from a file or
-a link (kept in Your characters, as an import keeps one), and the swaps made
-once Start is pressed."""
+a link (kept in Your characters, as an import keeps one), the swaps made once
+Start is pressed, and each one's backstory (gui/swap_backstory_dialog.py)."""
 
 from __future__ import annotations
 
@@ -15,14 +15,13 @@ from sealedlore.engine.swap import swappable
 from sealedlore.gui import file_dialogs
 from sealedlore.gui.modal_job import run_with_progress
 from sealedlore.gui.start_dialog import swap_label
+from sealedlore.gui.swap_backstory_dialog import Part, SwapBackstoryDialog
 from sealedlore.gui.swap_chooser import SwapChooser
-from sealedlore.gui.swap_review_dialog import SwapReviewDialog
 from sealedlore.gui.tavern_dialog import LinkDialog
 from sealedlore.gui.window_tavern import CARD_FILTER, LINK_FAILED, _LinkFetch
 from sealedlore.gui.worker import as_job
 from sealedlore.models.character import Character
 from sealedlore.models.swap import Swap
-from sealedlore.providers.base import ProviderError
 from sealedlore.providers.card_links import Fetched, LinkError, read_link
 from sealedlore.storage.tavern_cards import CardError, TavernCard, tavern_from_file
 
@@ -52,6 +51,9 @@ class _LinkWait(QObject):
     def too_large(self, _fetch, size) -> None:
         self.large = (True, size)
         self.loop.quit()
+
+
+TITLE_DRAFT = "A backstory for your character"
 
 
 class SwapWindow:
@@ -219,70 +221,75 @@ class SwapWindow:
             )
         return f"{name}, in {original.name}'s part"
 
-    def _check_swaps(self, made: list[Swap]) -> None:
-        """What may not fit each swapped part, before the story starts: the
-        authoring model's findings, the player's choice of them made. A check
-        stopped or failed never keeps the story from starting: it starts as
-        swapped, said so."""
+    def _write_backstories(self, made: list[Swap]) -> None:
+        """How each of the player's characters came to be in their part,
+        before anything is written of them: typed, or drafted by the
+        authoring model and edited, added to their card in this story. Left
+        blank, or Start without them, the story starts as it is."""
         if not made:
             return
+        session = self.session
+        spoilers = self.config.show_plot_spoilers
+        parts = []
+        for record in made:
+            card = next(
+                (c for c in (*session.cast, *session.supporting) if c.id == record.original.id),
+                None,
+            )
+            if card is not None:
+                parts.append(
+                    Part(
+                        heading=self._swap_heading(record),
+                        character_id=card.id,
+                        name=card.name,
+                        hidden=record.original.plot_hidden and not spoilers,
+                    )
+                )
+        if not parts:
+            return
+        records = {record.original.id: record for record in made}
+        dialog = SwapBackstoryDialog(
+            parts, lambda character_id: self._draft_backstory(records[character_id]), self
+        )
+        self._backstory_dialog = dialog
+        try:
+            dialog.exec()
+            backstories = dialog.backstories()
+        finally:
+            self._backstory_dialog = None
+            dialog.deleteLater()
+        given = [cid for cid, text in backstories.items() if session.give_backstory(cid, text)]
+        if given:
+            self._on_cast_changed()
+            self.refresh_panels()
+
+    def _draft_backstory(self, record: Swap) -> str | None:
+        """The authoring model's draft for one part, with a progress dialog
+        and Stop; None when stopped or failed (said why)."""
         session = self.session
         result: dict[str, object] = {}
 
         @as_job
         def job():
-            reviews, failed = [], []
-            for record in made:
-                try:
-                    reviews.append((self._swap_heading(record), session.review_swap(record)))
-                except (ProviderError, ValueError) as exc:
-                    failed.append(f"{record.original.name}'s part: {exc}")
-            result["reviews"], result["failed"] = reviews, failed
+            result["draft"] = session.write_swap_backstory(record)
 
         run_with_progress(
-            self,
+            self._dialog_parent(),
             session,
-            f"{session.authoring_model} is checking what may not fit…",
+            f"{session.authoring_model} is writing a backstory…",
             job,
             result,
-            title="Your characters in their parts",
+            title=TITLE_DRAFT,
         )
         for usage in session.unreported_usage:
             self.status_strip.add_cost(usage)
         session.unreported_usage.clear()
         self._refresh_story_cost()
-        if "error" in result or result.get("stopped") or result.get("let_go"):
-            why = result.get("error") or "it was stopped"
-            self.statusBar().showMessage(
-                f"The check of your characters in their parts didn't finish ({why}): the story "
-                "starts with them as they are.",
-                15000,
-            )
-            return
-        failed = result.get("failed") or []
-        if failed:
+        if result.get("stopped") or result.get("let_go"):
+            return None
+        if "error" in result:
             self._warn_plain(
-                "Not every part was checked",
-                "These parts start with your characters as they are:\n" + "\n".join(failed),
+                "No backstory was written", f"{result['error']} Write one yourself, or try again."
             )
-        reviews = result.get("reviews") or []
-        if not any(review.findings for _heading, review in reviews):
-            if reviews:
-                self.statusBar().showMessage(
-                    "Nothing about your characters seems to clash with their parts.", 10000
-                )
-            return
-        dialog = SwapReviewDialog(reviews, self)
-        try:
-            dialog.exec()
-            taken = dialog.taken()
-        finally:
-            dialog.deleteLater()
-        notes = []
-        for review, findings in taken:
-            notes += session.fix_swap(review, findings)
-        if taken:
-            self._on_cast_changed()
-            self.refresh_panels()
-        if notes:
-            self._warn_plain("Not every change was made", "\n".join(notes))
+            return None
+        return result.get("draft") or None

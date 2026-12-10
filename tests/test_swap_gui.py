@@ -181,7 +181,7 @@ def test_starting_swaps_john_for_your_wizard(app, tmp_path: Path, monkeypatch):
         monkeypatch.setattr(SwapChooser, "exec", choose_merrin)
         monkeypatch.setattr(StartDialog, "exec", start)
         checked = []
-        monkeypatch.setattr(window, "_check_swaps", checked.append)
+        monkeypatch.setattr(window, "_write_backstories", checked.append)
         window.start_story()
 
         session = window.session
@@ -242,10 +242,11 @@ def test_a_card_by_link_is_kept_and_offered(app, tmp_path: Path, monkeypatch):
         window.close()
 
 
-def test_the_check_offers_its_findings_and_makes_those_taken(app, tmp_path: Path, monkeypatch):
+def test_each_swap_gets_a_backstory_typed_or_drafted_and_the_kept_ones_go_on_the_card(
+    app, tmp_path: Path, monkeypatch
+):
     from sealedlore.engine.session import StorySession
-    from sealedlore.engine.swap_review import Edit, Finding, SwapReview
-    from sealedlore.gui.swap_review_dialog import SwapReviewDialog
+    from sealedlore.gui.swap_backstory_dialog import WRITE_AGAIN, SwapBackstoryDialog
 
     bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
     save_story_bundle(bundle, root=tmp_path)
@@ -253,53 +254,50 @@ def test_the_check_offers_its_findings_and_makes_those_taken(app, tmp_path: Path
     try:
         window.open_story(bundle.story.id)
         session = window.session
-        elena = session.supporting[0]
-        record = session.swap_in(elena.id, Character(name="Grak", full_description="An orc."))
-        tell = session.story.plot.events[0].tell
-        finding = Finding(
-            about="The part is a healer: your character gets rough battlefield medicine.",
-            why="Welcome: the town's medic.",
-            fix="your character",
-            edits=[Edit(where="you: description", old="", new="He can set a bone.")],
-        )
-        wording = Finding(
-            about="The story speaks of this part as a woman: those words become his.",
-            why="'she'",
-            fix="the story",
-            edits=[Edit(where="event Elena is taken: tell", old="Grak", new="Old Grak")],
-        )
+        john, elena = session.cast[0], session.supporting[0]
+        made = [
+            session.swap_in(john.id, merrin()),
+            session.swap_in(elena.id, Character(name="Grak", full_description="An orc.")),
+        ]
+        drafted = []
 
-        def review(self, swap):
-            assert swap is record
-            return SwapReview(character_id=elena.id, name="Grak", findings=[finding, wording])
+        def draft(self, record):
+            drafted.append(record.original.name)
+            return "Grak came south after the war band broke."
 
-        monkeypatch.setattr(StorySession, "review_swap", review)
+        monkeypatch.setattr(StorySession, "write_swap_backstory", draft)
         shown = []
 
-        def accept(dialog) -> int:
+        def finish(dialog) -> int:
             shown.append(dialog)
-            first, second = dialog._rows[0][1]
-            # The spoiler is behind its button; the change can be reworded.
-            assert first.behind.isHidden()
-            first.show_button.click()
-            assert not first.behind.isHidden()
-            first.boxes[0][1].setPlainText("He learned to set bones in the war band.")
-            second.take.setChecked(False)
+            merrin_box, grak_box = dialog.boxes
+            # A hidden part says what an AI draft may give away; this one isn't.
+            assert "brings them in" not in merrin_box.part.heading
+            merrin_box.box.setPlainText("Merrin walked out of a snowstorm into this world.")
+            grak_box.write_button.click()
+            assert grak_box.text() == "Grak came south after the war band broke."
+            assert grak_box.write_button.text() == WRITE_AGAIN
             dialog.done(QDialog.Accepted)
             return QDialog.Accepted
 
-        monkeypatch.setattr(SwapReviewDialog, "exec", accept)
-        window._check_swaps([record])
-        grak = session.supporting[0]
-        assert shown and grak.full_description.endswith("He learned to set bones in the war band.")
-        # The unticked one wasn't made.
-        assert session.story.plot.events[0].tell == tell
+        monkeypatch.setattr(SwapBackstoryDialog, "exec", finish)
+        window._write_backstories(made)
+        assert shown and drafted == ["Elena Ruiz"]
+        assert session.cast[0].full_description.endswith(
+            "In this story: Merrin walked out of a snowstorm into this world."
+        )
+        assert session.supporting[0].full_description == (
+            "An orc.\n\nIn this story: Grak came south after the war band broke."
+        )
     finally:
         window.close()
 
 
-def test_a_check_that_fails_lets_the_story_start(app, tmp_path: Path, monkeypatch):
+def test_a_draft_that_fails_says_so_and_leaves_the_box_to_the_player(
+    app, tmp_path: Path, monkeypatch
+):
     from sealedlore.engine.session import StorySession
+    from sealedlore.gui.swap_backstory_dialog import SwapBackstoryDialog
 
     bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
     save_story_bundle(bundle, root=tmp_path)
@@ -309,41 +307,52 @@ def test_a_check_that_fails_lets_the_story_start(app, tmp_path: Path, monkeypatc
         record = window.session.swap_in(window.session.cast[0].id, merrin())
 
         def fails(self, swap):
-            raise ValueError("the reply held no findings")
+            raise ValueError("the reply held no backstory")
 
-        monkeypatch.setattr(StorySession, "review_swap", fails)
+        monkeypatch.setattr(StorySession, "write_swap_backstory", fails)
         warned = []
         monkeypatch.setattr(window, "_warn_plain", lambda title, text: warned.append(text))
-        window._check_swaps([record])
-        assert warned and "start with your characters as they are" in warned[0]
+
+        def try_it(dialog) -> int:
+            box = dialog.boxes[0]
+            box.write_button.click()
+            assert box.text() == ""
+            dialog.done(QDialog.Rejected)
+            return QDialog.Rejected
+
+        monkeypatch.setattr(SwapBackstoryDialog, "exec", try_it)
+        before = window.session.cast[0].full_description
+        window._write_backstories([record])
+        assert warned and "the reply held no backstory" in warned[0]
+        assert window.session.cast[0].full_description == before
     finally:
         window.close()
 
 
-def test_a_field_rewritten_shows_as_rewritten_and_emptied_stays_as_it_was(app):
-    from sealedlore.engine.swap_review import Edit, Finding, SwapReview
-    from sealedlore.gui.swap_review_dialog import SwapReviewDialog
+def test_a_backstory_typed_is_asked_about_before_starting_without_it(app, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
 
-    rewrite = Finding(
-        about="a",
-        why="b",
-        fix="your character",
-        edits=[
-            Edit(where="you: summary", old="An orc.", new="An orc healer.", whole=True),
-            Edit(where="you: description", old="Old words.", new="New words.", whole=True),
-        ],
-    )
-    dialog = SwapReviewDialog([("Grak, in Elena's part", SwapReview("e", "Grak", [rewrite]))])
+    from sealedlore.gui.swap_backstory_dialog import Part, SwapBackstoryDialog
+
+    dialog = SwapBackstoryDialog([Part("Grak, in Elena's part", "e", "Grak", hidden=True)], None)
     try:
-        row = dialog._rows[0][1][0]
-        labels = [label.text() for label in row.behind.findChildren(QLabel)]
-        assert "you: summary: rewritten" in labels
-        assert not any("An orc." in text for text in labels)
-        row.boxes[1][1].setPlainText("  ")
-        dialog.done(QDialog.Accepted)
-        ((_review, (taken,)),) = dialog.taken()
-        assert [(e.where, e.new, e.whole) for e in taken.edits] == [
-            ("you: summary", "An orc healer.", True)
-        ]
+        box = dialog.boxes[0]
+        assert not box.write_button.isEnabled()
+        labels = [label.text() for label in box.findChildren(QLabel)]
+        assert any("may tell you who they are" in text for text in labels)
+        box.box.setPlainText("He came south.")
+        answers = [QMessageBox.Cancel, QMessageBox.Discard]
+        asked = []
+
+        def answer(*args, **kwargs):
+            asked.append(args[1])
+            return answers.pop(0)
+
+        monkeypatch.setattr(QMessageBox, "question", answer)
+        dialog.show()
+        dialog.reject()
+        assert asked == ["Discard what you wrote?"] and dialog.isVisible()
+        dialog.reject()
+        assert not dialog.isVisible() and dialog.backstories() == {}
     finally:
         dialog.deleteLater()

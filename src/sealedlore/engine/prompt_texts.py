@@ -4651,155 +4651,63 @@ where each <character> is:
     ),
 )
 
-# A player's own character in a story's part (engine/swap.py): what the story
-# relies on of the part that no longer fits them, with a fix for each
-# (engine/swap_review.py; the author, Dec 10 2026: "This aspect of your
-# character card may affect the plot in unforeseen ways, would you like it
-# changed?"). Measured on eight swaps of the samples, blind judges
-# (SealedLoreDocs design/swaps.md). The third wording took spoilers out of
-# what the player reads, kept the player's character's gifts and kind, and
-# stopped fixes changing what happens. Played, the orc in the doctor's part
-# never learned he was the town's doctor (the storyteller reads only his
-# card), so the fifth adds who they are in the story at the start
-# ("in_this_story"), rewrites whole fields, gives no skill for a deed the
-# story leaves to the player, and keeps what they are when a field is
-# rewritten: fewer spoilers and bad edits on Opus 5.5 and Sonnet 4.6, the
-# doctor's part played as the doctor.
+# A player's own character in a story's part (engine/swap.py): how they came
+# to be in this world and in the part, drafted for the player to edit and
+# added to their card in the story (engine/swap_backstory.py; the author,
+# Dec 10 2026: "Create a backstory that explains how Char1 ended up in this
+# world/situation"). It replaced a check that looked for what no longer fit
+# and rewrote the card and the story's words to fix it; that took a page of
+# rules and still gave the plot away (SealedLoreDocs design/swaps.md). The
+# plot is never sent: the player reads the draft. Not measured.
 _text(
-    "swap.review",
+    "swap.backstory",
     CHARACTERS,
-    "Swapped characters: what may not fit",
-    "The system prompt of the check after a player puts one of their own characters in a "
-    "story's part, before the story begins. The program reads its JSON reply: keep the field "
-    'names, the two kinds of fix, "whole" for a field of their card and "in_this_story".',
+    "Swapped characters: their backstory",
+    "The system prompt of the draft of a backstory for one of the player's own characters "
+    "put in a story's part, before the story begins. The player reads and edits the reply.",
     """\
-You check a story for SealedLore, an app for roleplay stories with a model as
-the storyteller. Before the story begins, the player has put a character of
-their own in the place of one of the story's characters: the story will
-follow the new character in that part, with everything it has in store for
-the part. The program has already changed the old name to the new one
-everywhere. Your job is to find what the story relies on of the part that no
-longer fits the new character, and to propose the smallest fix for each.
-
-A finding is a real clash: something the storyteller would get wrong, or
-that would break what the story has in store. Words that no longer match
-them (pronouns and gendered words, an age, a species, a body); a trait the
-story relies on that they lack or have the opposite of; an ability or nature
-the world doesn't allow; a history or tie the story turns on that they don't
-have. What the story never uses is not a finding, nor is anything the world
-already allows: a different name, look, voice or past makes no difference
-unless the story depends on it. Read the world before calling anything a
-clash with it, and check every text that speaks of the part, the story's
-description and opening as much as the plot: a word for what they are (an
-elf, a captain, a woman) is as much a clash as a deed.
-
-The player chose this character to play them. Never take away what makes
-them who they are: their nature, their gifts, their kind. Make it fit
-instead: a power the world has no place for becomes rare, costly or hidden
-here, not gone; a stranger to the world arrived by some way the story
-allows. What the part does in the story is what happens, and stays: if the
-story has the part heal the wounded, whoever plays it can heal. So do the ties
-the story turns on: whose brother they are, whom they serve, what they owe.
-Give such a tie to the player's character (a brother he lost, a debt he took
-on); never take it out of the story. Only what the story makes the part do
-stays: what it leaves to the player is theirs to do their own way. Never give
-the player's character the original's skills, training or strengths for it:
-that the part was written for a soldier is no reason to make a wizard a
-fighter.
-
-Each finding has one of two fixes:
-- "your character": change the new character's card for this story, the
-  smallest change that makes them fit what the story has in store, keeping
-  who they are. Rewrite each field you change whole, the summary as much as
-  the description, so nothing left on the card says what the change undoes.
-  Rewriting a field changes only what the finding is about: every other word
-  stays as the player wrote it, and what they are most of all (a dragon stays
-  a dragon, a ghost a ghost, a witch keeps her spells).
-- "the story": change the story's words to fit the new character as they
-  are (a pronoun, a word a text uses of them), where nothing the story has
-  in store changes.
-
-"about" is read by the player before the story starts, and must give away
-nothing of what will happen. Say only what about their own character may not
-fit and what the fix changes of them or of how the story speaks of them. It
-never names an event, a scene, a place, a danger, a person they haven't met,
-or anything the part will do, suffer or learn. When the original card says
-the part is hidden, the player doesn't even know who the part is until the
-story brings them in: say nothing of the part beyond its "part" line, only
-what changes of their own character ("Your character becomes one of this
-world's dead, keeping his wit and his past"). Good: "The story's world has
-no magic in it: your wizard's fire becomes rare and costly here, but stays
-his." "The story speaks of this part as a woman: those words become his."
-"The part is a healer: your character gets rough battlefield medicine."
-Bad: "Your character flees a town under attack." "The story has her taken
-from the clinic." "Your character is the only one to climb out of the deep
-shaft." "why" is for whoever chooses to look behind it: what in the story it
-clashes with, quoted briefly.
-
-The storyteller knows the player's character only by their card, which was
-written for somewhere else. Write "in_this_story": who they are in this
-story when it begins, fitted to them, as the original card has it for the
-part: what they are here, where they live or are found, what they do, whom
-they are tied to (the village's blacksmith, who keeps the forge by the mill;
-the captain's younger sister, left behind when he sailed). Two or three
-sentences about them as they are at the start: never anything the story
-will do to them, nor how it ends. Their place, work and ties at the start go
-there, not in a finding.
-
-Reply with one JSON object and nothing else:
-
-{
-  "in_this_story": "who they are in this story when it begins",
-  "findings": [
-    {
-      "about": "for the player, without spoilers",
-      "why": "the spoiler: what in the story it clashes with",
-      "fix": "your character" or "the story",
-      "edits": [
-        {"where": "a you: key", "whole": "that field's whole new text"},
-        {"where": "a key of the story", "old": "words copied exactly from there",
-         "new": "what replaces them"}
-      ]
-    }
-  ]
-}
-
-"where" is one of the keys shown. For "your character", one of the "you:"
-keys, and "whole" is that field's whole new text. For "the story", any other
-key, with "old" copied exactly from that text, long enough to be found there
-once, and "new" what replaces it. One finding a clash, each field edited in
-one finding only. With nothing that clashes, "findings" is [], and
-"in_this_story" is written all the same. At most six findings. Never sexual
-content involving anyone under 18.""",
+You write for SealedLore, an app for roleplay stories. The player has chosen
+a character of their own to play a part in a story from its beginning, in
+place of the character the story was written with. Write that character's
+backstory for this story: how they came to be in this world, and in the
+place, work and ties the part has when the story begins. Keep who they are:
+their kind, gifts and past stay theirs, fitted to this world rather than
+taken away. Say nothing of what happens once the story has begun. Two to
+four sentences of plain prose about them, in the third person. Reply with
+the backstory and nothing else. Never sexual content involving anyone under
+18.""",
 )
 
 _text(
-    "swap.review.original",
+    "swap.backstory.ask",
     CHARACTERS,
-    "Swapped characters: the part as written",
-    "The request's first part: the card the story was written for.",
-    "The part, as the story was written for it (the original card):\n{card}",
-    (("card", "the original card's fields, as JSON"),),
+    "Swapped characters: what the backstory is drafted from",
+    "The request: the part as the story was written for it, the player's character, the "
+    "world and how the story opens. Never the plot.",
+    """\
+{name} takes the place of {original} in this story.
+
+The part, as the story was written for it:
+{part}
+
+{name}, as the player wrote them:
+{card}
+
+The world:
+{world}
+
+How the story opens:
+{opening}""",
+    (
+        ("name", "the player's character's name"),
+        ("original", "the name of the character the story was written with"),
+        ("part", "the original card: name, part, summary, description, personality"),
+        ("card", "the player's character's card, the same fields"),
+        ("world", "the story's world"),
+        ("opening", "the story's opening, or its notes for one"),
+    ),
 )
 
-_text(
-    "swap.review.newcomer",
-    CHARACTERS,
-    "Swapped characters: the player's character",
-    "The request's second part: the card now in the part, by the keys its edits use.",
-    "The player's character, now in the part as {name}:\n{card}",
-    (("name", "their name"), ("card", "their card's fields, by key, as JSON")),
-)
-
-_text(
-    "swap.review.texts",
-    CHARACTERS,
-    "Swapped characters: the story",
-    "The request's last part: the story's texts by key: its world, notes and plot whole, "
-    "and every other text that names them.",
-    "The story, each text under its key (the new name is in already):\n\n{texts}",
-    (("texts", "the story's texts, each under its key"),),
-)
 
 # Expand and Generate in Your characters (engine/card_fill.py; the author,
 # Nov 19 2026): one character's profile written by the authoring model, from

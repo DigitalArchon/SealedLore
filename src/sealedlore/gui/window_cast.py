@@ -343,8 +343,9 @@ class CastWindow:
 
     def _dialog_parent(self) -> QWidget:
         """A dialog opened from the guide or Setup (the Cast page lent to
-        them) stands over it."""
+        them), or from the backstories at Start, stands over it."""
         for host in (
+            getattr(self, "_backstory_dialog", None),
             getattr(self, "_follow_up_dialog", None),
             getattr(self, "_setup_dialog", None),
             getattr(self, "_guide", None),
