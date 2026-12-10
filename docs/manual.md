@@ -1306,6 +1306,19 @@ the file, and are put on the cards when the file is imported. It needs no
 story open; the editor's own **Start a story from this file** (its File menu)
 saves and imports in one go.
 
+**Add from…**, under the list on the left, brings in what you already have:
+characters from Your characters (every version), entries from a lorebook in
+Lorebooks, and the cast, places and lore of any other story. Tick what you
+want; each comes as a copy, its pictures (with their labels) copied into the
+`pictures` folder, so the plot file holds everything and can be shared on its
+own, and nothing you change in the plot reaches where it came from. A
+character's personality goes after their description, as the storyteller is
+told it, and a character from a SillyTavern card can bring their own lorebook
+as lore entries (**Bring their own lorebooks too**). Nothing is brought whose
+name the plot already has: the dialog says which were left out. A plot file
+not saved yet is saved first for the pictures (asked); otherwise they come
+without them.
+
 A plot file can carry the story's secrets as well: a `# Storyteller's notes`
 section, the truth behind what the story has not shown yet and what its
 people want and hide, sent to the storyteller alone. In the editor they are

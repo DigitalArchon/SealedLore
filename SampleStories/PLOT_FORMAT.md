@@ -21,7 +21,10 @@ a form for everything below, picks conditions, `brings:`, `reveals:`, `sets:`
 and `at:` from what the file already holds, and runs the importer over the
 file as you go, so its problems list is what an import would say. It opens
 hand-written files too, and keeps what it can't make sense of as written so
-the importer can point at it. **Story → Plot → Open in the plot editor…** opens it
+the importer can point at it. Its **Add from…** brings in characters from
+Your characters, entries from your lorebooks, and the cast, places and lore
+of your other stories, as copies with their pictures. **Story → Plot → Open in
+the plot editor…** opens it
 on a story you already have, everything filled in, to write its plot or
 change anything, and saves it all as a new story.
 

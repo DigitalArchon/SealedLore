@@ -36,6 +36,7 @@ from sealedlore.gui.plot_dialog import EDIT, FOLLOW_UP, PlotDialog, PlotReadyDia
 from sealedlore.gui.plot_editor import PlotEditorWindow
 from sealedlore.models.plot_file import PlotDocument
 from sealedlore.providers.base import ProviderError, StreamCancelled, error_detail
+from sealedlore.storage import lorebooks
 from sealedlore.storage.images import reference_files
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import story_dir
@@ -338,6 +339,19 @@ class PlotWindow:
         save_story_bundle(bundle, root=self.root)
         self.stories.refresh(selected_id=session.story.id if session else None)
         return notes
+
+    def plot_editor_collection(self):
+        """Your characters for the editor's Add from…, as kept now, and how
+        their pictures are read; None, said why, when they can't be read."""
+        session = self._collection_session()
+        if self._collection_problem:
+            self._tell_plot_editor("Your characters", self._collection_problem)
+            return None
+        return list(session.cast), session.pictures.read
+
+    def plot_editor_lorebooks(self):
+        """Each lorebook in Lorebooks, by name, with its entries as lore."""
+        return [(book.name, lorebooks.lore_of(book).entries) for book in self._lorebooks()]
 
     def plot_editor_start(self, story_id: str) -> None:
         """The editor's Start: the story opened here and, if it hasn't begun,

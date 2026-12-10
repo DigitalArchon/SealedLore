@@ -61,6 +61,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.engine.plot_bring import (
+    Offer,
+    ReadPicture,
+    Source,
+    bring_in,
+    collection_offers,
+    has_pictures,
+    lorebook_offers,
+    story_offers,
+)
 from sealedlore.engine.plot_file import (
     CHARACTER,
     EVENT,
@@ -92,6 +102,7 @@ from sealedlore.gui.guides import (
     WRITING_TIP,
     open_guide,
 )
+from sealedlore.gui.plot_bring import BringDialog, SourceChoice
 from sealedlore.gui.plot_editor_pages import (
     CharacterPage,
     EntryPage,
@@ -105,9 +116,17 @@ from sealedlore.gui.plot_editor_pages import (
     WayPage,
     WorldPage,
 )
-from sealedlore.gui.plot_pictures import copy_pictures, forget_folder, mirror_story_pictures
+from sealedlore.gui.plot_pictures import (
+    copy_pictures,
+    forget_folder,
+    keep_picture,
+    mirror_story_pictures,
+    saved_folder,
+)
 from sealedlore.gui.ref_images import inside
 from sealedlore.gui.sizing import size_to_screen
+from sealedlore.models.character import Character
+from sealedlore.models.lore import LoreEntry
 from sealedlore.models.plot_file import (
     CharacterDoc,
     EntryDoc,
@@ -238,6 +257,15 @@ class PlotEditorHost(Protocol):
         """Open the story in the main window and start it."""
         ...
 
+    def plot_editor_collection(self) -> tuple[list[Character], ReadPicture] | None:
+        """Your characters and how their pictures are read, or None when
+        they can't be read (said why)."""
+        ...
+
+    def plot_editor_lorebooks(self) -> list[tuple[str, list[LoreEntry]]]:
+        """Every lorebook kept in Lorebooks: its name and its entries."""
+        ...
+
 
 @dataclass
 class EditedStory:
@@ -301,6 +329,14 @@ class PlotEditorWindow(QMainWindow):
         self.down_button.setObjectName("smallButton")
         self.down_button.setToolTip("Move down")
         self.down_button.clicked.connect(lambda: self._move(1))
+        # What the author already has: Your characters, a lorebook, a story.
+        self.bring_button = QPushButton("Add from…")
+        self.bring_button.setToolTip(
+            "Bring characters, places and lore you already have into the plot: from Your "
+            "characters, a lorebook or another story. Copies, pictures and all."
+        )
+        self.bring_button.clicked.connect(self.bring_in)
+        self.bring_button.setVisible(host is not None)
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         for button in (
@@ -317,6 +353,7 @@ class PlotEditorWindow(QMainWindow):
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.addWidget(self.tree, 1)
         left_layout.addLayout(buttons)
+        left_layout.addWidget(self.bring_button)
 
         self.pages = QStackedWidget()
         self._pages: dict[str, Page] = {
@@ -775,6 +812,116 @@ class PlotEditorWindow(QMainWindow):
             return
         self._rebuild_tree(select=select)
         self._touch()
+
+    def _bring_choices(self) -> list[SourceChoice]:
+        """Where things can be brought from: Your characters, each lorebook,
+        each story (but the one the editor is on), each read when chosen."""
+        host = self.host
+        if host is None:
+            return []
+        choices = [SourceChoice("Your characters", self._collection_source)]
+        for name, entries in host.plot_editor_lorebooks():
+            choices.append(
+                SourceChoice(
+                    f"Lorebook: {name}",
+                    lambda name=name, entries=entries: Source(name, lorebook_offers(entries)),
+                )
+            )
+        for story_id, label in host.plot_editor_stories():
+            if self.story is not None and story_id == self.story.id:
+                continue
+            choices.append(
+                SourceChoice(
+                    f"Story: {label}", lambda story_id=story_id: self._story_source(story_id)
+                )
+            )
+        return choices
+
+    def _collection_source(self) -> Source | None:
+        found = self.host.plot_editor_collection() if self.host is not None else None
+        if found is None:
+            return None
+        cards, read = found
+        return Source("Your characters", collection_offers(cards), read)
+
+    def _story_source(self, story_id: str) -> Source | None:
+        host = self.host
+        bundle = host.plot_editor_bundle(story_id) if host is not None else None
+        if bundle is None:
+            return None
+        folder = host.plot_editor_folder(story_id)
+
+        def read(file: str) -> bytes | None:
+            if file in bundle.pending_files:
+                return bundle.pending_files[file]
+            path = inside(folder, file) if folder is not None else None
+            try:
+                return path.read_bytes() if path is not None and path.is_file() else None
+            except OSError:
+                return None
+
+        return Source(bundle.story.title, story_offers(bundle), read)
+
+    def _ask_what_to_bring(
+        self, choices: list[SourceChoice]
+    ) -> tuple[Source, list[Offer], bool] | None:
+        """The source, the offers ticked and whether their own lorebooks
+        come too; None on Cancel."""
+        dialog = BringDialog(choices, self)
+        try:
+            if dialog.exec() != QDialog.Accepted or dialog.source is None:
+                return None
+            return dialog.source, dialog.chosen(), dialog.with_lore()
+        finally:
+            dialog.deleteLater()
+
+    def bring_in(self) -> None:
+        """Add from…: copies of what the author already has, into the plot.
+        Their pictures are copied beside the plot file, which is saved first
+        when it has no place yet (asked); declined, they come without."""
+        choices = self._bring_choices()
+        if not choices:
+            return
+        answer = self._ask_what_to_bring(choices)
+        if answer is None:
+            return
+        source, offers, with_lore = answer
+        if not offers:
+            return
+        copy = None
+        if has_pictures(offers):
+            folder = saved_folder(self, self._folder, self.save)
+            if folder is not None:
+
+                def copy(picture: PictureDoc, owner: str) -> PictureDoc | None:
+                    data = source.read(picture.file)
+                    if not data:
+                        return None
+                    try:
+                        return keep_picture(
+                            data, Path(picture.file).suffix or ".png", folder, owner
+                        )
+                    except (OSError, ValueError):
+                        return None
+
+        before = {
+            CHARACTER: len(self.document.characters),
+            PLACE: len(self.document.places),
+            LORE: len(self.document.lore),
+        }
+        notes = bring_in(self.document, offers, with_lore=with_lore, copy_picture=copy)
+        added = [
+            (section, before[section])
+            for section in (CHARACTER, PLACE, LORE)
+            if len(self._items(section)) > before[section]
+        ]
+        if added:
+            self._rebuild_tree(select=(added[0][0], added[0][1], -1))
+            self._touch()
+        if notes:
+            QMessageBox.information(
+                self, "Added, with notes", "\n".join(f"• {note}" for note in notes)
+            )
 
     def _add_variant(self) -> None:
         ref = self.current_ref()
