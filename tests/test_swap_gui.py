@@ -180,9 +180,12 @@ def test_starting_swaps_john_for_your_wizard(app, tmp_path: Path, monkeypatch):
 
         monkeypatch.setattr(SwapChooser, "exec", choose_merrin)
         monkeypatch.setattr(StartDialog, "exec", start)
+        checked = []
+        monkeypatch.setattr(window, "_check_swaps", checked.append)
         window.start_story()
 
         session = window.session
+        assert [record.original.name for record in checked[0]] == ["John"]
         played = next(c for c in session.cast if c.id == john_id)
         assert played.name == "Merrin Vale" and played.linked.card_id == wizard.id
         assert session.story.held_character_id == john_id
@@ -235,5 +238,83 @@ def test_a_card_by_link_is_kept_and_offered(app, tmp_path: Path, monkeypatch):
         got = window._card_link_now(window)
         assert got is kept and kept in window._collection_session().cast
         assert Fake.closed
+    finally:
+        window.close()
+
+
+def test_the_check_offers_its_findings_and_makes_those_taken(app, tmp_path: Path, monkeypatch):
+    from sealedlore.engine.session import StorySession
+    from sealedlore.engine.swap_review import Edit, Finding, SwapReview
+    from sealedlore.gui.swap_review_dialog import SwapReviewDialog
+
+    bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
+    save_story_bundle(bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        window.open_story(bundle.story.id)
+        session = window.session
+        elena = session.supporting[0]
+        record = session.swap_in(elena.id, Character(name="Grak", full_description="An orc."))
+        tell = session.story.plot.events[0].tell
+        finding = Finding(
+            about="The part is a healer: your character gets rough battlefield medicine.",
+            why="Welcome: the town's medic.",
+            fix="your character",
+            edits=[Edit(where="you: description", old="", new="He can set a bone.")],
+        )
+        wording = Finding(
+            about="The story speaks of this part as a woman: those words become his.",
+            why="'she'",
+            fix="the story",
+            edits=[Edit(where="event Elena is taken: tell", old="Grak", new="Old Grak")],
+        )
+
+        def review(self, swap):
+            assert swap is record
+            return SwapReview(character_id=elena.id, name="Grak", findings=[finding, wording])
+
+        monkeypatch.setattr(StorySession, "review_swap", review)
+        shown = []
+
+        def accept(dialog) -> int:
+            shown.append(dialog)
+            first, second = dialog._rows[0][1]
+            # The spoiler is behind its button; the change can be reworded.
+            assert first.behind.isHidden()
+            first.show_button.click()
+            assert not first.behind.isHidden()
+            first.boxes[0][1].setPlainText("He learned to set bones in the war band.")
+            second.take.setChecked(False)
+            dialog.done(QDialog.Accepted)
+            return QDialog.Accepted
+
+        monkeypatch.setattr(SwapReviewDialog, "exec", accept)
+        window._check_swaps([record])
+        grak = session.supporting[0]
+        assert shown and grak.full_description.endswith("He learned to set bones in the war band.")
+        # The unticked one wasn't made.
+        assert session.story.plot.events[0].tell == tell
+    finally:
+        window.close()
+
+
+def test_a_check_that_fails_lets_the_story_start(app, tmp_path: Path, monkeypatch):
+    from sealedlore.engine.session import StorySession
+
+    bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
+    save_story_bundle(bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        window.open_story(bundle.story.id)
+        record = window.session.swap_in(window.session.cast[0].id, merrin())
+
+        def fails(self, swap):
+            raise ValueError("the reply held no findings")
+
+        monkeypatch.setattr(StorySession, "review_swap", fails)
+        warned = []
+        monkeypatch.setattr(window, "_warn_plain", lambda title, text: warned.append(text))
+        window._check_swaps([record])
+        assert warned and "start with your characters as they are" in warned[0]
     finally:
         window.close()

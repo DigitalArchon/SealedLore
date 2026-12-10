@@ -1474,6 +1474,21 @@ lore entry's own title stays as it is, since the plot finds its places by
 them. Restart and Duplicate settings keep the story as you swapped it; a part
 can be swapped again at the new Start.
 
+Before the story starts, the authoring model checks each swap: what the
+story relies on of the part that your character doesn't fit, such as the
+words it uses of them (a "she" for your man), a skill the part needs (the
+town's doctor, played by a warlord who never healed anyone), or a nature the
+world has no place for (a wizard in a world without magic). **Before the
+story starts** lists what it found, each said without giving the story away,
+with a change ticked to make: your character changed for this story, keeping
+who they are (their magic stays, rare and costly here), or the story's words
+changed to fit them. Their card in Your characters stays as it is either way.
+Untick what you'd rather keep; **Show why (spoiler)** shows what in the story
+the finding is about, and the change itself, which you can reword before it
+is made. **Start the story** makes the changes ticked; **Start without any
+changes** makes none. A check that is stopped or fails never keeps the story
+from starting: it starts with your characters as they are, and says so.
+
 ## Your characters
 
 Characters you keep for any story or chat, outside every story: File → Your

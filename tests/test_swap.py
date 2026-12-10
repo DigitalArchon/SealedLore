@@ -50,6 +50,13 @@ def test_names_are_renamed_whole_by_their_parts_and_names_only():
     assert rename(text) == (
         "Merrin said Merrin's kit was Elenara's. Merrin Vale and Rosa Ruiz left."
     )
+    # A new name that isn't a given name and a family name is said whole.
+    unit = dict(name_pairs(Character(name="Elowen Thistledown"), Character(name="Unit K-7")))
+    assert unit == {
+        "Elowen Thistledown": "Unit K-7",
+        "Elowen": "Unit K-7",
+        "Thistledown": "Unit K-7",
+    }
     # One pass: a new name is never renamed again.
     swap_back = renamer([("Merrin", "Elena"), ("Elena", "Merrin")])
     assert swap_back("Merrin and Elena") == "Elena and Merrin"

@@ -51,6 +51,7 @@ KIND_LABELS: dict[str, str] = {
     "competence_response": "Skill suggestions",
     "lore_cast_response": "Lore characters",
     "card_fill_response": "Character profiles",
+    "swap_review_response": "Swapped characters",
     "lore_people_response": "People in a lorebook",
     "lore_condense_response": "Condensed lore",
     "condense_response": "Condensed cards",

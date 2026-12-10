@@ -13,11 +13,16 @@ from PySide6.QtWidgets import QDialog, QProgressDialog, QWidget
 
 from sealedlore.engine.swap import swappable
 from sealedlore.gui import file_dialogs
+from sealedlore.gui.modal_job import run_with_progress
 from sealedlore.gui.start_dialog import swap_label
 from sealedlore.gui.swap_chooser import SwapChooser
+from sealedlore.gui.swap_review_dialog import SwapReviewDialog
 from sealedlore.gui.tavern_dialog import LinkDialog
 from sealedlore.gui.window_tavern import CARD_FILTER, LINK_FAILED, _LinkFetch
+from sealedlore.gui.worker import as_job
 from sealedlore.models.character import Character
+from sealedlore.models.swap import Swap
+from sealedlore.providers.base import ProviderError
 from sealedlore.providers.card_links import Fetched, LinkError, read_link
 from sealedlore.storage.tavern_cards import CardError, TavernCard, tavern_from_file
 
@@ -183,18 +188,101 @@ class SwapWindow:
             return None, wait.large
         return wait.result, None
 
-    def _apply_swaps(self, swaps: dict[str, Character]) -> list[str]:
+    def _apply_swaps(self, swaps: dict[str, Character]) -> tuple[list[Swap], list[str]]:
         """Each part chosen at the start played by the character chosen: a
-        linked copy of them, their pictures in, in the part's place. What
-        couldn't be done, in words."""
-        notes = []
+        linked copy of them, their pictures in, in the part's place. The
+        swaps made, and what couldn't be done, in words."""
+        made, notes = [], []
         for original_id, card in swaps.items():
             copy = self._story_copy_of(card)
             try:
-                self.session.swap_in(original_id, copy)
+                made.append(self.session.swap_in(original_id, copy))
             except (KeyError, ValueError) as exc:
                 notes.append(f"{card.name} couldn't take the part: {exc}")
         if swaps:
             self._on_cast_changed()
             self.refresh_panels()
-        return notes
+        return made, notes
+
+    def _swap_heading(self, record: Swap) -> str:
+        """Who is in which part, as the player may be told it: a part the plot
+        keeps hidden by its part alone."""
+        session = self.session
+        card = next(
+            (c for c in (*session.cast, *session.supporting) if c.id == record.original.id), None
+        )
+        name = card.name if card is not None else "Your character"
+        original = record.original
+        if original.plot_hidden and not self.config.show_plot_spoilers:
+            return f"{name}, in the part of someone the story brings in later" + (
+                f" ({original.part})" if original.part else ""
+            )
+        return f"{name}, in {original.name}'s part"
+
+    def _check_swaps(self, made: list[Swap]) -> None:
+        """What may not fit each swapped part, before the story starts: the
+        authoring model's findings, the player's choice of them made. A check
+        stopped or failed never keeps the story from starting: it starts as
+        swapped, said so."""
+        if not made:
+            return
+        session = self.session
+        result: dict[str, object] = {}
+
+        @as_job
+        def job():
+            reviews, failed = [], []
+            for record in made:
+                try:
+                    reviews.append((self._swap_heading(record), session.review_swap(record)))
+                except (ProviderError, ValueError) as exc:
+                    failed.append(f"{record.original.name}'s part: {exc}")
+            result["reviews"], result["failed"] = reviews, failed
+
+        run_with_progress(
+            self,
+            session,
+            f"{session.authoring_model} is checking what may not fit…",
+            job,
+            result,
+            title="Your characters in their parts",
+        )
+        for usage in session.unreported_usage:
+            self.status_strip.add_cost(usage)
+        session.unreported_usage.clear()
+        self._refresh_story_cost()
+        if "error" in result or result.get("stopped") or result.get("let_go"):
+            why = result.get("error") or "it was stopped"
+            self.statusBar().showMessage(
+                f"The check of your characters in their parts didn't finish ({why}): the story "
+                "starts with them as they are.",
+                15000,
+            )
+            return
+        failed = result.get("failed") or []
+        if failed:
+            self._warn_plain(
+                "Not every part was checked",
+                "These parts start with your characters as they are:\n" + "\n".join(failed),
+            )
+        reviews = result.get("reviews") or []
+        if not any(review.findings for _heading, review in reviews):
+            if reviews:
+                self.statusBar().showMessage(
+                    "Nothing about your characters seems to clash with their parts.", 10000
+                )
+            return
+        dialog = SwapReviewDialog(reviews, self)
+        try:
+            dialog.exec()
+            taken = dialog.taken()
+        finally:
+            dialog.deleteLater()
+        notes = []
+        for review, findings in taken:
+            notes += session.fix_swap(review, findings)
+        if taken:
+            self._on_cast_changed()
+            self.refresh_panels()
+        if notes:
+            self._warn_plain("Not every change was made", "\n".join(notes))

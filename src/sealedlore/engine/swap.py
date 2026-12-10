@@ -19,7 +19,7 @@ their pictures copied in) before handing it over.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 
 from sealedlore.engine.scene_state import rename_in_scene
 from sealedlore.engine.validators import TITLES
@@ -39,6 +39,10 @@ def swappable(bundle: StoryBundle) -> list[tuple[Character, bool]]:
     return found
 
 
+# A part of a name that is a word: letters, an apostrophe or a hyphen between.
+_WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
+
+
 def _is_name(word: str) -> bool:
     return bool(word) and word[0].isupper() and word.strip(".").casefold() not in TITLES
 
@@ -55,6 +59,9 @@ def name_pairs(
     Longest first, each looked for once."""
     new = newcomer.name.strip()
     new_parts = [part for part in new.split() if _is_name(part)] or [new]
+    if not all(_WORD.fullmatch(part) for part in new_parts):
+        # Not a given name and a family name ("Unit K-7"): said whole.
+        new_parts = [new]
     others_parts = {
         part.casefold()
         for other in others
@@ -105,47 +112,74 @@ def _item(items: list, index: int) -> Text:
     return (lambda: items[index], write)
 
 
-def story_texts(bundle: StoryBundle, newcomer_id: str) -> Iterator[Text]:
-    """Every text of the story that may name someone, but the player's
-    character's own card (their words are theirs). Lore and place titles are
-    left as they are: the plot names its places by them."""
+def story_texts(bundle: StoryBundle, newcomer_id: str) -> dict[str, Text]:
+    """Every text of the story that may name someone, by a key a model can
+    read ("world", "event The fall of Hellsville: tell", "Jane: description"),
+    but the player's character's own card (their words are theirs: see
+    `card_texts`). Lore and place titles are left as they are: the plot names
+    its places by them. A key that would come twice is numbered."""
+    texts: dict[str, Text] = {}
+
+    def add(key: str, text: Text) -> None:
+        number, unique = 2, key
+        while unique in texts:
+            unique = f"{key} ({number})"
+            number += 1
+        texts[unique] = text
+
     story = bundle.story
-    for owner, name in (
-        (story, "world_bible"),
-        (story, "storyteller_notes"),
-        (story.setup, "description"),
-        (story.setup, "opening_text"),
-        (story.style, "notes"),
+    for key, owner, name in (
+        ("world", story, "world_bible"),
+        ("storyteller's notes", story, "storyteller_notes"),
+        ("story description", story.setup, "description"),
+        ("opening", story.setup, "opening_text"),
+        ("style notes", story.style, "notes"),
     ):
-        yield _field(owner, name)
-    for scene in (story.setup.starting_scene, story.scene):
-        yield _field(scene, "location")
-        yield _field(scene, "situation")
+        add(key, _field(owner, name))
+    for where, scene in (("starting scene", story.setup.starting_scene), ("scene", story.scene)):
+        add(f"{where}: location", _field(scene, "location"))
+        add(f"{where}: situation", _field(scene, "situation"))
         for index in range(len(scene.still_open)):
-            yield _item(scene.still_open, index)
+            add(f"{where}: still open {index + 1}", _item(scene.still_open, index))
         for offstage in scene.offstage_but_nearby:
-            yield _field(offstage, "note")
+            add(f"{where}: nearby", _field(offstage, "note"))
     for card in (*bundle.cast, *bundle.supporting.characters):
         if card.id == newcomer_id:
             continue
         # (A condensed version is of the text before: out of date now, it is
         # written again, as after any edit.)
-        for name in ("summary", "full_description", "voice_notes", "personality"):
-            yield _field(card, name)
+        for key, name in CARD_FIELDS:
+            add(f"{card.name}: {key}", _field(card, name))
     for entry in bundle.lore:
-        yield _field(entry, "content")
+        add(f"lore {entry.title}: content", _field(entry, "content"))
         for index in range(len(entry.keywords)):
-            yield _item(entry.keywords, index)
+            add(f"lore {entry.title}: keyword {index + 1}", _item(entry.keywords, index))
     plot = story.plot
     if plot is not None:
         for fact in plot.facts:
-            yield _field(fact, "meaning")
+            add(f"fact {fact.name}: meaning", _field(fact, "meaning"))
         for event in plot.events:
             for name in ("title", "trigger", "tell", "aftermath"):
-                yield _field(event, name)
+                add(f"event {event.title}: {name}", _field(event, name))
             for variant in event.variants:
                 for name in ("title", "trigger", "tell"):
-                    yield _field(variant, name)
+                    add(f"event {event.title} / {variant.title}: {name}", _field(variant, name))
+    return texts
+
+
+# A card's texts, by what a key calls them and the field they are.
+CARD_FIELDS = (
+    ("summary", "summary"),
+    ("description", "full_description"),
+    ("voice", "voice_notes"),
+    ("personality", "personality"),
+)
+# The player's character's own, by key: what the review may change of them.
+YOU = "you"
+
+
+def card_texts(card: Character) -> dict[str, Text]:
+    return {f"{YOU}: {key}": _field(card, name) for key, name in CARD_FIELDS}
 
 
 def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
@@ -187,7 +221,7 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
     pairs = name_pairs(original, newcomer, others)
     rename = renamer(pairs)
     changed = 0
-    for read, write in story_texts(bundle, newcomer.id):
+    for read, write in story_texts(bundle, newcomer.id).values():
         text = read()
         if not text:
             continue

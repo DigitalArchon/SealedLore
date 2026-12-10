@@ -2276,9 +2276,11 @@ class MainWindow(
         # First: the player's own characters in the parts they chose, under
         # the parts' ids, so everything after (who plays whom, the pins, the
         # character held) holds for them.
-        swap_notes = self._apply_swaps(swaps)
+        made, swap_notes = self._apply_swaps(swaps)
         if swap_notes:
             self._warn_plain("Not every part was swapped", "\n".join(swap_notes))
+        # What may not fit them, before anything is written of them.
+        self._check_swaps(made)
         if kept_wanted:
             self._add_kept_pictures(kept)
         # Who a model of their own plays, before the opening: its passage is

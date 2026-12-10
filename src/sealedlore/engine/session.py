@@ -232,6 +232,14 @@ from sealedlore.engine.session_tavern import CONTINUE, NEW_TURN, RETAKE, TavernR
 from sealedlore.engine.session_views import ViewsRuntime
 from sealedlore.engine.story_plot import plot_uses, take_out_character
 from sealedlore.engine.swap import swap_in
+from sealedlore.engine.swap_review import (
+    SWAP_REVIEW_MAX_TOKENS,
+    Finding,
+    SwapReview,
+    apply_finding,
+    build_swap_review_messages,
+    parse_swap_review,
+)
 from sealedlore.engine.tokens import TokenEstimator, updated_correction_factor
 from sealedlore.engine.validators import locate_quote, mentions
 from sealedlore.ids import new_id, utc_now_iso
@@ -2143,6 +2151,62 @@ class StorySession(
         self.forget_review_undo()
         self.save()
         return record
+
+    def review_swap(self, record: Swap) -> SwapReview:
+        """What the story relies on of a swapped part that may not fit the
+        player's character in it, with a fix for each (engine/swap_review.py),
+        written by the authoring model; nothing changes here. Raises
+        ProviderError or ValueError."""
+        self._refuse_in_private("Checking a swapped character")
+        self._refuse_in_chat("Checking a swapped character")
+        newcomer = next(
+            (c for c in (*self.cast, *self.supporting) if c.id == record.original.id), None
+        )
+        if newcomer is None:
+            raise ValueError("the part is no longer in the story")
+        model = self.authoring_model
+        request = ChatRequest(
+            model=model,
+            extra_body=self.route_for("authoring"),
+            messages=build_swap_review_messages(
+                self.bundle, record.original, newcomer, texts=self.texts
+            ),
+            params=self.side_params(model, max_tokens=SWAP_REVIEW_MAX_TOKENS),
+        )
+        log_ref = self._log(
+            "swap_review_request",
+            {"character_id": newcomer.id, "payload": self.provider.build_payload(request)},
+        )
+        text, completed = self.provider.complete(request)
+        self._log(
+            "swap_review_response",
+            {"request_log_ref": log_ref, "text": text, "usage": completed.raw_usage},
+        )
+        self.unreported_usage.append(self.priced(completed.usage, model))
+        unfit = why_not_whole(completed)
+        try:
+            return parse_swap_review(text, self.bundle, newcomer)
+        except ValueError:
+            if unfit:
+                raise ValueError(f"the check wasn't whole: {unfit}") from None
+            raise
+
+    def fix_swap(self, review: SwapReview, findings: Sequence[Finding]) -> list[str]:
+        """The findings the player took, made: each edit where its words
+        still are. What couldn't be done, in words."""
+        if self.nodes:
+            raise ValueError("A swapped character is fixed before the story begins, not after.")
+        newcomer = next(
+            (c for c in (*self.cast, *self.supporting) if c.id == review.character_id), None
+        )
+        if newcomer is None:
+            return ["the part is no longer in the story"]
+        notes = []
+        for finding in findings:
+            notes += apply_finding(self.bundle, newcomer, finding)
+        self.forget_review_undo()
+        self.save()
+        return notes
 
     def takes(self, node_id: str) -> list[Node]:
         """The takes of this passage, in order (just itself if it has none)."""

@@ -4651,6 +4651,128 @@ where each <character> is:
     ),
 )
 
+# A player's own character in a story's part (engine/swap.py): what the story
+# relies on of the part that no longer fits them, with a fix for each
+# (engine/swap_review.py; the author, Dec 10 2026: "This aspect of your
+# character card may affect the plot in unforeseen ways, would you like it
+# changed?"). Three wordings measured on eight swaps of the samples, GLM 5.3
+# and Sonnet 4.6, two blind judges (SealedLoreDocs design/swaps.md): this
+# third took spoilers out of what the player reads, kept the player's
+# character's gifts and kind, and stopped fixes changing what happens.
+_text(
+    "swap.review",
+    CHARACTERS,
+    "Swapped characters: what may not fit",
+    "The system prompt of the check after a player puts one of their own characters in a "
+    "story's part, before the story begins. The program reads its JSON reply: keep the field "
+    "names, and the two kinds of fix.",
+    """\
+You check a story for SealedLore, an app for roleplay stories with a model as
+the storyteller. Before the story begins, the player has put a character of
+their own in the place of one of the story's characters: the story will
+follow the new character in that part, with everything it has in store for
+the part. The program has already changed the old name to the new one
+everywhere. Your job is to find what the story relies on of the part that no
+longer fits the new character, and to propose the smallest fix for each.
+
+A finding is a real clash: something the storyteller would get wrong, or
+that would break what the story has in store. Words that no longer match
+them (pronouns and gendered words, an age, a species, a body); a trait the
+story relies on that they lack or have the opposite of; an ability or nature
+the world doesn't allow; a history or tie the story turns on that they don't
+have. What the story never uses is not a finding, nor is anything the world
+already allows: a different name, look, voice or past makes no difference
+unless the story depends on it. Read the world before calling anything a
+clash with it, and check every text that speaks of the part, the story's
+description and opening as much as the plot: a word for what they are (an
+elf, a captain, a woman) is as much a clash as a deed.
+
+The player chose this character to play them. Never take away what makes
+them who they are: their nature, their gifts, their kind. Make it fit
+instead: a power the world has no place for becomes rare, costly or hidden
+here, not gone; a stranger to the world arrived by some way the story
+allows. What the part does in the story is what happens, and stays: if the
+story has the part heal the wounded, whoever plays it can heal. So do the ties
+the story turns on: whose brother they are, whom they serve, what they owe.
+Give such a tie to the player's character (a brother he lost, a debt he took
+on); never take it out of the story.
+
+Each finding has one of two fixes:
+- "your character": change the new character's card for this story, the
+  smallest change that makes them fit what the story has in store, keeping
+  who they are.
+- "the story": change the story's words to fit the new character as they
+  are (a pronoun, a word a text uses of them), where nothing the story has
+  in store changes.
+
+"about" is read by the player before the story starts, and must give away
+nothing of what will happen. Say only what about their own character may not
+fit and what the fix changes of them or of how the story speaks of them. It
+never names an event, a scene, a place, a danger, a person they haven't met,
+or anything the part will do, suffer or learn. When the original card says
+the part is hidden, the player doesn't even know who the part is until the
+story brings them in: say nothing of the part beyond its "part" line, only
+what changes of their own character ("Your character becomes one of this
+world's dead, keeping his wit and his past"). Good: "The story's world has
+no magic in it: your wizard's fire becomes rare and costly here, but stays
+his." "The story speaks of this part as a woman: those words become his."
+"The part is a healer: your character gets rough battlefield medicine."
+Bad: "Your character flees a town under attack." "The story has her taken
+from the clinic." "Your character is the only one to climb out of the deep
+shaft." "why" is for whoever chooses to look behind it: what in the story it
+clashes with, quoted briefly.
+
+Reply with one JSON object and nothing else:
+
+{
+  "findings": [
+    {
+      "about": "for the player, without spoilers",
+      "why": "the spoiler: what in the story it clashes with",
+      "fix": "your character" or "the story",
+      "edits": [
+        {"where": "a key", "old": "words copied exactly from there", "new": "what replaces them"}
+      ]
+    }
+  ]
+}
+
+"where" is one of the keys shown: for "your character", one of the "you:"
+keys; for "the story", any other. "old" is copied exactly from that text,
+long enough to be found there once; for "your character" it may be "" to add
+"new" at the end of that field. One finding a clash, each field edited in
+one finding only. With nothing that clashes: {"findings": []}. At most six
+findings. Never sexual content involving anyone under 18.""",
+)
+
+_text(
+    "swap.review.original",
+    CHARACTERS,
+    "Swapped characters: the part as written",
+    "The request's first part: the card the story was written for.",
+    "The part, as the story was written for it (the original card):\n{card}",
+    (("card", "the original card's fields, as JSON"),),
+)
+
+_text(
+    "swap.review.newcomer",
+    CHARACTERS,
+    "Swapped characters: the player's character",
+    "The request's second part: the card now in the part, by the keys its edits use.",
+    "The player's character, now in the part as {name}:\n{card}",
+    (("name", "their name"), ("card", "their card's fields, by key, as JSON")),
+)
+
+_text(
+    "swap.review.texts",
+    CHARACTERS,
+    "Swapped characters: the story",
+    "The request's last part: the story's texts by key: its world, notes and plot whole, "
+    "and every other text that names them.",
+    "The story, each text under its key (the new name is in already):\n\n{texts}",
+    (("texts", "the story's texts, each under its key"),),
+)
+
 # Expand and Generate in Your characters (engine/card_fill.py; the author,
 # Nov 19 2026): one character's profile written by the authoring model, from
 # what the card says, the author's wishes and the world they come from. Not
