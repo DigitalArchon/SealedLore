@@ -1483,7 +1483,13 @@ world has no place for (a wizard in a world without magic). **Before the
 story starts** lists what it found, each said without giving the story away,
 with a change ticked to make: your character changed for this story, keeping
 who they are (their magic stays, rare and costly here), or the story's words
-changed to fit them. Their card in Your characters stays as it is either way.
+changed to fit them. A change to your character rewrites the whole field, the
+summary along with the description, so their card never says two things.
+Last comes who your character is in this story when it begins (the town's
+doctor, who keeps the clinic), added to their card as "In this story: …":
+the storyteller knows them only by their card, so without it the part's place
+in the story would be lost. Their card in Your characters stays as it is
+either way.
 Untick what you'd rather keep; **Show why (spoiler)** shows what in the story
 the finding is about, and the change itself, which you can reword before it
 is made. **Start the story** makes the changes ticked; **Start without any

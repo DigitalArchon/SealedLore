@@ -10,10 +10,16 @@ character, and the story by keys (engine/swap.py `story_texts`,
 `card_texts`): the world, the notes and the plot whole, and every other text
 that names them. Each finding is said to the player without spoilers
 (`about`), with the spoiler behind it (`why`) and its fix: edits to the
-player's character's card for this story, or to the story's words. Code
-holds each edit to the text it names (found there, of the kind the fix
-says), and keeps only findings with an edit left. Pure: the session makes
-the call, the window asks the player.
+player's character's card for this story (a field rewritten whole), or to
+the story's words. Code holds each edit to the text it names (found there,
+of the kind the fix says), and keeps only findings with an edit left. The
+reply also says who they are in this story when it begins
+(`in_this_story`): the storyteller knows them only by their card, so it is
+offered last, added to their description as "In this story: …", the way a
+draft puts a character of the player's into the story it writes (playtest,
+Dec 10 2026: with nothing on his card saying so, the orc in the doctor's
+part never learned he was the town's doctor). Pure: the session makes the
+call, the window asks the player.
 """
 
 from __future__ import annotations
@@ -33,16 +39,35 @@ YOUR_CHARACTER = "your character"
 THE_STORY = "the story"
 FIXES = (YOUR_CHARACTER, THE_STORY)
 MOST_FINDINGS = 6
-SWAP_REVIEW_MAX_TOKENS = 4000
+# Room for models that reason at length (Gemini 4 Neon spent 2,600-3,800
+# tokens thinking at its lowest level).
+SWAP_REVIEW_MAX_TOKENS = 8000
 # Texts sent whole whatever they name: where a clash would be.
 ALWAYS = ("world", "storyteller's notes", "opening", "story description")
+# Their place in the story, as the player is told of it: never a spoiler,
+# whatever the part (the words are behind Show why).
+IN_THIS_STORY = "In this story: "
+IN_THIS_STORY_ABOUT = (
+    "Who your character is in this story when it begins is added to their card, so the "
+    "storyteller plays them in the part."
+)
+IN_THIS_STORY_WHY = (
+    "The storyteller knows your character only by their card: this tells it their place, work "
+    "and ties as the part has them at the start."
+)
+DESCRIPTION = "you: description"
 
 
 @dataclass
 class Edit:
+    """`old` replaced by `new` where `where` holds it; `old` "" adds `new` at
+    the end of a field of their card; `whole`: the field rewritten, `old`
+    being all of it as it was."""
+
     where: str
     old: str
     new: str
+    whole: bool = False
 
 
 @dataclass
@@ -135,8 +160,9 @@ def _places(bundle: StoryBundle, newcomer: Character) -> dict[str, dict[str, Tex
 
 def parse_swap_review(text: str, bundle: StoryBundle, newcomer: Character) -> SwapReview:
     """The reply as findings the program can make: each edit held to a text
-    of its fix's kind that holds its words (or, on the player's card, to an
-    addition at a field's end). ValueError for a reply that isn't the shape."""
+    of its fix's kind that holds its words (on the player's card, a field
+    rewritten whole, or an addition at a field's end), then who they are in
+    this story, last. ValueError for a reply that isn't the shape."""
     data = extract_json(text, dict, "findings")
     found = data.get("findings")
     if not isinstance(found, list):
@@ -144,6 +170,8 @@ def parse_swap_review(text: str, bundle: StoryBundle, newcomer: Character) -> Sw
     places = _places(bundle, newcomer)
     review = SwapReview(character_id=newcomer.id, name=newcomer.name)
     for item in found:
+        if len(review.findings) == MOST_FINDINGS:
+            break
         if not isinstance(item, dict):
             continue
         fix = str(item.get("fix") or "").strip().casefold()
@@ -153,32 +181,66 @@ def parse_swap_review(text: str, bundle: StoryBundle, newcomer: Character) -> Sw
             continue
         edits = []
         for raw in item.get("edits") or []:
-            if not isinstance(raw, dict):
+            edit = _edit(raw, places[fix], fix) if isinstance(raw, dict) else None
+            if edit is None:
                 review.dropped += 1
-                continue
-            where = str(raw.get("where") or "").strip()
-            old = str(raw.get("old") if raw.get("old") is not None else "")
-            new = str(raw.get("new") if raw.get("new") is not None else "")
-            text = places[fix].get(where)
-            current = (text[0]() or "") if text is not None else None
-            appending = fix == YOUR_CHARACTER and old == "" and new.strip()
-            if current is None or new == old or (not appending and (not old or old not in current)):
-                review.dropped += 1
-                continue
-            edits.append(Edit(where=where, old=old, new=new))
+            else:
+                edits.append(edit)
         if edits:
             review.findings.append(
                 Finding(about=about, why=str(item.get("why") or "").strip(), fix=fix, edits=edits)
             )
-        if len(review.findings) == MOST_FINDINGS:
-            break
+    place = _in_this_story(data.get("in_this_story"))
+    if place:
+        review.findings.append(
+            Finding(
+                about=IN_THIS_STORY_ABOUT,
+                why=IN_THIS_STORY_WHY,
+                fix=YOUR_CHARACTER,
+                edits=[Edit(where=DESCRIPTION, old="", new=place)],
+            )
+        )
     return review
+
+
+def _edit(raw: dict, texts: dict[str, Text], fix: str) -> Edit | None:
+    """One edit as the program can make it, or None: a field of their card
+    rewritten whole ("whole"), or words found there replaced ("old" and
+    "new"; "old" "" on their card adds "new" at the field's end)."""
+    where = str(raw.get("where") or "").strip()
+    text = texts.get(where)
+    if text is None:
+        return None
+    current = text[0]() or ""
+    whole = raw.get("whole")
+    if isinstance(whole, str):
+        if fix != YOUR_CHARACTER or not whole.strip() or whole.strip() == current.strip():
+            return None
+        return Edit(where=where, old=current, new=whole.strip(), whole=True)
+    old = str(raw.get("old") if raw.get("old") is not None else "")
+    new = str(raw.get("new") if raw.get("new") is not None else "")
+    appending = fix == YOUR_CHARACTER and old == "" and new.strip()
+    if new == old or (not appending and (not old or old not in current)):
+        return None
+    return Edit(where=where, old=old, new=new)
+
+
+def _in_this_story(said) -> str:
+    """Who they are in this story, as it goes on their card ("In this story:
+    …"); "" when the reply says nothing usable."""
+    if not isinstance(said, str) or not said.strip():
+        return ""
+    words = " ".join(said.split())
+    if words.casefold().startswith(IN_THIS_STORY.strip().casefold()):
+        words = words[len(IN_THIS_STORY.strip()) :].strip()
+    return IN_THIS_STORY + words if words else ""
 
 
 def apply_finding(bundle: StoryBundle, newcomer: Character, finding: Finding) -> list[str]:
     """Make one finding's edits: each where its words still are (an earlier
-    finding may have changed them), an addition at the field's end. Returns
-    what couldn't be done, in words."""
+    finding may have changed them), an addition at the field's end, a field
+    rewritten only if nothing else changed it first. Returns what couldn't be
+    done, in words."""
     texts = _places(bundle, newcomer)[finding.fix]
     notes = []
     for edit in finding.edits:
@@ -188,7 +250,12 @@ def apply_finding(bundle: StoryBundle, newcomer: Character, finding: Finding) ->
             continue
         read, write = place
         current = read() or ""
-        if edit.old == "" and finding.fix == YOUR_CHARACTER:
+        if edit.whole:
+            if current == edit.old:
+                write(edit.new)
+            else:
+                notes.append(f"{edit.where} had changed since the check, so it wasn't rewritten")
+        elif edit.old == "" and finding.fix == YOUR_CHARACTER:
             write((current.rstrip() + "\n\n" + edit.new.strip()).strip())
         elif edit.old and edit.old in current:
             write(current.replace(edit.old, edit.new, 1))

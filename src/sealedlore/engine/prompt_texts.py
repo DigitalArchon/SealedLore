@@ -4655,17 +4655,23 @@ where each <character> is:
 # relies on of the part that no longer fits them, with a fix for each
 # (engine/swap_review.py; the author, Dec 10 2026: "This aspect of your
 # character card may affect the plot in unforeseen ways, would you like it
-# changed?"). Three wordings measured on eight swaps of the samples, GLM 5.3
-# and Sonnet 4.6, two blind judges (SealedLoreDocs design/swaps.md): this
-# third took spoilers out of what the player reads, kept the player's
-# character's gifts and kind, and stopped fixes changing what happens.
+# changed?"). Measured on eight swaps of the samples, blind judges
+# (SealedLoreDocs design/swaps.md). The third wording took spoilers out of
+# what the player reads, kept the player's character's gifts and kind, and
+# stopped fixes changing what happens. Played, the orc in the doctor's part
+# never learned he was the town's doctor (the storyteller reads only his
+# card), so the fifth adds who they are in the story at the start
+# ("in_this_story"), rewrites whole fields, gives no skill for a deed the
+# story leaves to the player, and keeps what they are when a field is
+# rewritten: fewer spoilers and bad edits on Opus 5.5 and Sonnet 4.6, the
+# doctor's part played as the doctor.
 _text(
     "swap.review",
     CHARACTERS,
     "Swapped characters: what may not fit",
     "The system prompt of the check after a player puts one of their own characters in a "
     "story's part, before the story begins. The program reads its JSON reply: keep the field "
-    "names, and the two kinds of fix.",
+    'names, the two kinds of fix, "whole" for a field of their card and "in_this_story".',
     """\
 You check a story for SealedLore, an app for roleplay stories with a model as
 the storyteller. Before the story begins, the player has put a character of
@@ -4695,12 +4701,20 @@ allows. What the part does in the story is what happens, and stays: if the
 story has the part heal the wounded, whoever plays it can heal. So do the ties
 the story turns on: whose brother they are, whom they serve, what they owe.
 Give such a tie to the player's character (a brother he lost, a debt he took
-on); never take it out of the story.
+on); never take it out of the story. Only what the story makes the part do
+stays: what it leaves to the player is theirs to do their own way. Never give
+the player's character the original's skills, training or strengths for it:
+that the part was written for a soldier is no reason to make a wizard a
+fighter.
 
 Each finding has one of two fixes:
 - "your character": change the new character's card for this story, the
   smallest change that makes them fit what the story has in store, keeping
-  who they are.
+  who they are. Rewrite each field you change whole, the summary as much as
+  the description, so nothing left on the card says what the change undoes.
+  Rewriting a field changes only what the finding is about: every other word
+  stays as the player wrote it, and what they are most of all (a dragon stays
+  a dragon, a ghost a ghost, a witch keeps her spells).
 - "the story": change the story's words to fit the new character as they
   are (a pronoun, a word a text uses of them), where nothing the story has
   in store changes.
@@ -4722,27 +4736,41 @@ from the clinic." "Your character is the only one to climb out of the deep
 shaft." "why" is for whoever chooses to look behind it: what in the story it
 clashes with, quoted briefly.
 
+The storyteller knows the player's character only by their card, which was
+written for somewhere else. Write "in_this_story": who they are in this
+story when it begins, fitted to them, as the original card has it for the
+part: what they are here, where they live or are found, what they do, whom
+they are tied to (the village's blacksmith, who keeps the forge by the mill;
+the captain's younger sister, left behind when he sailed). Two or three
+sentences about them as they are at the start: never anything the story
+will do to them, nor how it ends. Their place, work and ties at the start go
+there, not in a finding.
+
 Reply with one JSON object and nothing else:
 
 {
+  "in_this_story": "who they are in this story when it begins",
   "findings": [
     {
       "about": "for the player, without spoilers",
       "why": "the spoiler: what in the story it clashes with",
       "fix": "your character" or "the story",
       "edits": [
-        {"where": "a key", "old": "words copied exactly from there", "new": "what replaces them"}
+        {"where": "a you: key", "whole": "that field's whole new text"},
+        {"where": "a key of the story", "old": "words copied exactly from there",
+         "new": "what replaces them"}
       ]
     }
   ]
 }
 
-"where" is one of the keys shown: for "your character", one of the "you:"
-keys; for "the story", any other. "old" is copied exactly from that text,
-long enough to be found there once; for "your character" it may be "" to add
-"new" at the end of that field. One finding a clash, each field edited in
-one finding only. With nothing that clashes: {"findings": []}. At most six
-findings. Never sexual content involving anyone under 18.""",
+"where" is one of the keys shown. For "your character", one of the "you:"
+keys, and "whole" is that field's whole new text. For "the story", any other
+key, with "old" copied exactly from that text, long enough to be found there
+once, and "new" what replaces it. One finding a clash, each field edited in
+one finding only. With nothing that clashes, "findings" is [], and
+"in_this_story" is written all the same. At most six findings. Never sexual
+content involving anyone under 18.""",
 )
 
 _text(

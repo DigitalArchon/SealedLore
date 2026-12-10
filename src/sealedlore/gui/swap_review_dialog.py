@@ -62,7 +62,11 @@ class _FindingRow(QFrame):
         self.boxes: list[tuple[Edit, QPlainTextEdit]] = []
         for edit in finding.edits:
             said = QLabel(
-                f"{edit.where}: in place of “{edit.old}”" if edit.old else f"{edit.where}: added"
+                f"{edit.where}: rewritten"
+                if edit.whole
+                else f"{edit.where}: in place of “{edit.old}”"
+                if edit.old
+                else f"{edit.where}: added"
             )
             said.setObjectName("hintLabel")
             said.setWordWrap(True)
@@ -94,10 +98,12 @@ class _FindingRow(QFrame):
         boxes now say; None when unticked."""
         if not self.take.isChecked():
             return None
+        # A field rewritten and then emptied stays as it was; words replaced
+        # by nothing are taken out.
         edits = [
-            Edit(where=edit.where, old=edit.old, new=box.toPlainText())
+            Edit(where=edit.where, old=edit.old, new=box.toPlainText(), whole=edit.whole)
             for edit, box in self.boxes
-            if box.toPlainText().strip() or edit.old
+            if box.toPlainText().strip() or (edit.old and not edit.whole)
         ]
         return Finding(
             about=self.finding.about, why=self.finding.why, fix=self.finding.fix, edits=edits

@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QLabel  # noqa: E402
 
 from sealedlore.engine.plot_md import parse_plot_markdown  # noqa: E402
 from sealedlore.gui import window_swap  # noqa: E402
@@ -318,3 +318,32 @@ def test_a_check_that_fails_lets_the_story_start(app, tmp_path: Path, monkeypatc
         assert warned and "start with your characters as they are" in warned[0]
     finally:
         window.close()
+
+
+def test_a_field_rewritten_shows_as_rewritten_and_emptied_stays_as_it_was(app):
+    from sealedlore.engine.swap_review import Edit, Finding, SwapReview
+    from sealedlore.gui.swap_review_dialog import SwapReviewDialog
+
+    rewrite = Finding(
+        about="a",
+        why="b",
+        fix="your character",
+        edits=[
+            Edit(where="you: summary", old="An orc.", new="An orc healer.", whole=True),
+            Edit(where="you: description", old="Old words.", new="New words.", whole=True),
+        ],
+    )
+    dialog = SwapReviewDialog([("Grak, in Elena's part", SwapReview("e", "Grak", [rewrite]))])
+    try:
+        row = dialog._rows[0][1][0]
+        labels = [label.text() for label in row.behind.findChildren(QLabel)]
+        assert "you: summary: rewritten" in labels
+        assert not any("An orc." in text for text in labels)
+        row.boxes[1][1].setPlainText("  ")
+        dialog.done(QDialog.Accepted)
+        ((_review, (taken,)),) = dialog.taken()
+        assert [(e.where, e.new, e.whole) for e in taken.edits] == [
+            ("you: summary", "An orc healer.", True)
+        ]
+    finally:
+        dialog.deleteLater()
