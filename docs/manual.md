@@ -1477,8 +1477,12 @@ keeps hidden until an event brings them in is shown by that part alone, not
 by name (Doomsville's town doctor is one, to try it with). **Swap…** chooses
 who plays the part: one of Your characters, or a
 card brought in on the spot with **Import a card file…** or **From a
-link…** (kept in Your characters, as any import is). **As written** takes the
-swap back. **Play as** then names your character in the part.
+link…** (kept in Your characters, as any import is). Where the plot speaks of
+the part in placeholders (see the plot editor), the chooser also asks whether
+your character is **A man** or **A woman** ("In this story they are"), guessed
+from their card, so the story's "he" and "she" for the part are theirs; their
+card in Your characters stays as it is. **As written** takes the swap back.
+**Play as** then names your character in the part.
 
 Pressing **Start** puts your character in the part's place: their name,
 description, voice, pictures and looks, as a linked copy (see "Into a story"
@@ -1486,9 +1490,10 @@ under Your characters), so whatever the story changes of them can go back to
 their card later, and their card stays as it is meanwhile. Everything the
 story has in store for the part is theirs now: the events that bring them in
 or happen to them, whether the plot keeps them hidden until then, and where
-they are at the start. Every mention of the original in the story's words is
-renamed: the world, the opening, the storyteller's notes, the other
-characters' cards, the lore, and the plot's events and facts. A place's or
+they are at the start. What the plot wrote in placeholders is filled for
+them exactly, name and pronouns; every other mention of the original in the
+story's words is renamed: the world, the opening, the storyteller's notes,
+the other characters' cards, the lore, and the plot's events and facts. A place's or
 lore entry's own title stays as it is, since the plot finds its places by
 them. Restart and Duplicate settings keep the story as you swapped it; a part
 can be swapped again at the new Start.

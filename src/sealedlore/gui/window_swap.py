@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QEventLoop, QObject, Qt, Slot
 from PySide6.QtWidgets import QDialog, QProgressDialog, QWidget
 
-from sealedlore.engine.swap import swappable
+from sealedlore.engine.swap import has_placeholders_for, swappable
 from sealedlore.gui import file_dialogs
 from sealedlore.gui.modal_job import run_with_progress
 from sealedlore.gui.start_dialog import swap_label
@@ -76,12 +76,19 @@ class SwapWindow:
             parent,
             from_file=self._card_file_now if writable else None,
             from_link=self._card_link_now if writable else None,
+            gender=card.gender,
+            asks_gender=has_placeholders_for(self.session.bundle, card),
         )
         try:
             accepted = chooser.exec() == QDialog.Accepted
-            return chooser.chosen() if accepted else None
+            chosen = chooser.chosen() if accepted else None
+            gender = chooser.chosen_gender()
         finally:
             chooser.deleteLater()
+        if chosen is None or gender is None:
+            return chosen
+        # Theirs for this story only: their card in Your characters is as it was.
+        return chosen.model_copy(update={"gender": gender}, deep=True)
 
     def _keep_brought(self, card: TavernCard, came_from: str) -> Character | None:
         """A card brought in at the start, kept in Your characters (said

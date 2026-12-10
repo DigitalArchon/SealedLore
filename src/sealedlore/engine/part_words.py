@@ -101,7 +101,7 @@ WORDS = {
     "male": ("he", "him", "his", "his", "himself"),
     "female": ("she", "her", "her", "hers", "herself"),
 }
-_PLACEHOLDER = re.compile(r"\{([^{}\n:]{1,80}?)(?::([A-Za-z]+))?\}")
+PLACEHOLDER = re.compile(r"\{([^{}\n:]{1,80}?)(?::([A-Za-z]+))?\}")
 # Words that come after an object "her" ("tells her that", "gives her the
 # key"), not after a possessive one ("her brother"); and after a "his" that
 # stands alone ("the choice is his to make").
@@ -142,7 +142,7 @@ class Mark:
 
 
 def has_placeholders(text: str | None) -> bool:
-    return bool(text) and _PLACEHOLDER.search(text) is not None
+    return bool(text) and PLACEHOLDER.search(text) is not None
 
 
 def keys_of(card: Character) -> list[str]:
@@ -185,7 +185,30 @@ def fill(text: str, players: Sequence[Player]) -> str:
         }
         return pairs.get(key.casefold(), player.name)
 
-    return _PLACEHOLDER.sub(one, text)
+    return PLACEHOLDER.sub(one, text)
+
+
+_HE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)
+_SHE = re.compile(r"\b(?:she|her|hers|herself)\b", re.IGNORECASE)
+
+
+def guess_gender(card: Character) -> str | None:
+    """Whose pronouns a card's own words use for them: the gender it says,
+    else "he" or "she" by how often its summary, description, personality
+    and voice use each (twice as often as the other, and at least twice), else
+    None."""
+    if card.gender in WORDS:
+        return card.gender
+    words = " ".join(
+        text or ""
+        for text in (card.summary, card.full_description, card.personality, card.voice_notes)
+    )
+    he, she = len(_HE.findall(words)), len(_SHE.findall(words))
+    if he >= 2 and he >= 2 * she:
+        return "male"
+    if she >= 2 and she >= 2 * he:
+        return "female"
+    return None
 
 
 def _role(word: str, after: str, gender: str) -> str:
@@ -432,7 +455,7 @@ def placeholder_problems(text: str, characters: Sequence[Character]) -> list[str
     nobody among `characters`, or a pronoun role that isn't one."""
     keys = {key.casefold() for card in characters for key in keys_of(card)}
     problems = []
-    for found in _PLACEHOLDER.finditer(text or ""):
+    for found in PLACEHOLDER.finditer(text or ""):
         key, role = found.group(1).strip(), found.group(2)
         if key.casefold() not in keys:
             problems.append(f"{found.group(0)} names nobody in the plot")

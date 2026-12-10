@@ -1,6 +1,8 @@
 """Who of the player's own characters plays a part (gui/start_dialog.py's
 Swap…): one of Your characters, or a card brought in now, from a file or a
-link, which is kept in Your characters as an import would keep it."""
+link, which is kept in Your characters as an import would keep it; and,
+where the story keeps placeholders for the part, whether they are a man or a
+woman, for its pronouns (engine/part_words.py)."""
 
 from __future__ import annotations
 
@@ -8,6 +10,7 @@ from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -20,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.engine.part_words import guess_gender
 from sealedlore.gui.sizing import enter_only_on_buttons, size_to_screen
 from sealedlore.models.character import Character
 
@@ -30,6 +34,11 @@ LEAD = (
     "part. Your card in Your characters stays as it is."
 )
 NONE_YET = "You have no characters kept yet: bring one in from a card file or a link."
+GENDER_LABEL = "In this story they are"
+GENDER_HINT = (
+    "The story speaks of this part in placeholders: they become your character's name, and "
+    "“he” or “she” as you say here. Guessed from their card."
+)
 
 # Brings in a card now: the character kept in Your characters, or None (said why).
 BringCard = Callable[[QWidget], "Character | None"]
@@ -51,6 +60,8 @@ class SwapChooser(QDialog):
         *,
         from_file: BringCard | None = None,
         from_link: BringCard | None = None,
+        gender: str | None = None,
+        asks_gender: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(f"Who plays {part}?")
@@ -86,6 +97,23 @@ class SwapChooser(QDialog):
         bring.addWidget(self.link_button)
         bring.addStretch(1)
 
+        # Whose pronouns: shown only where the story has placeholders for
+        # the part, set from each card chosen, else the part's.
+        self._part_gender = gender
+        self.gender = QComboBox()
+        self.gender.addItem("A man", "male")
+        self.gender.addItem("A woman", "female")
+        self.gender.setToolTip(GENDER_HINT)
+        gender_row = QWidget()
+        row = QHBoxLayout(gender_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(QLabel(GENDER_LABEL))
+        row.addWidget(self.gender)
+        row.addStretch(1)
+        gender_row.setVisible(asks_gender)
+        self.gender_row = gender_row
+        self.list.currentItemChanged.connect(lambda *_: self._guess())
+
         self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         self.ok = self.buttons.addButton("Swap in", QDialogButtonBox.AcceptRole)
         self.buttons.accepted.connect(self.accept)
@@ -97,6 +125,7 @@ class SwapChooser(QDialog):
         layout.addWidget(self.list, 1)
         layout.addWidget(self.empty)
         layout.addLayout(bring)
+        layout.addWidget(gender_row)
         layout.addWidget(self.buttons)
         self._sync()
 
@@ -129,6 +158,16 @@ class SwapChooser(QDialog):
     def _sync(self) -> None:
         self.empty.setVisible(self.list.count() == 0)
         self.ok.setEnabled(self.chosen() is not None)
+
+    def _guess(self) -> None:
+        card = self.chosen()
+        said = (guess_gender(card) if card is not None else None) or self._part_gender
+        if said:
+            self.gender.setCurrentIndex(max(self.gender.findData(said), 0))
+
+    def chosen_gender(self) -> str | None:
+        """The gender said, where it was asked; None where it wasn't."""
+        return self.gender.currentData() if not self.gender_row.isHidden() else None
 
     def chosen(self) -> Character | None:
         item = self.list.currentItem()

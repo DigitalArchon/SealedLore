@@ -231,3 +231,20 @@ def test_a_placeholder_naming_nobody_or_no_role_is_a_problem_and_noted_on_import
     assert problems[2].startswith("a brace not closed")
     parsed = parse_plot_markdown(PLOT.replace("{Elena:They} trusts", "{Elna:They} trusts"))
     assert any("A placeholder: {Elna:They} names nobody" in p.message for p in parsed.problems)
+
+
+@pytest.mark.parametrize(
+    ("card", "guess"),
+    [
+        (Character(name="A", gender="female", full_description="He says."), "female"),
+        (Character(name="B", full_description="He fights; his axe is old. He growls."), "male"),
+        (Character(name="C", summary="She heals.", personality="Kind to her patients."), "female"),
+        # One of each, or a single word: nothing to go by.
+        (Character(name="D", full_description="She met him once."), None),
+        (Character(name="E", full_description="An android."), None),
+    ],
+)
+def test_a_card_s_gender_is_what_it_says_else_what_its_words_use_most(card, guess):
+    from sealedlore.engine.part_words import guess_gender
+
+    assert guess_gender(card) == guess

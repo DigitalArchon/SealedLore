@@ -356,3 +356,68 @@ def test_a_backstory_typed_is_asked_about_before_starting_without_it(app, monkey
         assert not dialog.isVisible() and dialog.backstories() == {}
     finally:
         dialog.deleteLater()
+
+
+def test_the_chooser_asks_their_gender_only_where_the_story_has_placeholders(app):
+    jo = Character(name="Jo", full_description="She keeps her rifle close; her dog trusts her.")
+    zed = Character(name="Zed", full_description="A wanderer.")
+    chooser = SwapChooser("Elena", [jo, zed], gender="male", asks_gender=True)
+    try:
+        assert not chooser.gender_row.isHidden()
+        chooser.list.setCurrentRow(0)  # Jo, sorted first
+        assert chooser.chosen() is jo and chooser.chosen_gender() == "female"
+        # Nothing in Zed's card says: the part's.
+        chooser.list.setCurrentRow(1)
+        assert chooser.chosen_gender() == "male"
+        chooser.gender.setCurrentIndex(chooser.gender.findData("female"))
+        assert chooser.chosen_gender() == "female"
+    finally:
+        chooser.deleteLater()
+    quiet = SwapChooser("John", [jo])
+    try:
+        assert quiet.gender_row.isHidden() and quiet.chosen_gender() is None
+    finally:
+        quiet.deleteLater()
+
+
+PLACEHOLDERS = PLOT.replace(
+    "# World\nJohn keeps the farm with Jane. Elena is the medic in town.",
+    "# World\nJohn keeps the farm with Jane. {Elena} is the medic in town; {Elena:they} "
+    "keeps {Elena:their} bag packed.",
+).replace("- part: your closest friend\n", "- part: your closest friend\n- gender: female\n")
+
+
+def test_a_swap_with_the_gender_said_fills_the_part_s_pronouns(app, tmp_path: Path, monkeypatch):
+    bundle = bundle_from_scenario(parse_plot_markdown(PLACEHOLDERS).scenario)
+    save_story_bundle(bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        collection = window._collection_session()
+        grak = Character(name="Grak", full_description="An orc. He fights.")
+        collection.cast.append(grak)
+        window.open_story(bundle.story.id)
+        session = window.session
+        # As written until a swap.
+        assert session.story.world_bible.endswith(
+            "Elena is the medic in town; she keeps her bag packed."
+        )
+        elena = next(c for c in session.supporting if c.name == "Elena Ruiz")
+        asked = []
+
+        def choose_grak(chooser) -> int:
+            asked.append(not chooser.gender_row.isHidden())
+            chooser.list.setCurrentRow(0)
+            chooser.gender.setCurrentIndex(chooser.gender.findData("male"))
+            return QDialog.Accepted
+
+        monkeypatch.setattr(SwapChooser, "exec", choose_grak)
+        chosen = window._choose_swap(elena, "your closest friend", window)
+        assert asked == [True] and chosen.gender == "male"
+        assert collection.cast[0].gender is None, "their card in Your characters is as it was"
+        made, notes = window._apply_swaps({elena.id: chosen})
+        assert not notes
+        assert session.story.world_bible.endswith(
+            "Grak is the medic in town; he keeps his bag packed."
+        )
+    finally:
+        window.close()

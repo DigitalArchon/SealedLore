@@ -21,7 +21,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 
-from sealedlore.engine.part_words import Player, fill, has_placeholders, name_pairs
+from sealedlore.engine.part_words import (
+    PLACEHOLDER,
+    Player,
+    fill,
+    has_placeholders,
+    keys_of,
+    name_pairs,
+)
 from sealedlore.engine.scene_state import rename_in_scene
 from sealedlore.models.character import Character
 from sealedlore.models.swap import Swap
@@ -132,6 +139,17 @@ def players(bundle: StoryBundle) -> list[Player]:
         original = first.get(card.id, card)
         found.append(Player(original, card.name, card.gender or original.gender))
     return found
+
+
+def has_placeholders_for(bundle: StoryBundle, card: Character) -> bool:
+    """Whether the story keeps placeholders for this part: whether their
+    gender, when someone else plays it, changes anything."""
+    keys = {key.casefold() for key in keys_of(card)}
+    return any(
+        found.group(1).strip().casefold() in keys
+        for template in bundle.story.part_templates.values()
+        for found in PLACEHOLDER.finditer(template)
+    )
 
 
 def settle_templates(bundle: StoryBundle) -> bool:
