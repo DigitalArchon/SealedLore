@@ -29,6 +29,7 @@ from sealedlore.models.config import (
     DEFAULT_STORY_MODEL,
     RECOMMENDED_MODELS,
     RECOMMENDED_TEXT_MODELS,
+    SERVICE_MODELS,
     ModelProfile,
     ProviderConfig,
     on_nanogpt,
@@ -76,11 +77,15 @@ NANOGPT_PRIVATE_MODELS = {
     "plot": "private/deepseek-v4-1-flash",
     "lore": "private/deepseek-v4-1-flash",
 }
+# Tinfoil's are what a new setup there starts with (models/config.py).
 TINFOIL_MODELS = {
-    "story": "glm-5-3",
-    "scene": "glm-5-3",
-    "plot": "deepseek-v4-1-flash",
-    "lore": "deepseek-v4-1-flash",
+    role: SERVICE_MODELS["tinfoil"][field]
+    for role, field in (
+        ("story", "model"),
+        ("scene", "scene_model"),
+        ("plot", "plot_model"),
+        ("lore", "lore_model"),
+    )
 }
 
 NO_NANOGPT = (

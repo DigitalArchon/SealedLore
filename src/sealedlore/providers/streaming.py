@@ -33,6 +33,7 @@ from sealedlore.providers.base import (
 )
 from sealedlore.providers.http import ERROR_BODY_BYTES, make_client, traced_socket
 from sealedlore.providers.privacy import SERVICE_NAMES, plain_refusal, privacy_for
+from sealedlore.storage.atomic import outside_json
 
 # A rate limit or a momentary outage, before anything has streamed, is waited
 # out rather than failing the turn. Measured on nano-gpt's subscription: a
@@ -44,6 +45,18 @@ RETRY_ATTEMPTS = 3
 RETRY_STATUS = frozenset({429, 502, 503, 529})
 RETRY_DEFAULT_SECONDS = 5.0
 RETRY_MAX_SECONDS = 20.0
+# Refusals that waiting can't change, by the code in the endpoint's error body,
+# with what to tell the author: never retried, whatever the status. Kitani's
+# free tier answers 429 "free_tier_limit" both when the day's free requests are
+# used up and when a request is larger than it takes (live, Dec 10 2026: a
+# 40k-token request), so a retry only spends the wait (and maybe a request).
+FINAL_REFUSALS = {
+    "free_tier_limit": (
+        "Kitani's free tier refused the request: either today's free requests are used "
+        "up, or the request was larger than the free tier takes (32,768 tokens: give the "
+        "story a context budget of 28,000 or less, Settings → Context)."
+    ),
+}
 # Read from an endpoint no further than this. A stream's line (one event) is
 # a few kilobytes, a picture sent inline a few megabytes: a longer one is no
 # reply, and reading on would hold memory for as long as the endpoint sent.
@@ -179,9 +192,20 @@ def _seconds(value: str | None) -> float | None:
         return None  # an HTTP date; the default will do
 
 
+def _error_code(body: str) -> str:
+    """The `error.code` an OpenAI-shaped error body names, or ""."""
+    try:
+        data = outside_json(body)
+    except ValueError:
+        return ""
+    error = data.get("error") if isinstance(data, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else ""
+
+
 def _retry_delay(error: ProviderError) -> float | None:
     """How long to wait before trying again, or None if this isn't worth a retry."""
-    if error.status_code not in RETRY_STATUS:
+    if error.status_code not in RETRY_STATUS or error.final:
         return None
     wait = error.retry_after or RETRY_DEFAULT_SECONDS
     return min(max(wait, 1.0), RETRY_MAX_SECONDS)
@@ -316,12 +340,14 @@ class StreamingHttpProvider(ChatProvider):
         status, its body (the endpoint's own words, as far as ERROR_BODY_BYTES)
         and how long it asked us to wait."""
         body = read_start(response).decode("utf-8", errors="replace")
+        said = FINAL_REFUSALS.get(_error_code(body), "")
         error = ProviderError(
-            f"{url} returned HTTP {response.status_code}",
+            f"{url} returned HTTP {response.status_code}" + (f": {said}" if said else ""),
             status_code=response.status_code,
             body=body,
         )
         error.retry_after = _seconds(response.headers.get("retry-after"))
+        error.final = bool(said)
         return error
 
     def _redirected(self, url: str, response: httpx.Response) -> ProviderError:

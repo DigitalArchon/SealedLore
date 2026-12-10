@@ -79,13 +79,15 @@ from sealedlore.models.config import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_STORY_MODEL,
     ENDPOINT_SEPARATOR,
+    KITANI_BASE_URL,
+    KITANI_FREE_BUDGET,
     LOCAL_IMAGE_ADDRESSES,
     LOCAL_IMAGE_APIS,
     MEDIA_API_LABELS,
     RECOMMENDED_IMAGE_MODELS,
-    RECOMMENDED_MODELS,
     RECOMMENDED_TEXT_MODELS,
     SEALED_APIS,
+    SERVICE_MODELS,
     TINFOIL_BASE_URL,
     Config,
     EmbeddingProviderConfig,
@@ -106,6 +108,8 @@ from sealedlore.models.config import (
     recommended_model,
     recommended_models,
     recommended_reference,
+    recommended_side_ids,
+    recommended_story_model,
     require_https,
     sealed_service,
     shown,
@@ -202,6 +206,12 @@ PRIVATE_MODEL_HINTS = {
     "chutes": "e.g. Qwen/Qwen3.8-27B-TEE (Choose lists Chutes' models, each with its privacy)",
     "other": "e.g. llama3.1:8b",
 }
+# Said wherever Kitani is set up: its free tier takes 32,768 input tokens a
+# request, which a story's default budget (60,000) passes as it grows.
+KITANI_BUDGET_NOTE = (
+    "Kitani's free tier takes at most 32,768 tokens a request: give each story a context "
+    f"budget of {KITANI_FREE_BUDGET:,} or less (Settings → Context, with the story open)."
+)
 # Under the private model, for Chutes: which of its models are private.
 CHUTES_PRIVATE_NOTE = (
     "On Chutes, a -TEE model is end-to-end encrypted to an attested Chutes instance "
@@ -806,17 +816,33 @@ class SettingsDialog(QDialog):
 
     def _add_endpoint(self, preset: str = "") -> None:
         """A fresh endpoint, its address to be typed (https://api.anthropic.com
-        for Anthropic's own API, with an Anthropic key), or Tinfoil's own API or
-        Chutes' filled in (`preset` "tinfoil", "chutes"), its key to be typed."""
+        for Anthropic's own API, with an Anthropic key), or Tinfoil's own API,
+        Chutes' or Kitani's filled in (`preset` "tinfoil", "chutes", "kitani"),
+        its key to be typed."""
         self._store_endpoint_fields()
-        if preset == "tinfoil":
+        if preset == "kitani":
+            name = self._unique_endpoint_name("Kitani")
+            added = ProviderConfig(
+                name=name, base_url=KITANI_BASE_URL, model=SERVICE_MODELS["kitani"]["model"]
+            )
+        elif preset == "tinfoil":
             name = self._unique_endpoint_name("Tinfoil")
-            added = ProviderConfig(name=name, base_url=TINFOIL_BASE_URL, api="tinfoil")
+            added = ProviderConfig(
+                name=name,
+                base_url=TINFOIL_BASE_URL,
+                api="tinfoil",
+                model=SERVICE_MODELS["tinfoil"]["model"],
+            )
         elif preset == "chutes":
             # OpenAI-compatible at llm.chutes.ai; Speaks Anthropic moves it to
             # claude.chutes.ai, Chutes' proxy of that API (`_on_speaks`).
             name = self._unique_endpoint_name("Chutes")
-            added = ProviderConfig(name=name, base_url=CHUTES_BASE_URL, api="openai")
+            added = ProviderConfig(
+                name=name,
+                base_url=CHUTES_BASE_URL,
+                api="openai",
+                model=SERVICE_MODELS["chutes"]["model"],
+            )
         else:
             name = self._unique_endpoint_name("New endpoint")
             added = ProviderConfig(name=name).model_copy(update={"base_url": ""})
@@ -826,13 +852,62 @@ class SettingsDialog(QDialog):
         self._selected = len(self._endpoints) - 1
         self._load_endpoint_fields()
         self._refresh_endpoint_rows()
+        what = "its key" if preset else "a name, its address and its key"
         self.endpoints_note.setText(
-            f"Added {name}. Give it a name, its address and its key; Choose on the Models "
-            "page then lists its models beside the others', and a model chosen from it "
-            'names it ("Name::model").'
+            f"Added {name}. Give it {what}; Choose on the Models page then lists its models "
+            'beside the others\', and a model chosen from it names it ("Name::model").'
         )
+        if preset == "kitani":
+            self.endpoints_note.setText(
+                f"Added {name}. Paste your Kitani key, then Make default to play on it, "
+                f"choose {SERVICE_MODELS['kitani']['model']} (free) as the story model on the "
+                "Models page, and Use recommended models fills in the rest. "
+                f"{KITANI_BUDGET_NOTE}"
+            )
+            self.api_key.setFocus()
+            return
+        if preset:
+            self.endpoints_note.setText(
+                self.endpoints_note.text()
+                + f" Once it is the default, choose {added.model} as the story model on the "
+                "Models page, and Use recommended models fills in the rest of its private models."
+            )
         self.provider_name.setFocus()
         self.provider_name.selectAll()
+
+    def begin_with_kitani(self) -> None:
+        """The first-run welcome's Set up Kitani: on a setup with nothing saved,
+        Kitani in place of the NanoGPT endpoint a new setup starts with, and its
+        free model as the story model, the key left to paste; on a saved one,
+        Kitani added beside the others (`_add_endpoint`)."""
+        for index in range(self.tabs.count()):
+            if self.tabs.tabText(index) == "Endpoints":
+                self.tabs.setCurrentIndex(index)
+        fresh = (
+            self._provider_at_open is None
+            and len(self._endpoints) == 1
+            and not self._endpoints[0].api_key.strip()
+        )
+        if not fresh:
+            self._add_endpoint("kitani")
+            return
+        kitani = SERVICE_MODELS["kitani"]
+        self._endpoints[0] = ProviderConfig(
+            name="Kitani", base_url=KITANI_BASE_URL, model=kitani["model"]
+        )
+        self._named[0] = "Kitani"
+        self._selected = self._default_index = 0
+        self._load_endpoint_fields()
+        self._refresh_endpoint_rows()
+        self.model.setText(kitani["model"])
+        for field, model in recommended_models(KITANI_BASE_URL).items():
+            getattr(self, field).setText(model)
+        self.endpoints_note.setText(
+            "Kitani is set up as the endpoint, with its free models on the Models page "
+            f"({kitani['model']} writes the story). Paste the API key from your Kitani "
+            f"account, then Save. {KITANI_BUDGET_NOTE}"
+        )
+        self.api_key.setFocus()
 
     def _remove_endpoint(self) -> None:
         if self._selected is None or len(self._endpoints) < 2:
@@ -1060,6 +1135,13 @@ class SettingsDialog(QDialog):
             "(partial privacy, preliminary); its others aren't private."
         )
         self.add_chutes.clicked.connect(lambda: self._add_endpoint("chutes"))
+        self.add_kitani = QPushButton("Add Kitani")
+        self.add_kitani.setToolTip(
+            f"Kitani ({KITANI_BASE_URL}): its address filled in, your Kitani key to type. "
+            "A free tier with open models; not private: the computers that run its models "
+            "can read what they are sent."
+        )
+        self.add_kitani.clicked.connect(lambda: self._add_endpoint("kitani"))
         self.remove_endpoint = QPushButton("Remove")
         self.remove_endpoint.setToolTip(
             "Take the selected endpoint out. Model fields that name it are left as they are."
@@ -1071,17 +1153,22 @@ class SettingsDialog(QDialog):
             "Models page are renamed to keep what they mean."
         )
         self.make_default.clicked.connect(self._make_default)
+        # Two rows: the four Adds and the two others on one row were wider
+        # than the page (test_settings_keeps_each_roles_route).
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.addWidget(self.add_endpoint)
-        buttons.addWidget(self.add_tinfoil)
-        buttons.addWidget(self.add_chutes)
-        buttons.addWidget(self.remove_endpoint)
-        buttons.addWidget(self.make_default)
+        for button in (self.add_endpoint, self.add_tinfoil, self.add_chutes, self.add_kitani):
+            buttons.addWidget(button)
         buttons.addStretch(1)
+        changes = QHBoxLayout()
+        changes.setContentsMargins(0, 0, 0, 0)
+        changes.addWidget(self.remove_endpoint)
+        changes.addWidget(self.make_default)
+        changes.addStretch(1)
         self.endpoints_note = _note_label()
         form.addRow(self.endpoint_list)
         form.addRow(buttons)
+        form.addRow(changes)
         form.addRow(self.endpoints_note)
 
         self.provider_name = QLineEdit()
@@ -1482,9 +1569,13 @@ class SettingsDialog(QDialog):
             form.addRow(own)
 
         # A new setup starts on Sonnet 4.6 rather than a blank field: one
-        # thing fewer before the first story.
+        # thing fewer before the first story. On Tinfoil, Chutes or Kitani, that
+        # service's own (NanoGPT's id would fail there).
+        default = self._default_endpoint()
         self.model = self._routed_field(
-            (provider.model if provider else "") or DEFAULT_STORY_MODEL, "story"
+            (provider.model if provider else "")
+            or recommended_story_model(default.base_url, default.api),
+            "story",
         )
         self.model.setPlaceholderText(DEFAULT_STORY_MODEL)
         self.model.setToolTip("The storyteller: writes every passage.")
@@ -1531,7 +1622,7 @@ class SettingsDialog(QDialog):
         form.addRow(self.pick_looks)
         # A new setup starts with the recommended models for the small calls
         # (models/config.py); one already saved keeps what it has, blanks too.
-        fresh = recommended_models(self._default_endpoint().base_url) if provider is None else {}
+        fresh = recommended_models(default.base_url, default.api) if provider is None else {}
         self.scene_model = self._routed_field(
             self.config.scene_model or fresh.get("scene_model", ""), "scene_model"
         )
@@ -1839,36 +1930,54 @@ class SettingsDialog(QDialog):
             )
         return _plain(sent)
 
-    def _fill_recommended(self) -> None:
-        """Put the recommended model in each field it has one for. The ids are
-        NanoGPT's: named with the NanoGPT endpoint when that isn't the default
-        one, and with no NanoGPT endpoint the author is told where to look."""
+    def _recommending_endpoint(self) -> ProviderConfig | None:
+        """The endpoint whose models Use recommended models fills in: the
+        default one when its service is one we know the models of, else the
+        NanoGPT endpoint, else the first endpoint of a known service."""
+        endpoints = self._endpoints_as_typed()
+        default = endpoints[self._default_index]
+        if recommended_models(default.base_url, default.api):
+            return default
         nano = self._nanogpt_endpoint()
-        found = recommended_models(nano.base_url) if nano is not None else {}
+        if nano is not None:
+            return nano
+        return next((p for p in endpoints if recommended_models(p.base_url, p.api)), None)
+
+    def _fill_recommended(self) -> None:
+        """Put the recommended model in each field it has one for: the models
+        of the default endpoint's service (models/config.py SERVICE_MODELS),
+        else NanoGPT's, named with their endpoint when it isn't the default
+        one; with no endpoint of a service we know, the author is told where
+        to look."""
+        endpoint = self._recommending_endpoint()
+        found = recommended_models(endpoint.base_url, endpoint.api) if endpoint else {}
+        nano = endpoint is not None and on_nanogpt(endpoint.base_url)
+        default = self._default_endpoint().name
         filled = []
         for name, model in found.items():
-            ref = self._qualify_recommended(model)
+            ref = (
+                self._qualify_recommended(model) if nano else qualify(endpoint.name, model, default)
+            )
             getattr(self, name).setText(ref)
             filled.append(ref)
         self.recommended_note.setText(
             "Filled in: " + ", ".join(filled) + ". Save to keep them."
             if found
-            else "The recommendations are NanoGPT model ids. On these endpoints, choose a "
-            "small, fast model for the scene and plot with Choose"
+            else "The recommendations are for NanoGPT, Tinfoil, Chutes and Kitani. On these "
+            "endpoints, choose a small, fast model for the scene and plot with Choose"
         )
         self.recommended_note.show()
 
     def _role_model(self, field: ModelField) -> str:
         """A role's model as typed. A recommended id left in the field of a
-        new setup that turned out not to be on NanoGPT is a blank: the id
-        would fail on every turn there."""
+        new setup that isn't the default endpoint's own service's is a blank:
+        the id would fail on every turn there."""
         text = field.text().strip()
-        if (
-            self._provider_at_open is None
-            and text in RECOMMENDED_MODELS.values()
-            and not recommended_models(self._default_endpoint().base_url)
-        ):
-            return ""
+        if self._provider_at_open is None:
+            default = self._default_endpoint()
+            here = set(recommended_models(default.base_url, default.api).values())
+            if text in recommended_side_ids() and text not in here:
+                return ""
         return text
 
     def _generation_tab(self) -> QWidget:

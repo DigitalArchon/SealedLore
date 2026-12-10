@@ -2719,8 +2719,20 @@ class MainWindow(
                 # Nothing but a backup can be used before this is set up.
                 self._show_start(False)
                 self.transcript.show_placeholder(
-                    welcome_html(missing, partly_set=len(missing) < 3),
-                    [("Open Settings…", self.open_settings), ("Import…", self.import_file)],
+                    welcome_html(
+                        missing,
+                        partly_set=len(missing) < 3,
+                        nothing_saved=not self.config.providers,
+                    ),
+                    # Nothing saved yet: a button for each service the
+                    # welcome offers. Something saved: Settings as it is.
+                    [
+                        ("Set up NanoGPT…", self.open_settings),
+                        ("Set up Kitani…", lambda: self.open_settings(kitani=True)),
+                        ("Import…", self.import_file),
+                    ]
+                    if not self.config.providers
+                    else [("Open Settings…", self.open_settings), ("Import…", self.import_file)],
                     rich=True,
                 )
                 self._phone_settled()
@@ -6100,8 +6112,9 @@ class MainWindow(
             "you switch. Remove them from Style → Other notes, or let a settings review do it."
         ]
 
-    def open_settings(self, tab: str = "") -> None:
-        """`tab`: the page to open on, by its label ("Images")."""
+    def open_settings(self, tab: str = "", *, kitani: bool = False) -> None:
+        """`tab`: the page to open on, by its label ("Images"). `kitani`: the
+        welcome's Set up Kitani, Kitani filled in (`begin_with_kitani`)."""
         # Applying settings replaces the provider and saves the story, and the
         # worker is the only writer while it runs.
         if self._busy:
@@ -6128,6 +6141,8 @@ class MainWindow(
             for index in range(dialog.tabs.count()):
                 if dialog.tabs.tabText(index) == tab:
                     dialog.tabs.setCurrentIndex(index)
+        if kitani:
+            dialog.begin_with_kitani()
         self._settings_dialog = dialog
 
         def applied() -> None:

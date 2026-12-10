@@ -331,10 +331,31 @@ def on_nanogpt(base_url: str) -> bool:
     return host == RECOMMENDED_HOST or host.endswith("." + RECOMMENDED_HOST)
 
 
-def recommended_models(base_url: str) -> dict[str, str]:
-    """The recommended model for each role on this endpoint: `Config` field
-    name → model id. Empty for an endpoint whose ids we don't know."""
-    return dict(RECOMMENDED_MODELS) if on_nanogpt(base_url) else {}
+def recommended_models(base_url: str, api: str = "auto") -> dict[str, str]:
+    """The recommended model for each of the small calls on this endpoint:
+    `Config` field name → model id, the endpoint's own service's
+    (`SERVICE_MODELS`). Empty for an endpoint whose ids we don't know."""
+    service = endpoint_service(base_url, api)
+    if service == "nanogpt":
+        return dict(RECOMMENDED_MODELS)
+    models = SERVICE_MODELS.get(service, {})
+    return {field: model for field, model in models.items() if field != "model"}
+
+
+def recommended_side_ids() -> set[str]:
+    """Every service's recommended model for the small calls."""
+    found = set(RECOMMENDED_MODELS.values())
+    for service, models in SERVICE_MODELS.items():
+        if service != "nanogpt":
+            found |= {model for field, model in models.items() if field != "model"}
+    return found
+
+
+def recommended_story_model(base_url: str, api: str = "auto") -> str:
+    """The story model a new setup on this endpoint starts with: its
+    service's (`SERVICE_MODELS`), else Claude Sonnet 4.6 (the same id on
+    NanoGPT and OpenRouter)."""
+    return SERVICE_MODELS.get(endpoint_service(base_url, api), {}).get("model", DEFAULT_STORY_MODEL)
 
 
 CacheControlMode = Literal["auto", "on", "off"]
@@ -684,6 +705,25 @@ _OLD_CHUTES_API = "chutes-e2ee"
 ANTHROPIC_HOST = "api.anthropic.com"
 # Tinfoil's own API (providers/tinfoil_direct.py).
 TINFOIL_BASE_URL = "https://inference.tinfoil.sh/v1"
+# Kitani: an OpenAI-compatible API whose free tier (an account with a verified
+# email, no card) offers four Qwen models, 32,768 input and 4,096 output tokens
+# a request, 200 requests a day, 400 through SealedLore's referral link (Kitani,
+# Dec 2026). Not private: its models run on Bittensor miners who can read what
+# they serve, and free requests are checked by OpenAI's moderation first.
+KITANI_BASE_URL = "https://api.kitani.ai/v1"
+# Kitani's free models a new setup there starts with (SERVICE_MODELS), measured
+# on NanoGPT's copies of them at a 28k budget (Dec 10 2026, SealedLoreDocs
+# design/kitani.md). Of the four free ones, Qwen4 35B A3B Uncensored wrote the
+# best passages on both blind judges, twice (still well behind GLM 5.3: about
+# twice its faults), and read scenes about as well as the plain one (79 and 80
+# rosters of 94, against GLM 5.3's 89), where models that don't reason land.
+# The plain Qwen4 35B A3B directs a plot as well as DeepSeek V4.1 Flash (63 of
+# 66 agreeing with the reference), and is a quarter of the price when paid for.
+KITANI_STORY_MODEL = "qwen/qwen4-35b-a3b-uncensored"
+KITANI_SMALL_MODEL = "qwen/qwen4-35b-a3b"
+# A story's context budget that keeps every request under the free tier's
+# 32,768 input tokens, with room for the turn and Kitani's own count.
+KITANI_FREE_BUDGET = 28_000
 # Chutes: its OpenAI-compatible API, its own open-source proxy speaking
 # Anthropic's Messages API (github.com/chutesai/claude-proxy, which hands each
 # request on to the OpenAI-compatible one), and the API its end-to-end
@@ -769,6 +809,53 @@ def chutes_tee(model: str, base_url: str) -> bool:
     endpoint speaks. Chutes lists exactly these as confidential compute (11
     of its 19 models, Nov 15 2026); its other models are ordinary."""
     return on_chutes(base_url) and is_tee_id(model)
+
+
+# The models a new setup on each service starts with, for the story and the
+# small calls (`recommended_models`, `recommended_story_model`): Settings, the
+# CLI's configure and Settings → Models → Use recommended models. NanoGPT's are
+# the measured ones above (it serves them all). Tinfoil's and Chutes' are their
+# private models: on Tinfoil the same as NanoGPT's Private Mode (GLM 5.3 writes
+# and reads the scene, DeepSeek V4.1 Flash runs the plot and the lore); Chutes
+# serves no GLM 5.3 or V4.1 Flash in a TEE, so its nearest (GLM 5.2, which read
+# scenes and plots about as well as GLM 5.3 when measured in Sept 2026, and
+# DeepSeek V4 Flash). Kitani's: free models, measured (KITANI_STORY_MODEL).
+SERVICE_MODELS: dict[str, dict[str, str]] = {
+    "nanogpt": {"model": DEFAULT_STORY_MODEL, **RECOMMENDED_MODELS},
+    "tinfoil": {
+        "model": "glm-5-3",
+        "scene_model": "glm-5-3",
+        "plot_model": "deepseek-v4-1-flash",
+        "lore_model": "deepseek-v4-1-flash",
+    },
+    "chutes": {
+        "model": "zai-org/GLM-5.2-TEE",
+        "scene_model": "zai-org/GLM-5.2-TEE",
+        "plot_model": "deepseek-ai/DeepSeek-V4-Flash-0731-TEE",
+        "lore_model": "deepseek-ai/DeepSeek-V4-Flash-0731-TEE",
+    },
+    "kitani": {
+        "model": KITANI_STORY_MODEL,
+        "scene_model": KITANI_STORY_MODEL,
+        "plot_model": KITANI_SMALL_MODEL,
+        "lore_model": KITANI_SMALL_MODEL,
+    },
+}
+KITANI_DOMAIN = "kitani.ai"
+
+
+def endpoint_service(base_url: str, api: str = "auto") -> str:
+    """Whose models an endpoint serves, for the ones a setup there starts
+    with: "nanogpt", "tinfoil", "chutes", "kitani", or "" for any other."""
+    if on_nanogpt(base_url):
+        return "nanogpt"
+    if sealed_service(base_url, api) == "tinfoil":
+        return "tinfoil"
+    if on_chutes(base_url):
+        return "chutes"
+    if _under(_host_of(base_url), KITANI_DOMAIN):
+        return "kitani"
+    return ""
 
 
 def chat_api(base_url: str, api: str = "auto") -> str:

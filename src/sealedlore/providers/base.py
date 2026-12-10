@@ -132,6 +132,8 @@ class ProviderError(RuntimeError):
         self.body = body
         # Seconds the endpoint asked us to wait (Retry-After), if it said.
         self.retry_after: float | None = None
+        # A refusal no wait would change (streaming.py FINAL_REFUSALS): never retried.
+        self.final = False
 
 
 class StreamCancelled(ProviderError):

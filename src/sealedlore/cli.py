@@ -36,12 +36,14 @@ from sealedlore.models.config import (
     ProviderConfig,
     _same_host,
     credentials,
+    endpoint_service,
     in_the_clear,
     key_origin,
     key_problem,
     rebind_keys,
     recommended_models,
     recommended_reference,
+    recommended_story_model,
     require_https,
     shown,
 )
@@ -194,15 +196,21 @@ def cmd_configure(args: argparse.Namespace) -> int:
         provider.model = args.model
     elif existing is None:
         # The default storyteller as this endpoint names it: Anthropic's own
-        # API knows Sonnet 4.6 as claude-sonnet-4-6, not NanoGPT's id.
-        provider.model = recommended_reference(DEFAULT_STORY_MODEL, [provider], name)
+        # API knows Sonnet 4.6 as claude-sonnet-4-6, not NanoGPT's id; Tinfoil,
+        # Chutes and Kitani start on their own (models/config.py SERVICE_MODELS).
+        if endpoint_service(provider.base_url, provider.api) not in ("", "nanogpt"):
+            provider.model = recommended_story_model(provider.base_url, provider.api)
+        else:
+            provider.model = recommended_reference(DEFAULT_STORY_MODEL, [provider], name)
     first = not config.providers
     if existing is None:
         if first:
             # A first setup starts with the recommended models for the small
             # per-turn calls, as Settings does; a blank one already saved stays.
-            for field, model in recommended_models(provider.base_url).items():
-                if not getattr(config, field):
+            # (The lore model's default is NanoGPT's id, which another service's
+            # own replaces.)
+            for field, model in recommended_models(provider.base_url, provider.api).items():
+                if getattr(config, field) in (None, "", Config.model_fields[field].default):
                     setattr(config, field, model)
         config.providers.append(provider)
     if args.endpoint_name is None or args.make_default or first:

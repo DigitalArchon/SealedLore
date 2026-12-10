@@ -11,12 +11,16 @@ from __future__ import annotations
 from html import escape
 
 from sealedlore.gui import theme
-from sealedlore.models.config import Config
+from sealedlore.models.config import KITANI_FREE_BUDGET, KITANI_STORY_MODEL, Config
 from sealedlore.providers.http import is_local
 
 NANO_GPT_URL = "https://nano-gpt.com/"
 # The developer's referral link, offered second and said to be one.
 REFERRAL_URL = "https://nano-gpt.com/r/cDT4qL3x"
+KITANI_URL = "https://kitani.ai/"
+# SealedLore's referral link at Kitani: it doubles the free tier's requests a
+# day, 200 to 400 (Kitani, Dec 2026).
+KITANI_REFERRAL_URL = "https://kitani.ai/signup?ref=sealedlore"
 
 
 def setup_missing(config: Config) -> list[str]:
@@ -42,38 +46,71 @@ def _listed(items: list[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
-def welcome_html(missing: list[str], *, partly_set: bool) -> str:
+def welcome_html(missing: list[str], *, partly_set: bool, nothing_saved: bool = True) -> str:
     """The welcome as rich text, links in the theme's accent colour (a
     label's own link colour is the palette's blue, unreadable in High
-    contrast)."""
+    contrast). `nothing_saved`: no endpoint saved yet, so the window offers
+    Set up NanoGPT… and Set up Kitani…; otherwise Open Settings…."""
     link = theme.colour("accent").name()
 
     def a(url: str, text: str) -> str:
         return f'<a href="{url}" style="color: {link};">{escape(text)}</a>'
 
+    story = escape(KITANI_STORY_MODEL)
+    if nothing_saved:
+        nano_start = "Press <b>Set up NanoGPT…</b> below (or File → Settings)."
+        kitani_start = (
+            "Press <b>Set up Kitani…</b> below. Kitani's address is filled in, and its "
+            f"free models on the <b>Models</b> page ({story} writes the story)."
+        )
+    else:
+        nano_start = "Open <b>Settings</b> (the button below, or File → Settings)."
+        kitani_start = (
+            "In <b>Settings</b>, <b>Add Kitani</b> on the <b>Endpoints</b> page fills in "
+            "its address; <b>Make default</b> plays on it. On the <b>Models</b> page "
+            f"choose {story} (free) as the <b>Story model</b>, and <b>Use recommended "
+            "models</b> fills in the rest."
+        )
     still = f"<p>Still missing: {escape(_listed(missing))}.</p>" if partly_set else ""
     return (
         "<h2>Welcome to SealedLore</h2>"
         "<p>Before you can start playing, you need to configure your AI model "
-        "settings.</p>"
+        "settings. Two services are a good place to start.</p>"
         f"{still}"
-        "<p>We recommend <b>NanoGPT</b>: one account gives you every model "
-        "SealedLore uses, including the end-to-end encrypted private models for "
-        "private scenes and chats. If you don't have an account, you can make one "
-        f"at {a(NANO_GPT_URL, 'nano-gpt.com')}. Or sign up through the developer's "
-        f"{a(REFERRAL_URL, 'referral link')}. It applies to most NanoGPT website "
-        "and API default route usage, including images and video. You get a 5% "
-        "discount there, and the developer gets credit worth up to 10% of it, "
-        "which helps support SealedLore.</p>"
+        "<p><b>NanoGPT</b> has hundreds of models in one account, including Claude "
+        "and the other proprietary ones, and the end-to-end encrypted private models "
+        "for private scenes and chats. You pay for what you use. If you don't have an "
+        f"account, you can make one at {a(NANO_GPT_URL, 'nano-gpt.com')}. Or sign up "
+        f"through the developer's {a(REFERRAL_URL, 'referral link')}. It applies to "
+        "most NanoGPT website and API default route usage, including images and "
+        "video. You get a 5% discount there, and the developer gets credit worth up "
+        "to 10% of it, which helps support SealedLore.</p>"
+        "<p><b>Kitani</b> has a generous free tier for new users: open models, "
+        "including uncensored ones, with no card needed. Signing up through "
+        f"SealedLore's {a(KITANI_REFERRAL_URL, 'referral link')} doubles the free "
+        "requests from 200 to 400 a day; or sign up at "
+        f"{a(KITANI_URL, 'kitani.ai')}. Its models aren't private: the computers "
+        "that run them can read what you send, and on the free tier Kitani first sends "
+        "each request to OpenAI for a content check, so paying is more private.</p>"
+        "<p>With NanoGPT:</p>"
         "<ol>"
-        "<li>Open <b>Settings</b> (the button below, or File → Settings).</li>"
+        f"<li>{nano_start}</li>"
         "<li>On the <b>Endpoints</b> page the base URL is already NanoGPT's. Paste "
         "the API key from your NanoGPT account into <b>API key</b>.</li>"
         "<li>On the <b>Models</b> page the <b>Story model</b> is already Claude "
         "Sonnet 4.6, which with Opus 5.5 writes best; GLM 5.3 is a good cheaper "
-        "one. <b>Choose</b> beside it picks another. Leave the other models "
-        "blank: they use the story model.</li>"
+        "one. <b>Choose</b> beside it picks another. The small jobs (the scene, the "
+        "plot, picking lore) already have the models that measured best for them.</li>"
         "<li><b>Save</b>, then start a story.</li>"
+        "</ol>"
+        "<p>With Kitani:</p>"
+        "<ol>"
+        f"<li>{kitani_start}</li>"
+        "<li>Paste the API key from your Kitani account into <b>API key</b>, then "
+        "<b>Save</b>.</li>"
+        "<li>The free tier takes at most 32,768 tokens a request, so give each "
+        f"story a context budget of {KITANI_FREE_BUDGET:,} or less (Settings → "
+        "Context, with the story open).</li>"
         "</ol>"
         "<p>Any other OpenAI-compatible endpoint (OpenRouter, a local server) "
         "works too: put its base URL on the Endpoints page instead. So does "

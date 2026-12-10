@@ -441,8 +441,18 @@ Windows offers weaker privacy on the machine itself (see
    [referral link](https://nano-gpt.com/r/cDT4qL3x). It applies to most
    NanoGPT website and API default route usage, including images and video.
    You get a 5% discount there, and the developer gets credit worth up to 10%
-   of it. Until an endpoint, key and story model are set, the window's start
-   screen walks through these steps.
+   of it. To try SealedLore for free, [Kitani](https://kitani.ai/) has a
+   generous free tier for new users: open models, including uncensored ones,
+   with no card needed; signing up through SealedLore's
+   [referral link](https://kitani.ai/signup?ref=sealedlore) doubles the free
+   requests from 200 to 400 a day. Its models aren't private (the computers
+   that run them can read what you send), and on the free tier Kitani first
+   sends each request to OpenAI for a content check, so paying is more
+   private. The free tier takes 32,768 tokens a request, so give a story on it
+   a context budget of 28,000 or less (Settings → Context). Settings →
+   Endpoints → Add Kitani fills in its address. Until an endpoint, key and story model are set, the window's start
+   screen walks through these steps, with **Set up NanoGPT…** and **Set up
+   Kitani…** to begin with either.
 
 2. **Check the story model** on the Models page. It starts as Claude Sonnet
    4.6, which with Opus 5.5 measured best as a storyteller; GLM 5.3 is a good

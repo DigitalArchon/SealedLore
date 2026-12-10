@@ -699,7 +699,7 @@ def test_a_first_run_is_welcomed_with_how_to_set_up(app, tmp_path: Path):
         assert "most NanoGPT website and API default route usage" in text
         assert "doesn't discount" not in text
         assert "Still missing" not in text  # nothing is set: the steps say it all
-        assert buttons == {"Open Settings…", "Import…"}
+        assert buttons == {"Set up NanoGPT…", "Set up Kitani…", "Import…"}
         # It opens at its heading, not followed to its last steps. The view is
         # made shorter than the page can be in any font (on the CI runner's
         # fonts the page fit a 500 px window, and there was nothing to scroll).
@@ -718,8 +718,9 @@ def test_the_welcome_names_only_what_is_still_missing(app, tmp_path: Path):
 
     window = _start_screen(app, tmp_path, ProviderConfig(name="default", api_key="sk-test"))
     try:
-        text, _ = _start_screen_text(window)
+        text, buttons = _start_screen_text(window)
         assert "Still missing: a story model." in text
+        assert buttons == {"Open Settings…", "Import…"}, "an endpoint saved: Settings as it is"
     finally:
         window.close()
 

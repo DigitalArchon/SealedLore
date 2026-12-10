@@ -437,6 +437,33 @@ directory, `--story <id>` opens one on start, and `--version` prints the
 version (Help → About SealedLore shows it too, with the data folder). Until an
 endpoint is set, anything that would call a model says so and does nothing.
 
+**The first run.** Until an endpoint, its key and a story model are set, the
+window shows a welcome in place of the start page, offering two services.
+**NanoGPT** has hundreds of models in one account, Claude and the other
+proprietary ones among them, and the end-to-end encrypted private models for
+private scenes and chats; you pay for what you use. **Set up NanoGPT…** opens
+Settings on its address, with Claude Sonnet 4.6 as the story model, for your
+NanoGPT key. **Kitani** has a free tier for new users (an account with a
+verified email, no card): open models, including uncensored ones, 200
+requests a day, or 400 when you sign up through SealedLore's referral link,
+`https://kitani.ai/signup?ref=sealedlore`. **Set up Kitani…** opens Settings
+with Kitani's address (`https://api.kitani.ai/v1`) in NanoGPT's place and its
+free models on the Models page (see "Recommended models"), for your Kitani key.
+Kitani isn't private: its models run on computers that independent operators
+run (Bittensor miners), who can read what they are sent. On the free tier,
+including once a paid balance runs out, Kitani also sends each request to
+OpenAI for a content check before a miner gets it, even when you ask for zero
+data retention; its privacy policy describes this for free requests only, so
+paying is more private. The free tier takes at most 32,768 tokens a
+request, so give each story played on it a context budget of 28,000 or less
+(Settings → Context, with the story open), or its requests are refused once
+the story grows; Kitani says only "Free tier limit reached" then, the same as
+when the day's requests are used up, and SealedLore says which it may be. A
+turn takes about four requests (the passage, then the scene read, and in a
+story with a plot the clock read and often the plot's director), so 400 a day
+is about a hundred turns; the free tier also takes at most 20 requests a
+minute. Either way, any other endpoint can be added later.
+
 One SealedLore at a time uses a data folder, since each would save over the
 other's work: a second window on the same folder says SealedLore is already
 running and closes, and so does a `sealedlore` command that writes (all but
@@ -599,6 +626,17 @@ any endpoint. For private scenes alone, choose **Chutes** as the service under
 Settings → Private. First run with an account in November 2026: an ordinary
 model on both addresses, and the `-TEE` models end to end (below), each
 reply's cost as Chutes' list prices it.
+
+**Kitani.** An OpenAI-compatible API with a free tier (see "The first run"
+above). In Settings → Endpoints, **Add Kitani** fills in its address
+(`https://api.kitani.ai/v1`); type your Kitani key, and **Make default** to play
+on it, with one of its free models chosen as the story model (Choose lists
+them) and **Use recommended models** on the Models page for the rest. Its
+models are **not private**: they run on machines that independent operators run
+on Kitani's network, who can read what they serve, and free requests go to
+OpenAI for a content check first (see "The first run" above). Its free tier
+serves four Qwen models; the rest are paid from a balance with Kitani. The app
+doesn't read Kitani's prices, so its calls are unpriced in the story's cost.
 
 An end-to-end encrypted endpoint (anything on `tinfoil.sh`) is reached only by
 its own client, and so is one of Chutes' `-TEE` models on any of Chutes'
@@ -921,10 +959,28 @@ or untick the setting.
 
 **Recommended models.** Left blank, the scene and plot models fall back, by way
 of the summarisation model, to the story model, the most expensive place to
-run a small call on every turn. On
-NanoGPT a new setup starts with the ones that measured best, and Settings →
-Models has **Use recommended models** to fill them in on a setup you already
-have (nothing changes until you press Save). **Choose** beside the story,
+run a small call on every turn. A new setup on NanoGPT, Tinfoil, Chutes or
+Kitani starts with that service's own models for the story and the small
+calls (below), and so does an endpoint added with **Add Tinfoil**, **Add
+Chutes** or **Add Kitani**, for its story model.
+Settings → Models has **Use recommended models** to fill in the small calls'
+models on a setup you already have, for the default endpoint's service (else
+NanoGPT's); nothing changes until you press Save.
+
+| Service | Story and scene | Plot and lore |
+|---|---|---|
+| NanoGPT | Claude Sonnet 4.6, then `z-ai/glm-5.3` for the scene | `deepseek/deepseek-v4.1-flash` |
+| Tinfoil (end-to-end encrypted) | `glm-5-3` | `deepseek-v4-1-flash` |
+| Chutes (its TEE models, end-to-end encrypted) | `zai-org/GLM-5.2-TEE` | `deepseek-ai/DeepSeek-V4-Flash-0731-TEE` |
+| Kitani (free tier) | `qwen/qwen4-35b-a3b-uncensored` | `qwen/qwen4-35b-a3b` |
+
+Tinfoil's are the same models as NanoGPT's private ones. Chutes serves neither
+in a TEE, so it gets the nearest it does: GLM 5.2 read scenes and plots about
+as well as GLM 5.3 when measured. Kitani's are the best of its four free models
+(measured on the same models through NanoGPT, at a 28,000-token budget): as a
+storyteller, well behind GLM 5.3, with about twice its faults; for the scene,
+like other models that don't reason (about 80 rosters of 94 right, against GLM
+5.3's 89); as the plot's director, as sound as DeepSeek V4.1 Flash. **Choose** beside the story,
 scene, plot and lore fields lists, under **Browse all models…**, the models
 measured for that job, the recommended one first, each with a note on roughly
 what it scored and what it costs (for the story, Claude Opus 5.5 as the

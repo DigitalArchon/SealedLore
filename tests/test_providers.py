@@ -532,6 +532,49 @@ def test_other_errors_are_not_retried():
     assert len(calls) == 1
 
 
+def test_kitanis_free_tier_limit_is_said_and_never_retried(monkeypatch):
+    """Kitani's free tier answers 429 "free_tier_limit" when the day's free
+    requests are used up and when a request is larger than it takes (live,
+    Dec 10 2026): no wait changes either, so it isn't retried, and the error
+    says what it means."""
+    calls = []
+    body = {
+        "detail": "Free tier limit reached. Add credits at https://kitani.ai for unlimited, "
+        "priority access.",
+        "error": {
+            "message": "Free tier limit reached.",
+            "type": "free_tier_limit",
+            "code": "free_tier_limit",
+        },
+    }
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, json=body)
+
+    provider = provider_with(handler)
+    monkeypatch.setattr(provider._wake, "wait", lambda seconds: pytest.fail("waited"))
+    with pytest.raises(ProviderError) as error:
+        provider.complete(request_for())
+    assert len(calls) == 1 and error.value.status_code == 429 and error.value.final
+    assert "today's free requests" in str(error.value) and "28,000" in str(error.value)
+
+
+def test_a_rate_limit_with_another_code_is_still_retried(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, json={"error": {"code": "rate_limit_exceeded"}})
+        return httpx.Response(200, content=sse(delta_chunk("Hi")))
+
+    provider = provider_with(handler)
+    monkeypatch.setattr(provider._wake, "wait", lambda seconds: False)
+    text, _ = provider.complete(request_for())
+    assert text == "Hi" and len(calls) == 2
+
+
 def test_a_cancel_ends_the_wait_for_a_retry():
     import threading
 
