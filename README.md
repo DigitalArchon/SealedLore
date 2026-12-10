@@ -32,7 +32,8 @@ the story. Making it more natural, more consistent, etc. As above, nothing
 is broken, but there are definitely improvements to be made here.
 
 A few newer features are still trials, and may change more than the rest:
-characters played by their own model, and Tinfoil's own API and Chutes as
+characters played by their own model, playing a story's parts with your own
+characters, and Tinfoil's own API and Chutes as
 end-to-end encrypted services (preliminary, first run with an account in
 November 2026). Playing from your phone works on Linux only, for now.
 
@@ -40,71 +41,39 @@ I removed the mapping and Visual Story modes in version 2.5 (see the
 [changelog](CHANGELOG.md#new-in-version-2)), to release later as a separate
 game once they are fun to play; this app stays focused on text based roleplay.
 
-## New in version 3.5
+## New in version 3.6
 
-Version 3.5 is mostly tweaks and bug fixes to what the 3.1 betas brought,
-from playing with them:
-
-- **Characters played by their own model answer after your turn** by
-  default, so what they say follows what you just did. Answering at the same
-  time as you is still there and is faster, but they ran a beat behind your
-  turn (Story → Setup… → About → **They answer**, shown once someone has a
-  model of their own). Their answers, when you choose to see them before
-  sending, have a **Hide** button where they are shown.
-- **Menus are shorter and clearer**: the Story menu's picture and plot items
-  are submenus of their own (**Pictures and video**, **Plot**), and every
-  menu item has a key of its own. The button that begins
-  a private scene says so, **Private scene**, in a story and a chat alike,
-  with **Kept in memory** or **Kept on disk** beside it.
-- **Pages read more easily**: a lore entry's words come before its pictures,
-  the Media page shows a picture's look and expression whole, Setup shows
-  `{{user}}` and `{{char}}` only when the story uses them, and the Stories
-  list says whether each is a story, a story with a plot or a simple chat.
-- **A character's card always offers its condensed version**, where it used
-  to appear only after ticking "Always send the whole card".
-- **Regenerate one character's answer**: beside each answer of a character
-  played by their own model, next to **Edit**, asks just their model again.
-- **Always-on lore, from the full entry**: when long always-on lore is sent
-  shortened, the paragraphs of the full entry your turn is about go with it
-  too (not to Claude storytellers, which wrote no better with them).
-- **Fixed after a review of the whole app**: phone access, private scenes,
-  lorebooks and files from other people, characters on their own model,
-  branches, and servers that answer oddly (the
-  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b1)
-  list them).
-- **3.5.0b2 is quicker and smaller**: typing on a long story no longer
-  stutters (what you type is saved a moment after you stop), a save writes
-  only what changed, pictures are decoded once, Duplicate and Export story
-  backup are many times quicker, and the AppImage is 174 MB instead of
-  211 MB. It also fixes `sealedlore configure` changing a saved endpoint's
-  address (the
-  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b2)
-  list everything).
-- **3.5.0b3 no longer freezes**: Stop and Cancel give the window back
-  within seconds, closing always ends SealedLore (a second start no longer
-  says it is already running), a locked keychain is given two seconds, and
-  files on a network share that has gone are given ten, never the window's
-  thread (the manual's
-  [Running the app](docs/manual.md#running-the-app) says how). A locked
-  keychain no longer raises a password prompt at every start:
-  **Unlock keychain…** in the status bar asks once, and the keys are read
-  with no restart (the
-  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b3)
-  list everything).
-- **3.5.0b4**: a simple chat's **Saved prompts** keep the tail with the
-  system prompt, and put both back. The route dialog says how many of a
-  model's hosts **FP8 or better** hides, and why, and it can be unticked
-  whichever route is chosen.
-- **3.5.0b5 plays more like a story told to you**: a new story is told in
-  the second person and the present tense, two short paragraphs a passage,
-  and its **Tone** can be Gritty and realistic, Light-hearted, or left to the
-  model. **Start from your own text** turns a pasted scenario into a story
-  without rewording it, a story can **offer choices** after each passage, and
-  simple chats come with a **Roleplay** prompt (the
-  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b5)
+- **Kitani beside NanoGPT**: the welcome offers Kitani as well (**Set up
+  Kitani…**), with a generous free tier for new users, some open models and
+  no card needed. The free tier takes about 32,000 tokens a request, so a
+  story's budget goes under it, and free requests go to OpenAI for a
+  content check before a model sees them: less private than paying.
+  Settings → Endpoints has **Add Kitani** beside **Add Tinfoil** and **Add
+  Chutes**.
+- **Each service has its own recommended models**: a new setup on Kitani,
+  Tinfoil or Chutes starts with models chosen for it, and **Use recommended
+  models** says whose it fills in.
+- **Play a story with your own characters**: a plot can let a player put one
+  of their own characters in a part, its lead or anyone it marks (`swap:
+  yes`, with a `part:` the player is told). At Start, **Play it with your own
+  characters** swaps one in from Your characters, a card file or a link, and
+  **Your characters in their parts** gives each a backstory for how they came
+  to be there, written yourself or drafted by the AI for you to edit.
+  Doomsville's town doctor is a part to try it with.
+- **Names and pronouns that follow whoever plays the part**: a plot can
+  speak of a swappable character in placeholders (`{Elena}`, `{Elena:they}`).
+  In the plot editor, give them a **Gender** and press **Convert to
+  placeholders…**: it finds their names and pronouns through the plot, each
+  sentence ready to correct before it is made. Swapping your character in
+  then asks whether they are a man or a woman.
+- **Add from…** in the plot editor brings in characters from Your
+  characters, entries from Lorebooks, and the cast, places and lore of other
+  stories, as copies with their pictures.
+- Phone access runs tor 0.4.9.18 (the
+  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1)
   list everything).
 
-What versions 2 and 3 brought is in [CHANGELOG.md](CHANGELOG.md), and every
+What versions 2, 3 and 3.5 brought is in [CHANGELOG.md](CHANGELOG.md), and every
 release's notes are on the
 [releases page](https://github.com/DigitalArchon/SealedLore/releases).
 

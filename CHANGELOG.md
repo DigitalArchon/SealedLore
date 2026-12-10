@@ -1,8 +1,72 @@
 # Changelog
 
-What each version of SealedLore brought before 3.5, newest first. Version
-3.5 is in the [README](README.md#new-in-version-35), and each release's own
+What each version of SealedLore brought before 3.6, newest first. Version
+3.6 is in the [README](README.md#new-in-version-36), and each release's own
 notes are on the [releases page](https://github.com/DigitalArchon/SealedLore/releases).
+
+## New in version 3.5
+
+Version 3.5 is mostly tweaks and bug fixes to what the 3.1 betas brought,
+from playing with them:
+
+- **Characters played by their own model answer after your turn** by
+  default, so what they say follows what you just did. Answering at the same
+  time as you is still there and is faster, but they ran a beat behind your
+  turn (Story → Setup… → About → **They answer**, shown once someone has a
+  model of their own). Their answers, when you choose to see them before
+  sending, have a **Hide** button where they are shown.
+- **Menus are shorter and clearer**: the Story menu's picture and plot items
+  are submenus of their own (**Pictures and video**, **Plot**), and every
+  menu item has a key of its own. The button that begins
+  a private scene says so, **Private scene**, in a story and a chat alike,
+  with **Kept in memory** or **Kept on disk** beside it.
+- **Pages read more easily**: a lore entry's words come before its pictures,
+  the Media page shows a picture's look and expression whole, Setup shows
+  `{{user}}` and `{{char}}` only when the story uses them, and the Stories
+  list says whether each is a story, a story with a plot or a simple chat.
+- **A character's card always offers its condensed version**, where it used
+  to appear only after ticking "Always send the whole card".
+- **Regenerate one character's answer**: beside each answer of a character
+  played by their own model, next to **Edit**, asks just their model again.
+- **Always-on lore, from the full entry**: when long always-on lore is sent
+  shortened, the paragraphs of the full entry your turn is about go with it
+  too (not to Claude storytellers, which wrote no better with them).
+- **Fixed after a review of the whole app**: phone access, private scenes,
+  lorebooks and files from other people, characters on their own model,
+  branches, and servers that answer oddly (the
+  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b1)
+  list them).
+- **3.5.0b2 is quicker and smaller**: typing on a long story no longer
+  stutters (what you type is saved a moment after you stop), a save writes
+  only what changed, pictures are decoded once, Duplicate and Export story
+  backup are many times quicker, and the AppImage is 174 MB instead of
+  211 MB. It also fixes `sealedlore configure` changing a saved endpoint's
+  address (the
+  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b2)
+  list everything).
+- **3.5.0b3 no longer freezes**: Stop and Cancel give the window back
+  within seconds, closing always ends SealedLore (a second start no longer
+  says it is already running), a locked keychain is given two seconds, and
+  files on a network share that has gone are given ten, never the window's
+  thread (the manual's
+  [Running the app](docs/manual.md#running-the-app) says how). A locked
+  keychain no longer raises a password prompt at every start:
+  **Unlock keychain…** in the status bar asks once, and the keys are read
+  with no restart (the
+  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b3)
+  list everything).
+- **3.5.0b4**: a simple chat's **Saved prompts** keep the tail with the
+  system prompt, and put both back. The route dialog says how many of a
+  model's hosts **FP8 or better** hides, and why, and it can be unticked
+  whichever route is chosen.
+- **3.5.0b5 plays more like a story told to you**: a new story is told in
+  the second person and the present tense, two short paragraphs a passage,
+  and its **Tone** can be Gritty and realistic, Light-hearted, or left to the
+  model. **Start from your own text** turns a pasted scenario into a story
+  without rewording it, a story can **offer choices** after each passage, and
+  simple chats come with a **Roleplay** prompt (the
+  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.5.0b5)
+  list everything).
 
 ## New in version 3
 
