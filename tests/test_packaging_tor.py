@@ -98,9 +98,37 @@ def test_apprun_points_at_the_tor_build_sh_puts_in_place():
 
 def test_the_checker_reads_the_pins_it_checks():
     check = (APPIMAGE / "check-tor-debs.sh").read_text(encoding="utf-8")
-    for name in ("TOR_ARCHIVE_KEY", "TOR_DEB", "TOR_SHA256", "TOR_LIBRARY_DEBS"):
+    for name in (
+        "TOR_ARCHIVE_KEY",
+        "TOR_DEB",
+        "TOR_SHA256",
+        "TOR_DSC",
+        "TOR_DSC_SHA256",
+        "TOR_DIFF",
+        "TOR_DIFF_SHA256",
+        "TOR_LIBRARY_DEBS",
+    ):
         assert f"${name}" in check or f"${{{name}" in check, name
     assert "gpgv --keyring" in check
+    assert "main/source/Sources.gz" in check
+
+
+def test_the_source_files_the_release_carries_are_pinned_as_the_notices_say():
+    """The Debian source's .dsc and .diff.gz, which deb.torproject.org drops with the
+    package: pinned, and the notices give the same sums under the names a release
+    keeps them by."""
+    package = _value("TOR_DEB").split("_")[1]
+    notices = (APPIMAGE / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+    section = re.sub(r"\s+", " ", notices.split("## Tor\n", 1)[1].split("\n## ", 1)[0])
+    asset = package.replace("~", ".").replace("+", ".")
+    for name, file, kept in (
+        ("TOR_DSC", f"tor_{package}.dsc", f"tor_{asset}.dsc"),
+        ("TOR_DIFF", f"tor_{package}.diff.gz", f"tor_{asset}.diff.gz"),
+    ):
+        assert _value(name) == file
+        sum_ = _value(f"{name}_SHA256")
+        assert re.fullmatch(r"[0-9a-f]{64}", sum_), name
+        assert f"`{file}` as `{kept}` (sha256 `{sum_}`)" in section, name
 
 
 FAKE_CURL = """#!/bin/sh
@@ -182,3 +210,92 @@ def test_the_fallback_is_this_projects_own_release_asset_named_as_github_keeps_i
     assert "~" not in asset and "+" not in asset
     build = (APPIMAGE / "build.sh").read_text(encoding="utf-8")
     assert 'fetch_any "$CACHE/debs/$TOR_DEB" "$TOR_SHA256" "$TOR_URL" "$TOR_FALLBACK_URL"' in build
+
+
+NAMING_CURL = """#!/bin/sh
+# curl as fetch_any calls it, writing the file's own name as its content
+# ("broken" in the name: something else).
+out=""; prev=""
+for arg in "$@"; do [ "$prev" = "-o" ] && out="$arg"; prev="$arg"; url="$arg"; done
+echo "$url" >> "$FAKE_LOG"
+case "$url" in
+  *broken*) printf 'something else' > "$out" ;;
+  *) printf '%s' "${url##*/}" > "$out" ;;
+esac
+"""
+
+
+def _release_files(tmp_path: Path, tag: str, *, broken: str = "") -> tuple:
+    """tor-release-files.sh, run beside a tools.sh whose pins are the sums of the
+    files' names (what NAMING_CURL serves), with `broken` in one file's name."""
+    here = tmp_path / "packaging" / "appimage"
+    here.mkdir(parents=True, exist_ok=True)
+    shutil.copy(APPIMAGE / "tor-release-files.sh", here)
+    tools = (APPIMAGE / "tools.sh").read_text(encoding="utf-8")
+    for name in ("TOR_DEB", "TOR_DSC", "TOR_DIFF"):
+        file = _value(name)
+        sum_name = "TOR_SHA256" if name == "TOR_DEB" else f"{name}_SHA256"
+        if broken and name == broken:
+            tools = tools.replace(f'{name}="{file}"', f'{name}="broken-{file}"')
+            file = f"broken-{file}"
+        tools = re.sub(
+            rf'^{sum_name}="[0-9a-f]+"',
+            f'{sum_name}="{hashlib.sha256(file.encode()).hexdigest()}"',
+            tools,
+            flags=re.M,
+        )
+    (here / "tools.sh").write_text(tools, encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    curl = bin_dir / "curl"
+    curl.write_text(NAMING_CURL)
+    curl.chmod(0o755)
+    log = tmp_path / "asked.log"
+    log.write_text("")
+    folder = tmp_path / "out"
+    done = subprocess.run(
+        ["bash", str(here / "tor-release-files.sh"), tag, str(folder)],
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_LOG": str(log),
+            "CACHE_DIR": str(tmp_path / "cache"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return done, folder, log.read_text().split()
+
+
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("sha256sum"), reason="bash")
+def test_the_release_tors_fallback_names_gets_its_files_and_no_other_does(tmp_path):
+    """The package and the source's two files, under the names a release keeps, for
+    the tag TOR_FALLBACK_URL names; for any other tag nothing is fetched or written."""
+    tag = _value("TOR_FALLBACK_URL").split("/releases/download/", 1)[1].split("/", 1)[0]
+    done, folder, asked = _release_files(tmp_path, "v0.0.0")
+    assert done.returncode == 0, done.stderr
+    assert not folder.exists() and asked == []
+    assert "nothing to attach" in done.stdout
+    done, folder, asked = _release_files(tmp_path, tag)
+    assert done.returncode == 0, done.stderr
+    pool = "https://deb.torproject.org/torproject.org/pool/main/t/tor"
+    files = [_value("TOR_DEB"), _value("TOR_DSC"), _value("TOR_DIFF")]
+    assert asked == [f"{pool}/{file}" for file in files]
+    kept = {file.replace("~", ".").replace("+", "."): file for file in files}
+    assert sorted(path.name for path in folder.iterdir()) == sorted(kept)
+    for asset, file in kept.items():
+        assert (folder / asset).read_text() == file
+    # A file that isn't the one pinned stops it: nothing is attached in its place.
+    done, folder, _asked = _release_files(tmp_path / "again", tag, broken="TOR_DSC")
+    assert done.returncode == 1
+    assert not any(path.name.endswith(".dsc") for path in folder.iterdir())
+
+
+def test_the_release_workflow_attaches_tors_files_to_the_draft():
+    """A published release can't be added to, so tor's files go into the draft."""
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert 'packaging/appimage/tor-release-files.sh "$GITHUB_REF_NAME" dist/tor' in workflow
+    assert "            dist/tor/\n" in workflow
+    assert "tor=(dist/tor/*)" in workflow
+    assert '"${files[@]}" "${tor[@]}"' in workflow
+    assert "--draft" in workflow

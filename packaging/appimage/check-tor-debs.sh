@@ -61,6 +61,20 @@ get "$TOR_REPO/dists/jammy/InRelease" "$WORK/tor.InRelease"
 signed "$WORK/tor.gpg" "$WORK/tor.InRelease"
 index "$WORK/tor.InRelease" main/binary-amd64/Packages \
     "$TOR_REPO/dists/jammy/main/binary-amd64/Packages" "$WORK/tor.Packages"
+# The Debian source's .dsc and .diff.gz the release carries beside the package.
+# (deb.torproject.org answers for Sources with Sources.gz's bytes, so the .gz.)
+index "$WORK/tor.InRelease" main/source/Sources.gz \
+    "$TOR_REPO/dists/jammy/main/source/Sources.gz" "$WORK/tor.Sources.gz"
+gzip -dc "$WORK/tor.Sources.gz" > "$WORK/tor.Sources"
+for pin in "$TOR_DSC $TOR_DSC_SHA256" "$TOR_DIFF $TOR_DIFF_SHA256"; do
+    read -r file sum <<< "$pin"
+    if ! awk -v s="$sum" -v f="$file" '$1 == s && $3 == f {found = 1} END {exit !found}' \
+        "$WORK/tor.Sources"; then
+        echo "FAIL: $file isn't in the signed Sources index with sha256 $sum" >&2
+        exit 1
+    fi
+    echo "ok: $file"
+done
 
 echo "Ubuntu's archive key"
 if ! gpg --show-keys --with-colons "$UBUNTU_KEYRING" 2>/dev/null | grep -q ":$UBUNTU_KEY:"; then

@@ -78,10 +78,19 @@ is also an asset of the SealedLore release that first carried it
 doesn't keep). A build tries deb.torproject.org first and that asset when it
 fails or no longer has the file; either way the file must have the pinned
 sum, or the build stops. So any tag can be rebuilt. A tor bump points
-`TOR_FALLBACK_URL` at the release it comes with, and that release uploads the
-package and the Debian source's `.dsc` and `.diff.gz` under the names
-`THIRD-PARTY-NOTICES.md` gives (the source tarball stays on
-archive.torproject.org).
+`TOR_FALLBACK_URL` at the release it comes with, and pins the Debian source's
+`.dsc` and `.diff.gz` (`TOR_DSC`, `TOR_DIFF`, checked by `check-tor-debs.sh`).
+Pushing that release's tag, `.github/workflows/release.yml` attaches the
+package and those two files to its draft under the names
+`THIRD-PARTY-NOTICES.md` gives (`packaging/appimage/tor-release-files.sh`):
+a published release can't be added to. The source tarball stays on
+archive.torproject.org.
+
+Tags v3.1.0b13 to v3.5.0b5 (tor 0.4.9.17) name a fallback on v3.1.0b13 that
+was never attached. Their package is attached to v3.6.0b1 as
+`tor_0.4.9.17-1.jammy.1_amd64.deb`: put it in the build's cache as
+`build/appimage/cache/debs/tor_0.4.9.17-1~jammy+1_amd64.deb`, and the build
+takes it from there once it has checked it against the tag's pin.
 
 A new release of Tor doesn't by itself call for a new release of SealedLore. By
 [Tor's specification](https://spec.torproject.org/tor-spec/subprotocol-versioning.html),

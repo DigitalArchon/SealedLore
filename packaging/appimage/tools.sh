@@ -55,8 +55,19 @@ TOR_SHA256="190b8bfba80c31c0aa49aa7c8cfa2c59bf34373fe9b87e4a3168108ca99f3d54"
 # GitHub keeps as it is (no "~" or "+"), is an asset of the SealedLore release
 # that first carried it, tried when deb.torproject.org fails or no longer has it,
 # so any tag can be rebuilt. Its sum is the same pin. A tor bump points this at
-# the release it comes with, and that release uploads the file (docs/building.md).
+# the release it comes with, and release.yml attaches the file to that release's
+# draft (tor-release-files.sh; docs/building.md): a published release can't be
+# added to.
 TOR_FALLBACK_URL="https://github.com/DigitalArchon/SealedLore/releases/download/v3.6.0b1/tor_0.4.9.18-1.jammy.1_amd64.deb"
+# The Debian source package's two other files, which deb.torproject.org drops
+# with the package (the tarball stays on archive.torproject.org).
+# THIRD-PARTY-NOTICES.md says they are on the release TOR_FALLBACK_URL names,
+# and release.yml attaches them there beside the package. check-tor-debs.sh
+# checks these sums against the signed Sources index.
+TOR_DSC="tor_0.4.9.18-1~jammy+1.dsc"
+TOR_DSC_SHA256="405ece453e67ae42354b46300f2e13ce031937b1874e8b8a9214710cae4f1cb2"
+TOR_DIFF="tor_0.4.9.18-1~jammy+1.diff.gz"
+TOR_DIFF_SHA256="ff51bf760a551436e5573f0acc68e362b3d9330072d592c0b59a13396f2dcbcb"
 TOR_ARCHIVE_KEY="A3C4F0F979CAA22CDBA8F512EE8CBC9E886DDD89"
 UBUNTU_FILES="https://launchpad.net/ubuntu/+archive/primary/+files"
 # The Ubuntu 22.04 packages of tor's libraries: file and sha256 (jammy, and

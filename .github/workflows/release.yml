@@ -4,7 +4,10 @@ name: Release
 # suite (ci.yml's jobs, the locked packages among them), and only if they
 # pass attests the AppImage (a signed record that this workflow built these
 # bytes from this commit) and opens a draft release with it, its .sha256 and
-# its .zsync attached. Publish the draft by hand once its notes are written:
+# its .zsync attached, and tor's package and source files when this is the
+# release a tor bump points the build's fallback at (tor-release-files.sh).
+# Releases are immutable once published: everything goes on the draft.
+# Publish the draft by hand once its notes are written:
 # AppImage updaters find the .zsync on the latest published release, as the
 # update information inside every AppImage says.
 #
@@ -98,10 +101,19 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # When this tag is the release tor's package falls back on (tools.sh's
+      # TOR_FALLBACK_URL, set when tor is bumped): the package and its Debian
+      # source files, for the draft. deb.torproject.org keeps only the current
+      # tor, and a published release can't be added to. Any other tag: nothing.
+      - name: Tor's files for this release
+        run: packaging/appimage/tor-release-files.sh "$GITHUB_REF_NAME" dist/tor
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: appimage
-          path: dist/SealedLore-*-x86_64.AppImage*
+          path: |
+            dist/SealedLore-*-x86_64.AppImage*
+            dist/tor/
           if-no-files-found: error
           retention-days: 7
 
@@ -157,6 +169,18 @@ jobs:
             echo "Or rebuild it: check out \`$GITHUB_REF_NAME\`, run \`packaging/appimage/build.sh\`,"
             echo "and compare the checksum. The build is reproducible."
           } > notes.md
+          files=("dist/$APPIMAGE" "dist/$APPIMAGE.sha256" "dist/$APPIMAGE.zsync")
+          shopt -s nullglob
+          tor=(dist/tor/*)
+          if [ "${#tor[@]}" -gt 0 ]; then
+            {
+              echo
+              echo "Also attached: the tor package this AppImage brings, and its Debian source's"
+              echo "\`.dsc\` and \`.diff.gz\`. The Tor Project keeps them only while this tor is"
+              echo "current; a build of this tag or a later one with the same tor takes the"
+              echo "package from here once they have gone."
+            } >> notes.md
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "SealedLore ${GITHUB_REF_NAME#v}" --notes-file notes.md \
-            "dist/$APPIMAGE" "dist/$APPIMAGE.sha256" "dist/$APPIMAGE.zsync"
+            "${files[@]}" "${tor[@]}"
