@@ -102,6 +102,8 @@ These settings go straight after the heading:
 - voice: Clipped, few words.
 - summary: One line; otherwise the first sentence of the description is used.
 - hidden: yes           <!-- kept out of the story until an event brings them in -->
+- swap: yes             <!-- the player may put a character of their own in this one's place; left out, playable characters may and others may not -->
+- part: the survivor    <!-- what the player is told of this part when choosing, without spoilers -->
 - picture: pictures/john.png | front view | look: winter coat   <!-- a reference picture, one line each; labels optional (see Pictures) -->
 The description.
 ```
@@ -119,6 +121,18 @@ storyteller doesn't know they exist, so it can't reach for them early. Once
 the event happens they join the cast for the rest of that branch. Keep a
 character's description to who they are; when and how they turn up belongs to
 the event that brings them.
+
+**Swapping in the player's own characters.** Whoever plays the story can put
+one of their own characters (from Your characters, or a SillyTavern card) in
+the place of any character that may be swapped, and the story follows them
+instead: their name, look and voice, with everything the plot does to the
+original done to them. Playable characters (`role: player` or `author`) may
+be swapped unless the file says `swap: no`; anyone else only with `swap:
+yes`, which is how a best friend or a love interest becomes the player's
+own. `part:` is what the player is told when choosing: who this character is
+to theirs ("your closest friend"), never what will happen to them. A hidden
+character may be swappable too: until the event that brings them in, the
+player sees only the part.
 
 Names are matched by their *parts* when the scene read and the supporting
 cards look for who a passage mentions. The importer warns when two

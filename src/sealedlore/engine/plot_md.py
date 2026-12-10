@@ -76,6 +76,8 @@ _CHARACTER_FIELDS = {
     "canon",
     "summary",
     "hidden",
+    "swap",
+    "part",
     "picture",
 }
 _PLACE_FIELDS = {"keywords", "always", "hidden", "picture"}
@@ -1068,6 +1070,17 @@ class _Parser:
                         values["hidden"][0],
                         f"{child.title} is hidden until an event brings them in, so can't be "
                         "in the opening scene or chosen at the start.",
+                    )
+            if "swap" in values:
+                character.swappable = self.flag(*values["swap"], "swap")
+            part = values.get("part", (0, ""))[1].strip()
+            if part:
+                character.part = part
+                if not character.swaps(supporting=role == "supporting"):
+                    self.note(
+                        values["part"][0],
+                        f"{child.title} has a part but can't be swapped (`swap: yes` lets "
+                        "the player swap them): nobody sees it.",
                     )
             self.keep_pictures(found, "character", character.id, character.name)
             if _norm(character.name) in named:

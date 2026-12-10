@@ -320,6 +320,24 @@ event is seen or learned of, whichever way it went, on screen or off.
 - **The card is who they are**, not when they turn up: that belongs to the
   event.
 
+## Characters a player can swap for their own
+
+When a player puts their own character in a swappable one's place, the
+program renames every mention of the original and then checks the player's
+character against what the plot needs of the part, offering changes where
+they clash. Help it:
+
+- **Put what the plot relies on in the card**, where the check can read it:
+  "not a fighter: freezes when it comes to violence" on the friend who gets
+  hurt in an ambush. A need the plot leaves unsaid is one nobody can check.
+- **Let events say what happens, not who the person is**: "Elena is taken
+  from the clinic at night" holds for whoever plays Elena; "Elena, being
+  frail, cannot fight off her captors" holds only for the original.
+- **Write the part for the player, without spoilers**: `part: your closest
+  friend`, never `part: the friend who betrays you`.
+- **`swap: no` on whoever must stay as written**: a character whose history
+  or nature the whole plot turns on.
+
 ## Places and lore
 
 - **Make a place of anywhere a condition or an event depends on.** The

@@ -70,6 +70,11 @@ class CharacterDoc(BaseModel):
     summary: str = ""
     canon: str = ""
     hidden: bool = False
+    # `swap:` as the file says it: None when it doesn't (the role decides:
+    # playable characters may be swapped, others not), so a file round-trips.
+    swap: bool | None = None
+    # `part:`, the spoiler-free label a player choosing sees.
+    part: str = ""
     pictures: list[PictureDoc] = Field(default_factory=list)
     description: str = ""
     # The story's card this is, in a document made from a story; blank for

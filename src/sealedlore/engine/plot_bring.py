@@ -62,9 +62,18 @@ def _about(text: str | None) -> str:
 
 
 def _fresh_character(doc: CharacterDoc) -> CharacterDoc:
-    """A card as a new plot's: nobody hidden, chosen or placed yet."""
+    """A card as a new plot's: nobody hidden, chosen, placed or marked
+    swappable yet."""
     return doc.model_copy(
-        update={"hidden": False, "choose": False, "present": False, "story_id": ""}
+        update={
+            "hidden": False,
+            "choose": False,
+            "present": False,
+            # Whether a player may swap them is the new plot's to say.
+            "swap": None,
+            "part": "",
+            "story_id": "",
+        }
     )
 
 

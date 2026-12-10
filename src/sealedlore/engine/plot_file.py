@@ -296,6 +296,9 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
             writer.field("canon", character.canon)
             writer.field("summary", character.summary)
             writer.flag("hidden", character.hidden)
+            if character.swap is not None:
+                writer.field("swap", "yes" if character.swap else "no")
+            writer.field("part", character.part)
             writer.pictures(character.pictures)
             writer.prose(character.description)
 
@@ -440,6 +443,8 @@ class _Reader:
             summary=values.get("summary", (0, ""))[1],
             canon=values.get("canon", (0, ""))[1],
             hidden=bool(self._flag(values, "hidden", "hidden")),
+            swap=self._flag(values, "swap", "swap"),
+            part=values.get("part", (0, ""))[1],
             pictures=self._pictures(found, block.title),
             description=found.prose,
         )

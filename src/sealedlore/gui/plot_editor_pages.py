@@ -558,6 +558,20 @@ class CharacterPage(Page):
         self.choose = QCheckBox("One of the characters the author chooses between at the start")
         self.present = QCheckBox("In the opening scene")
         self.hidden = QCheckBox("The plot's: hidden until an event brings them in")
+        # Who a player may replace with a character of their own at the start.
+        self.swap = QCheckBox("Players may swap in a character of their own")
+        self.swap.setToolTip(
+            "At the start, whoever plays the story can put one of their own characters in this "
+            "one's place, and the story follows them instead (checked for what the plot needs "
+            "of them). Playable characters are swappable unless you untick it; anyone else "
+            "only when ticked."
+        )
+        self.part = QLineEdit()
+        self.part.setPlaceholderText("Shown to the player, without spoilers: “your best friend”")
+        self.part.setToolTip(
+            "What the player is told about the part this character plays when choosing whether "
+            "to swap them. Say who they are to the player's character, not what happens to them."
+        )
         self.aliases = QLineEdit()
         self.aliases.setPlaceholderText("comma-separated")
         self.voice = QLineEdit()
@@ -579,6 +593,8 @@ class CharacterPage(Page):
                 "how they turn up belongs to the event."
             )
         )
+        form.addRow(self.swap)
+        form.addRow("Part", self.part)
         form.addRow("Aliases", self.aliases)
         form.addRow("Voice", self.voice)
         form.addRow("Canon", self.canon)
@@ -590,12 +606,17 @@ class CharacterPage(Page):
         form.addRow(self.pictures_label)
         form.addRow(self.pictures)
         self.role.currentIndexChanged.connect(self._sync_choose)
+        self.role.currentIndexChanged.connect(self._follow_role)
+        self.swap.toggled.connect(self._sync_part)
+        self._role_was = "storyteller"
         self._watch(
             self.name,
             self.role,
             self.choose,
             self.present,
             self.hidden,
+            self.swap,
+            self.part,
             self.aliases,
             self.voice,
             self.canon,
@@ -610,6 +631,20 @@ class CharacterPage(Page):
         if not playable and self.choose.isChecked():
             self.choose.setChecked(False)
 
+    @staticmethod
+    def _swaps_by_role(role: str) -> bool:
+        return role in ("player", "author")
+
+    def _follow_role(self) -> None:
+        """A box still at the old role's default takes the new role's."""
+        role = self.role.currentData()
+        if self.swap.isChecked() == self._swaps_by_role(self._role_was):
+            self.swap.setChecked(self._swaps_by_role(role))
+        self._role_was = role
+
+    def _sync_part(self) -> None:
+        self.part.setEnabled(self.swap.isChecked())
+
     def _fill(self) -> None:
         character: CharacterDoc = self.item
         self.name.setText(character.name)
@@ -617,6 +652,12 @@ class CharacterPage(Page):
         self.choose.setChecked(character.choose)
         self.present.setChecked(character.present)
         self.hidden.setChecked(character.hidden)
+        self._role_was = character.role
+        self.swap.setChecked(
+            character.swap if character.swap is not None else self._swaps_by_role(character.role)
+        )
+        self.part.setText(character.part)
+        self._sync_part()
         self.aliases.setText(", ".join(character.aliases))
         self.voice.setText(character.voice)
         self.canon.setText(character.canon)
@@ -633,6 +674,10 @@ class CharacterPage(Page):
         character.choose = self.choose.isChecked()
         character.present = self.present.isChecked()
         character.hidden = self.hidden.isChecked()
+        swaps = self.swap.isChecked()
+        # Said in the file only where it isn't what the role gives.
+        character.swap = None if swaps == self._swaps_by_role(character.role) else swaps
+        character.part = self.part.text().strip()
         character.aliases = _split(self.aliases.text())
         character.voice = self.voice.text()
         character.canon = self.canon.text()

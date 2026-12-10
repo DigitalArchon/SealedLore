@@ -69,6 +69,14 @@ class Character(BaseModel):
     # In a story with a plot: kept from every model and the author's panels
     # until an event brings it in (models/plot.py).
     plot_hidden: bool = False
+    # Whether the player may put a character of their own in this one's place
+    # when the story starts (the author, Dec 10 2026: a plot's best friend or
+    # its main character, played by "their own personal favorite character"):
+    # None goes by the role (`swaps`), as a plot file's `swap:` left out does.
+    swappable: bool | None = None
+    # The part they play, said without spoilers, shown to the player when
+    # choosing ("your best friend", "the love interest"); None says nothing.
+    part: str | None = None
     # A SillyTavern card's fields a story has no place for (models/tavern.py):
     # None for a character never on a card.
     tavern: TavernFields | None = None
@@ -102,6 +110,14 @@ class Character(BaseModel):
     # after the card (`characters.own.notes`): how to play them, beyond what
     # the card says. Never sent to the storyteller.
     own_notes: str | None = None
+
+    def swaps(self, *, supporting: bool = False) -> bool:
+        """Whether the player may swap this card for one of their own: as
+        `swappable` says, else a playable cast member may and anyone else
+        may not (a supporting card only when marked)."""
+        if self.swappable is not None:
+            return self.swappable
+        return self.is_player_available and not supporting
 
     def forget_own_model(self) -> None:
         """The model that plays them is one story's choice on one computer
