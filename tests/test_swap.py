@@ -126,3 +126,22 @@ def test_a_new_playthrough_keeps_the_swap_and_what_was_there():
     again = bundle_from_scenario(scenario_from_bundle(bundle))
     assert card(again, "Merrin Vale").swaps()
     assert again.story.swaps[0].original.name == "John"
+
+
+@pytest.mark.parametrize(
+    ("old", "pairs"),
+    [
+        # A title is no name: Teodor is the given name, Vance the family name.
+        ("Investigator Teodor Vance", [("Teodor", "Zed"), ("Vance", "Quorrow")]),
+        # An epithet is no surname: "the Unbound" alone stays as it is.
+        ("Calix the Unbound", [("Calix", "Zed")]),
+        # One part after a title is a family name.
+        ("Captain Thorne", [("Thorne", "Quorrow")]),
+        # A middle name is left alone.
+        ("Mary Jane Watson", [("Mary", "Zed"), ("Watson", "Quorrow")]),
+    ],
+)
+def test_a_name_is_paired_given_for_given_and_family_for_family(old, pairs):
+    found = name_pairs(Character(name=old), Character(name="Zed Quorrow"))
+    assert found[0] == (old, "Zed Quorrow")
+    assert sorted(found[1:]) == sorted(pairs)

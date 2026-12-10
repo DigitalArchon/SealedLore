@@ -47,6 +47,17 @@ def _is_name(word: str) -> bool:
     return bool(word) and word[0].isupper() and word.strip(".").casefold() not in TITLES
 
 
+def _name_parts(name: str) -> list[str]:
+    """The words of a name that are names: its titles left out ("Investigator
+    Teodor Vance"), and an epithet after "the" too ("Calix the Unbound" is
+    Calix): "the Unbound" said alone is no surname to rename."""
+    words = name.split()
+    folded = [word.casefold() for word in words]
+    if "the" in folded[1:]:
+        words = words[: folded.index("the", 1)]
+    return [word for word in words if _is_name(word)]
+
+
 def name_pairs(
     original: Character, newcomer: Character, others: Sequence[Character] = ()
 ) -> list[tuple[str, str]]:
@@ -70,16 +81,25 @@ def name_pairs(
     }
     pairs: dict[str, str] = {}
     old = original.name.strip()
-    parts = [part for part in old.split() if _is_name(part)]
+    parts = _name_parts(old)
     if old and old != new:
         # A name of one word is said as a first name is ("John hears of
         # it"): the new first name, not the whole new name, in its place.
         pairs[old] = new_parts[0] if len(old.split()) == 1 else new
+    # The given name for the new given name, the family name for the new
+    # family name; a middle name is left alone. A name of one part with a
+    # title before it is a family name ("Captain Thorne" is Thorne), and
+    # with an epithet after it a given name ("Calix the Unbound" is Calix).
     if len(parts) > 1:
-        for index, part in enumerate(parts):
-            if part.casefold() in others_parts or len(part) < 2:
-                continue
-            pairs.setdefault(part, new_parts[index] if index < len(new_parts) else new_parts[0])
+        placed = {parts[0]: new_parts[0], parts[-1]: new_parts[-1]}
+    elif parts and parts[0] != old:
+        titled = not _is_name(old.split()[0])
+        placed = {parts[0]: new_parts[-1] if titled else new_parts[0]}
+    else:
+        placed = {}
+    for part, new_part in placed.items():
+        if part.casefold() not in others_parts and len(part) >= 2:
+            pairs.setdefault(part, new_part)
     for alias in original.aliases:
         alias = alias.strip()
         if alias and _is_name(alias.split()[0]) and alias.casefold() not in others_parts:

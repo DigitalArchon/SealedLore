@@ -28,7 +28,7 @@ _TITLES = frozenset(
     mrs ms miss doctor dr master mistress king queen prince princess father mother
     brother sister uncle aunt goodman goodwife chief ensign major colonel corporal
     private officer constable professor agent detective inspector senator chancellor
-    knight elder
+    knight elder investigator warden marshal sheriff deputy governor magistrate
     """.split()
 )
 # For code elsewhere that has to recognise a rank before a name.
