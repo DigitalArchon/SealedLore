@@ -73,8 +73,8 @@ address (it needs the network).
 
 The Tor Project's repository keeps only the current tor, so the same package
 is also an asset of the SealedLore release that first carried it
-(`TOR_FALLBACK_URL`: for tor 0.4.9.17, v3.1.0b13's
-`tor_0.4.9.17-1.jammy.1_amd64.deb`, named without the `~` and `+` GitHub
+(`TOR_FALLBACK_URL`: for tor 0.4.9.18, v3.6.0b1's
+`tor_0.4.9.18-1.jammy.1_amd64.deb`, named without the `~` and `+` GitHub
 doesn't keep). A build tries deb.torproject.org first and that asset when it
 fails or no longer has the file; either way the file must have the pinned
 sum, or the build stops. So any tag can be rebuilt. A tor bump points

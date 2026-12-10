@@ -47,24 +47,24 @@ RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 # so that tor is GPL-3: THIRD-PARTY-NOTICES.md names its source. Bump it for
 # each release, to carry tor's fixes (docs/building.md says when one calls for
 # a release of its own).
-TOR_VERSION="0.4.9.17"
-TOR_DEB="tor_0.4.9.17-1~jammy+1_amd64.deb"
+TOR_VERSION="0.4.9.18"
+TOR_DEB="tor_0.4.9.18-1~jammy+1_amd64.deb"
 TOR_URL="https://deb.torproject.org/torproject.org/pool/main/t/tor/$TOR_DEB"
-TOR_SHA256="249f3beef647186a7127f1828c7dec9aaf93de900baca8e01c0fb99bb47c2a58"
+TOR_SHA256="190b8bfba80c31c0aa49aa7c8cfa2c59bf34373fe9b87e4a3168108ca99f3d54"
 # deb.torproject.org keeps only the current tor: the same file, under a name
 # GitHub keeps as it is (no "~" or "+"), is an asset of the SealedLore release
 # that first carried it, tried when deb.torproject.org fails or no longer has it,
 # so any tag can be rebuilt. Its sum is the same pin. A tor bump points this at
 # the release it comes with, and that release uploads the file (docs/building.md).
-TOR_FALLBACK_URL="https://github.com/DigitalArchon/SealedLore/releases/download/v3.1.0b13/tor_0.4.9.17-1.jammy.1_amd64.deb"
+TOR_FALLBACK_URL="https://github.com/DigitalArchon/SealedLore/releases/download/v3.6.0b1/tor_0.4.9.18-1.jammy.1_amd64.deb"
 TOR_ARCHIVE_KEY="A3C4F0F979CAA22CDBA8F512EE8CBC9E886DDD89"
 UBUNTU_FILES="https://launchpad.net/ubuntu/+archive/primary/+files"
 # The Ubuntu 22.04 packages of tor's libraries: file and sha256 (jammy, and
-# jammy-updates where it has a newer one, as of Nov 15 2026).
+# jammy-updates where it has a newer one, as of Dec 10 2026).
 TOR_LIBRARY_DEBS=(
     "zlib1g_1.2.11.dfsg-2ubuntu9.2_amd64.deb 9dc17e51a1be2d9ed63b7b84ef0e4e29c5abe6f1bc62cb03e7181483cce8a2f2"
-    "libevent-2.1-7_2.1.12-stable-1ubuntu0.2_amd64.deb 7e73ca523ba62a774c54efc53974178f4f6e94b5726d201f2ebec1a7d684bc89"
-    "libssl3_3.0.2-0ubuntu1.30_amd64.deb d1b4636e32ac6d3b95d583ac05ac548b1aa248414bae1c51b14f54be0f8fd7bc"
+    "libevent-2.1-7_2.1.12-stable-1ubuntu0.3_amd64.deb 9caf67cf671fe535d3a708c50c4db6bdf701daae2973ed793a1f7c4f5d4cb5c5"
+    "libssl3_3.0.2-0ubuntu1.31_amd64.deb b8ace115e360edf9e1da646a5a3c8f5fa8f721b9db613081a81634039b7a868e"
     "libsystemd0_249.11-0ubuntu3.23_amd64.deb ff02a85ba73f850cf7958d2867b34947c67a1072e2b2d1c108a8c6e23715624d"
     "liblzma5_5.2.5-2ubuntu1.2_amd64.deb a88fca7506963c443c42a578db6c35424336ae28abcdaa60c89f06d30aeb625b"
     "libzstd1_1.4.8+dfsg-3build1_amd64.deb ae7db00ce8b093e50c994518b90203544e063b4bc574836a048bb142b950b2c9"

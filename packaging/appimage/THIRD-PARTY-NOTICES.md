@@ -102,8 +102,8 @@ copyright file, with its licence (MIT/X11 style), is in
 
 ## Tor
 
-Phone access runs tor 0.4.9.17, taken unmodified from the Tor Project's own
-package for Ubuntu 22.04 (`tor` 0.4.9.17-1~jammy+1, from
+Phone access runs tor 0.4.9.18, taken unmodified from the Tor Project's own
+package for Ubuntu 22.04 (`tor` 0.4.9.18-1~jammy+1, from
 <https://deb.torproject.org/torproject.org>, signed by the Tor Project's
 archive key A3C4 F0F9 79CA A22C DBA8 F512 EE8C BC9E 886D DD89), with the
 libraries it loads, taken unmodified from Ubuntu 22.04's packages, in
@@ -115,24 +115,24 @@ phone access is on.
   `--enable-gpl`**, for the onion service's proof-of-work defence, so the
   `tor` program as a whole is covered by the GNU General Public License,
   version 3 (`texts/GPL-3.0.txt`), as `tor --version` says.
-- **Source:** tor 0.4.9.17 is
-  <https://archive.torproject.org/tor-package-archive/tor-0.4.9.17.tar.gz>
-  (git tag `tor-0.4.9.17` of <https://gitlab.torproject.org/tpo/core/tor>;
-  sha256 `ff372c41ee7013557fe5b7acd96c909950b27a7959c59fcb87c02591682fabe2`,
-  the same file as the Debian source's `tor_0.4.9.17.orig.tar.gz`). The
+- **Source:** tor 0.4.9.18 is
+  <https://archive.torproject.org/tor-package-archive/tor-0.4.9.18.tar.gz>
+  (git tag `tor-0.4.9.18` of <https://gitlab.torproject.org/tpo/core/tor>;
+  sha256 `d40321e3b9fadd8783e2c9d1606586592f2c65184b1c6e81d1fbe3fd586cdc59`,
+  the same file as the Debian source's `tor_0.4.9.18.orig.tar.gz`). The
   package is built from it by the Debian source package
-  `tor_0.4.9.17-1~jammy+1`, whose packaging is tag `debian-tor-0.4.9.17-1` of
+  `tor_0.4.9.18-1~jammy+1`, whose packaging is tag `debian-tor-0.4.9.18-1` of
   <https://gitlab.torproject.org/tpo/core/debian/tor>. Its two other files
   are on <https://deb.torproject.org/torproject.org/pool/main/t/tor/> while
-  0.4.9.17 is Tor's current version, and attached for good to SealedLore's
-  release v3.1.0b13
-  (<https://github.com/DigitalArchon/SealedLore/releases/tag/v3.1.0b13>)
+  0.4.9.18 is Tor's current version, and attached for good to SealedLore's
+  release v3.6.0b1
+  (<https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1>)
   under names GitHub keeps as they are:
-  `tor_0.4.9.17-1~jammy+1.dsc` as `tor_0.4.9.17-1.jammy.1.dsc` (sha256
-  `68a0a524b1fa657612690e6c551df5dcf8a4e908319612dd055f204d404bb2f2`) and
-  `tor_0.4.9.17-1~jammy+1.diff.gz` as `tor_0.4.9.17-1.jammy.1.diff.gz`
-  (sha256 `e0a065df902ec2a22f6120f4aacf81a4f0e9c6728a7d490e788e2fca56038078`),
-  beside the package itself, `tor_0.4.9.17-1.jammy.1_amd64.deb`.
+  `tor_0.4.9.18-1~jammy+1.dsc` as `tor_0.4.9.18-1.jammy.1.dsc` (sha256
+  `405ece453e67ae42354b46300f2e13ce031937b1874e8b8a9214710cae4f1cb2`) and
+  `tor_0.4.9.18-1~jammy+1.diff.gz` as `tor_0.4.9.18-1.jammy.1.diff.gz`
+  (sha256 `ff51bf760a551436e5573f0acc68e362b3d9330072d592c0b59a13396f2dcbcb`),
+  beside the package itself, `tor_0.4.9.18-1.jammy.1_amd64.deb`.
 - **The libraries**, each with its Debian copyright file (its licence) in
   `tor/<package>/copyright`; the licence texts those files name from
   `/usr/share/common-licenses` are in `texts/` (`Apache-2.0.txt`,
@@ -144,8 +144,8 @@ phone access is on.
 
 | Library | Ubuntu package (source) | Version | Licence |
 |---|---|---|---|
-| `libevent-2.1.so.7` | libevent-2.1-7 (libevent) | 2.1.12-stable-1ubuntu0.2 | 3-clause BSD |
-| `libssl.so.3`, `libcrypto.so.3` | libssl3 (openssl) | 3.0.2-0ubuntu1.30 | Apache 2.0 |
+| `libevent-2.1.so.7` | libevent-2.1-7 (libevent) | 2.1.12-stable-1ubuntu0.3 | 3-clause BSD |
+| `libssl.so.3`, `libcrypto.so.3` | libssl3 (openssl) | 3.0.2-0ubuntu1.31 | Apache 2.0 |
 | `libz.so.1` | zlib1g (zlib) | 1:1.2.11.dfsg-2ubuntu9.2 | zlib |
 | `liblzma.so.5` | liblzma5 (xz-utils) | 5.2.5-2ubuntu1.2 | public domain |
 | `libzstd.so.1` | libzstd1 (libzstd) | 1.4.8+dfsg-3build1 | BSD or GPL-2 |
@@ -157,7 +157,7 @@ phone access is on.
 | `libgpg-error.so.0` | libgpg-error0 (libgpg-error) | 1.43-3 | LGPL 2.1 or later |
 
 OpenSSL is Ubuntu's 3.0.2, with the security fixes Ubuntu has backported to
-it (`3.0.2-0ubuntu1.30`); `tor --version` names it 3.0.2.
+it (`3.0.2-0ubuntu1.31`); `tor --version` names it 3.0.2.
 
 - **Replacing them:** extract the AppImage and put your own tor and libraries
   in `usr/lib/tor`, or run the AppImage with `SEALEDLORE_TOR` set to the path
