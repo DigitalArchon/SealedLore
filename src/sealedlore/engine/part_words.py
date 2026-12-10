@@ -19,11 +19,12 @@ sentence, and the one before it, name nobody else it could be. Pure."""
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sealedlore.engine.validators import TITLES, name_forms
 from sealedlore.models.character import Character
+from sealedlore.models.plot_file import CharacterDoc, PlotDocument
 
 # A part of a name that is a word: letters, an apostrophe or a hyphen between.
 _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
@@ -277,3 +278,175 @@ def apply(text: str, marks: Sequence[Mark]) -> str:
         if text[item.start : item.end] == item.old:
             text = text[: item.start] + item.new + text[item.end :]
     return text
+
+
+# --- a plot document's texts, for the plot editor ---------------------------------
+
+# A text in the document: read it, write it back.
+Text = tuple[Callable[[], "str | None"], Callable[[str], None]]
+
+
+def _field(owner, name: str) -> Text:
+    return (lambda: getattr(owner, name), lambda value: setattr(owner, name, value))
+
+
+def _item(items: list, index: int) -> Text:
+    def write(value: str) -> None:
+        items[index] = value
+
+    return (lambda: items[index], write)
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A sentence the plot editor may make placeholders in: in the text
+    `label` names (the `index`th the document has), from `start` to `end`,
+    `before` as it says now and `after` with every mark found in it made.
+    `sure`: every mark in it is."""
+
+    label: str
+    index: int
+    start: int
+    end: int
+    before: str
+    after: str
+    sure: bool
+
+
+def document_texts(
+    document: PlotDocument, leave_out: CharacterDoc | None = None
+) -> list[tuple[str, Text]]:
+    """Every text of a plot document that may speak of a character, with
+    what to call it, but `leave_out`'s own card (theirs is replaced whole by
+    whoever plays them). Titles and names aren't here: the plot refers to
+    events, places and facts by them."""
+    texts: list[tuple[str, Text]] = [
+        ("World", _field(document, "world")),
+        ("Story description", _field(document, "description")),
+        ("Storyteller's notes", _field(document, "storyteller_notes")),
+        ("Opening: location", _field(document.opening, "location")),
+        ("Opening: situation", _field(document.opening, "situation")),
+        ("Opening", _field(document.opening, "notes")),
+    ]
+    for character in document.characters:
+        if character is leave_out:
+            continue
+        for label, name in (
+            ("summary", "summary"),
+            ("voice", "voice"),
+            ("description", "description"),
+        ):
+            texts.append((f"{character.name}: {label}", _field(character, name)))
+    for entry in (*document.places, *document.lore):
+        texts.append((f"{entry.name}", _field(entry, "description")))
+        for index in range(len(entry.keywords)):
+            texts.append((f"{entry.name}: keyword", _item(entry.keywords, index)))
+    for fact in document.facts:
+        texts.append((f"Fact {fact.name}", _field(fact, "meaning")))
+    for event in document.events:
+        title = event.title or "(untitled)"
+        for label, name in (("trigger", "trigger"), ("tell", "tell"), ("aftermath", "aftermath")):
+            texts.append((f"{title}: {label}", _field(event, name)))
+        for variant in event.variants:
+            for label, name in (("trigger", "trigger"), ("tell", "tell")):
+                texts.append((f"{title} / {variant.title}: {label}", _field(variant, name)))
+    return texts
+
+
+def _card_of(doc: CharacterDoc, key: str) -> Character:
+    return Character(id=key, name=doc.name, aliases=list(doc.aliases), gender=doc.gender)
+
+
+def _others(document: PlotDocument, leave_out: CharacterDoc | None = None) -> list[Character]:
+    return [
+        _card_of(other, str(index))
+        for index, other in enumerate(document.characters)
+        if other is not leave_out and other.name.strip()
+    ]
+
+
+def _sentence_span(text: str, item: Mark) -> tuple[int, int]:
+    """Where the sentence a mark stands in begins and ends in `text`."""
+    start = max(text.rfind(end, 0, item.start) for end in (". ", "! ", "? ", "\n"))
+    start = 0 if start < 0 else start + (1 if text[start] == "\n" else 2)
+    stops = [text.find(end, item.end) for end in (". ", "! ", "? ", "\n")]
+    stop = min((stop + 1 for stop in stops if stop >= 0), default=len(text))
+    return start, stop
+
+
+def document_proposals(document: PlotDocument, character: CharacterDoc) -> list[Proposal]:
+    """Each sentence of the document with something to make a placeholder for
+    `character`: their names and, given their gender, a he or she that may
+    mean them (others' genders say whom else it could be), shown made."""
+    card = _card_of(character, "this")
+    others = _others(document, character)
+    proposals = []
+    for index, (label, (read, _write)) in enumerate(document_texts(document, character)):
+        text = read() or ""
+        spans: dict[tuple[int, int], list[Mark]] = {}
+        for item in mark(text, card, character.gender, others):
+            spans.setdefault(_sentence_span(text, item), []).append(item)
+        for (start, end), marks in spans.items():
+            moved = [Mark(m.start - start, m.end - start, m.old, m.new, m.sure) for m in marks]
+            before = text[start:end]
+            proposals.append(
+                Proposal(
+                    label,
+                    index,
+                    start,
+                    end,
+                    before,
+                    apply(before, moved),
+                    all(m.sure for m in marks),
+                )
+            )
+    return proposals
+
+
+def convert(
+    document: PlotDocument, character: CharacterDoc, taken: Sequence[tuple[Proposal, str]]
+) -> int:
+    """Each sentence taken, as the author left it, in place of what it says
+    (if it still says it); how many."""
+    texts = document_texts(document, character)
+    made = 0
+    for index in sorted({proposal.index for proposal, _after in taken}):
+        read, write = texts[index][1]
+        text = read() or ""
+        mine = sorted(
+            ((p, after) for p, after in taken if p.index == index),
+            key=lambda pair: pair[0].start,
+            reverse=True,
+        )
+        for proposal, after in mine:
+            if text[proposal.start : proposal.end] == proposal.before and after != proposal.before:
+                text = text[: proposal.start] + after + text[proposal.end :]
+                made += 1
+        if text != (read() or ""):
+            write(text)
+    return made
+
+
+def placeholder_problems(text: str, characters: Sequence[Character]) -> list[str]:
+    """What is wrong with the placeholders in `text`, in words: one naming
+    nobody among `characters`, or a pronoun role that isn't one."""
+    keys = {key.casefold() for card in characters for key in keys_of(card)}
+    problems = []
+    for found in _PLACEHOLDER.finditer(text or ""):
+        key, role = found.group(1).strip(), found.group(2)
+        if key.casefold() not in keys:
+            problems.append(f"{found.group(0)} names nobody in the plot")
+        elif role is not None and role.casefold() not in ROLES:
+            problems.append(
+                f"{found.group(0)}: a pronoun is they, them, their, theirs or themselves"
+            )
+    for stray in re.finditer(r"\{[^{}\n]*$|^[^{}\n]*\}", text or "", re.M):
+        if "{" in stray.group(0) or "}" in stray.group(0):
+            problems.append(f"a brace not closed: “{stray.group(0).strip()[:40]}”")
+            break
+    return problems
+
+
+def document_characters(document: PlotDocument) -> list[Character]:
+    """The document's characters as the placeholders know them."""
+    return _others(document)

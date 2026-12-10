@@ -196,3 +196,110 @@ def test_the_editor_box_follows_the_role_until_changed(app):
     page.part.setText("  the mayor  ")
     assert doc.swap is True and doc.part == "the mayor"
     PlotDocument(characters=[doc])  # still a valid document
+
+
+def test_the_page_keeps_a_gender_and_offers_conversion_only_for_a_swappable_part(app):
+    page = CharacterPage()
+    doc = CharacterDoc(name="Elena", role="supporting")
+    page.load(doc, PlotDocument(characters=[doc]))
+    assert page.gender.currentData() == "" and not page.convert.isEnabled()
+    page.swap.setChecked(True)
+    assert page.convert.isEnabled()
+    page.gender.setCurrentIndex(page.gender.findData("female"))
+    assert doc.gender == "female"
+    page.load(CharacterDoc(name="Marcus", gender="male"), PlotDocument())
+    assert page.gender.currentData() == "male"
+
+
+def test_convert_offers_each_sentence_to_change_and_makes_what_is_ticked(app, monkeypatch):
+    from sealedlore.engine.plot_file import read_plot_document
+    from sealedlore.gui import plot_editor
+    from sealedlore.gui.placeholder_dialog import ConvertDialog
+    from sealedlore.gui.plot_editor import CHARACTER, PlotEditorWindow
+
+    text = GENDERED.replace("- swap: yes\n", "- swap: yes\n- gender: female\n").replace(
+        "## Marcus Webb\n- role: supporting\n",
+        "## Marcus Webb\n- role: supporting\n- gender: male\n",
+    )
+    document = read_plot_document(text).document
+    window = PlotEditorWindow()
+    try:
+        window.load_document(document, path=None)
+        index = next(i for i, c in enumerate(document.characters) if c.name == "Elena Ruiz")
+        window._select((CHARACTER, index, -1))
+        shown = []
+
+        def review(dialog) -> int:
+            rows = dialog.rows
+            shown.append([row.text() for row in rows])
+            assert all(row.take.isChecked() for row in rows), "nobody else to mean: all sure"
+            # Changed in its box, then kept as it reads there.
+            no_rifle = next(row for row in rows if "rifle" in row.text())
+            assert no_rifle.text() == "{Elena:They} has no rifle."
+            no_rifle.box.setPlainText("{Elena:Thy} keeps no rifle.")
+            assert "a pronoun is they, them" in no_rifle.problems.text()
+            no_rifle.box.setPlainText("{Elena:They} keeps no rifle.")
+            assert no_rifle.problems.isHidden()
+            # One left as it is: it isn't made.
+            next(row for row in rows if "certainty" in row.text()).take.setChecked(False)
+            dialog.done(ConvertDialog.Accepted)
+            return ConvertDialog.Accepted
+
+        monkeypatch.setattr(ConvertDialog, "exec", review)
+        window._pages[CHARACTER].convert.click()
+        assert shown
+        assert document.world == (
+            "{Elena} keeps the clinic. {Elena:They} keeps no rifle. Marcus says he trusts {Elena}."
+        )
+        fact = next(f for f in document.facts if f.name == "elena")
+        assert fact.meaning.endswith("where {Elena Ruiz} is and what became of {Elena:them}")
+        assert document.events[0].tell.endswith("gives Elena the certainty that he is looking.")
+        # Her own card is hers: not looked in.
+        elena = next(c for c in document.characters if c.name == "Elena Ruiz")
+        assert elena.description == "A medic."
+        assert window.modified
+
+        # The one left is offered again, alone; a change in it is asked about.
+        def cancel(dialog) -> int:
+            shown.append([row.text() for row in dialog.rows])
+            dialog.done(ConvertDialog.Rejected)
+            return ConvertDialog.Rejected
+
+        monkeypatch.setattr(ConvertDialog, "exec", cancel)
+        window._pages[CHARACTER].convert.click()
+        assert len(shown[-1]) == 1 and "{Elena} the certainty" in shown[-1][0]
+
+        # Nobody else names them: said, and nothing opened.
+        document.characters.append(CharacterDoc(name="Bram Lowe", swap=True))
+        window._rebuild_tree(select=(CHARACTER, len(document.characters) - 1, -1))
+        said = []
+        monkeypatch.setattr(
+            plot_editor.QMessageBox, "information", lambda *args: said.append(args[2])
+        )
+        window._pages[CHARACTER].convert.click()
+        assert said and "Nothing else in the plot names Bram Lowe" in said[0]
+    finally:
+        window._set_modified(False)
+        window.close()
+        window.deleteLater()
+
+
+def test_a_sentence_changed_in_the_list_is_asked_about_before_cancelling(app, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from sealedlore.engine.part_words import Proposal
+    from sealedlore.gui.placeholder_dialog import ConvertDialog
+
+    proposal = Proposal("World", 0, 0, 20, "Elena keeps a clinic.", "{Elena} keeps a clinic.", True)
+    dialog = ConvertDialog("Elena", "female", [proposal], [Character(name="Elena")])
+    try:
+        dialog.show()
+        dialog.reject()
+        assert not dialog.isVisible(), "nothing changed: nothing to ask"
+        dialog.show()
+        dialog.rows[0].box.setPlainText("{Elena} runs a clinic.")
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Cancel)
+        dialog.reject()
+        assert dialog.isVisible()
+    finally:
+        dialog.deleteLater()

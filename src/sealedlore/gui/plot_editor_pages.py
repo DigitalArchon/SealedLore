@@ -546,8 +546,14 @@ class OpeningPage(Page):
 
 # --- characters, places, lore, facts ----------------------------------------------
 
+GENDER_LABELS = (("Not said", ""), ("Male", "male"), ("Female", "female"))
+CONVERT = "Convert to placeholders…"
+
 
 class CharacterPage(Page):
+    # Convert to placeholders: the window has the whole document to look in.
+    convert_requested = Signal()
+
     def __init__(self, folder: Folder | None = None, save_first: SaveFirst | None = None) -> None:
         super().__init__()
         self.pictures = PlotPictureStrip(folder, save_first, crop="portrait", labels=True)
@@ -572,6 +578,20 @@ class CharacterPage(Page):
             "What the player is told about the part this character plays when choosing whether "
             "to swap them. Say who they are to the player's character, not what happens to them."
         )
+        self.gender = QComboBox()
+        for label, value in GENDER_LABELS:
+            self.gender.addItem(label, value)
+        self.gender.setToolTip(
+            "The pronouns a placeholder takes for them: {Elena:they} is “she” for a woman, “he” "
+            "for a man. Whoever plays a swapped part says their own. Given for others too, it "
+            "tells Convert to placeholders whom else a “she” or “he” could mean."
+        )
+        self.convert = QPushButton(CONVERT)
+        self.convert.setToolTip(
+            "Finds this character's names and their pronouns in the rest of the plot and lists "
+            "each as a placeholder, filled with whoever plays the part. You choose which to make."
+        )
+        self.convert.clicked.connect(self.convert_requested)
         self.aliases = QLineEdit()
         self.aliases.setPlaceholderText("comma-separated")
         self.voice = QLineEdit()
@@ -595,6 +615,8 @@ class CharacterPage(Page):
         )
         form.addRow(self.swap)
         form.addRow("Part", self.part)
+        form.addRow("Gender", self.gender)
+        form.addRow("", self.convert)
         form.addRow("Aliases", self.aliases)
         form.addRow("Voice", self.voice)
         form.addRow("Canon", self.canon)
@@ -617,6 +639,7 @@ class CharacterPage(Page):
             self.hidden,
             self.swap,
             self.part,
+            self.gender,
             self.aliases,
             self.voice,
             self.canon,
@@ -644,6 +667,7 @@ class CharacterPage(Page):
 
     def _sync_part(self) -> None:
         self.part.setEnabled(self.swap.isChecked())
+        self.convert.setEnabled(self.swap.isChecked())
 
     def _fill(self) -> None:
         character: CharacterDoc = self.item
@@ -657,6 +681,7 @@ class CharacterPage(Page):
             character.swap if character.swap is not None else self._swaps_by_role(character.role)
         )
         self.part.setText(character.part)
+        self.gender.setCurrentIndex(max(self.gender.findData(character.gender or ""), 0))
         self._sync_part()
         self.aliases.setText(", ".join(character.aliases))
         self.voice.setText(character.voice)
@@ -678,6 +703,7 @@ class CharacterPage(Page):
         # Said in the file only where it isn't what the role gives.
         character.swap = None if swaps == self._swaps_by_role(character.role) else swaps
         character.part = self.part.text().strip()
+        character.gender = self.gender.currentData() or None
         character.aliases = _split(self.aliases.text())
         character.voice = self.voice.text()
         character.canon = self.canon.text()

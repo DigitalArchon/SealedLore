@@ -104,6 +104,7 @@ These settings go straight after the heading:
 - hidden: yes           <!-- kept out of the story until an event brings them in -->
 - swap: yes             <!-- the player may put a character of their own in this one's place; left out, playable characters may and others may not -->
 - part: the survivor    <!-- what the player is told of this part when choosing, without spoilers -->
+- gender: male          <!-- male or female: the pronouns {John:they} and the like take for them (see Swapping) -->
 - picture: pictures/john.png | front view | look: winter coat   <!-- a reference picture, one line each; labels optional (see Pictures) -->
 The description.
 ```
@@ -137,11 +138,37 @@ character they swapped in a backstory for this story, how they came to be in
 this world and in the part, written by them or drafted by the AI from the
 character's card, the world and the opening (never the plot).
 
-Speak of a swappable character as "they" or by name, in the world, the
-opening, the notes, the lore and the plot: the name changes for whoever plays
-the part, but a "she" stays a "she". The importer notes a he or she in a
-sentence that names one (or follows a sentence that does), unless it also
-names someone who can't be swapped, whose word it probably is.
+A swappable character's name and pronouns can be placeholders, filled with
+whoever plays the part: `{Elena}` (or `{Elena Ruiz}`, `{Ruiz}`, an alias that
+is a name) for the name as written there, and `{Elena:they}`, `{Elena:them}`,
+`{Elena:their}`, `{Elena:theirs}` or `{Elena:themselves}` for a pronoun, said
+as "they" says it since only "they" has a word for each; capitalised
+(`{Elena:They}`) at the start of a sentence. `gender:` (male or female) gives
+the original character's words: `{Elena:their}` is "her" for a woman, "his"
+for a man, and the player says their own character's when swapping. A story
+reads as written until a swap; then each text written with placeholders is
+filled for the player's character, exactly. Names not made placeholders are
+still renamed; a "she" not made one stays a "she". In the plot editor,
+**Convert to placeholders** on a swappable character's page finds their names
+and pronouns throughout and lists each sentence with them made, for you to
+change and keep. A placeholder that names nobody, or a pronoun role that
+isn't one, is noted on import: it would reach the story as written. The importer
+notes a he or she in a sentence that names a swappable character (or follows
+a sentence that does), unless it also names someone who can't be swapped,
+whose word it probably is.
+
+```markdown
+## Elena Ruiz
+- role: supporting
+- swap: yes
+- gender: female
+- part: the town's doctor
+
+# Events
+## The fall of Hellsville
+- tell: {Elena}, fleeing east, crosses the player's character's path, and
+  {Elena:they} tells them the town is under attack.
+```
 
 Names are matched by their *parts* when the scene read and the supporting
 cards look for who a passage mentions. The importer warns when two

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from sealedlore.engine.chronicle import time_of_day_minutes
+from sealedlore.engine.part_words import placeholder_problems
 from sealedlore.engine.picture_styles import read_style
 from sealedlore.engine.plot_lint import gendered_near, hidden_named
 from sealedlore.engine.validators import name_forms
@@ -1286,6 +1287,15 @@ class _Parser:
                         "placeholders, in the plot editor) or write the name.",
                     )
 
+    def placeholders_named(self, sections: dict[str, _Block], people: list[Character]) -> None:
+        """A placeholder that names nobody, or a pronoun role that isn't one
+        (engine/part_words.py): noted, since it would reach the story as
+        written, braces and all."""
+        for block in sections.values():
+            for line, paragraph in _paragraphs(block):
+                for problem in placeholder_problems(paragraph, people):
+                    self.note(line, f"A placeholder: {problem}.")
+
     def storyteller_notes(
         self,
         block: _Block | None,
@@ -1405,6 +1415,7 @@ class _Parser:
         titles = [entry.title for entry in lore]
         self.names_like_places(cast + supporting, titles)
         self.gendered_parts(sections, cast, supporting)
+        self.placeholders_named(sections, cast + supporting)
         notes = self.storyteller_notes(
             sections.get("storyteller"),
             cast + supporting,

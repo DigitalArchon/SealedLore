@@ -1320,6 +1320,24 @@ name the plot already has: the dialog says which were left out. A plot file
 not saved yet is saved first for the pictures (asked); otherwise they come
 without them.
 
+A character players may swap for their own (**Players may swap in a
+character of their own** on their page) can have the plot speak of them in
+placeholders, so whoever plays the part gets their own name and pronouns:
+`{Elena}` for a name, `{Elena:they}`, `{Elena:them}`, `{Elena:their}`,
+`{Elena:theirs}` and `{Elena:themselves}` for a pronoun (see the format
+guide). Give them a **Gender**, write the plot as you would, then press
+**Convert to placeholders…**: it lists every sentence that names them or has
+a "she" or "he" that may mean them, with what it says now and, in a box, how
+it would read with its placeholders made. Change anything in the box (a
+pronoun that is someone else's back to "she", `{Elena:them}` for
+`{Elena:their}`), then tick it. A sentence where everything found is sure is
+ticked already; one with a pronoun that may mean someone else (a sentence
+that also names someone of the same gender, or someone whose gender isn't
+said) is left for you to check. **Convert the ticked** puts each ticked
+sentence in as its box reads; a placeholder mistyped there is pointed out
+under it, and the importer notes one in a file too. Giving the other
+characters a gender lets it tell more of them apart.
+
 A plot file can carry the story's secrets as well: a `# Storyteller's notes`
 section, the truth behind what the story has not shown yet and what its
 people want and hide, sent to the storyteller alone. In the editor they are

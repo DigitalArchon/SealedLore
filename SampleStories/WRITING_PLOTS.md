@@ -327,10 +327,13 @@ program renames every mention of the original, and the player may give them a
 backstory for how they came to be in this world and in the part. Nothing else
 changes. Help it:
 
-- **Write "they" or the name, never "she" or "he"**, wherever the story
-  speaks of a swappable character: "Elena tells them the town is under
-  attack", not "She tells them". The name becomes the player's character's;
-  a pronoun doesn't. The importer points out the ones it finds.
+- **Make their names and pronouns placeholders**, wherever the story speaks
+  of a swappable character: `{Elena:They} tells them the town is under
+  attack`, not "She tells them". A name is renamed anyway, but a pronoun is
+  only right for someone else when it is a placeholder. Give them a
+  `gender:`, write naturally, then **Convert to placeholders** in the plot
+  editor and check each sentence it offers, correcting it there: it can take
+  a "her" for someone else's.
 - **Let events say what happens, not who the person is**: "Elena is taken
   from the clinic at night" holds for whoever plays Elena; "Elena, being
   frail, cannot fight off her captors" holds only for the original.

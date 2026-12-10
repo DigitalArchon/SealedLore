@@ -185,3 +185,49 @@ def test_gender_is_read_and_written_and_anything_else_refused():
     assert elena.gender == "female"
     bad = parse_plot_markdown(PLOT.replace("- gender: female", "- gender: robot"))
     assert any(p.error and "gender" in p.message for p in bad.problems)
+
+
+def test_a_document_offers_each_sentence_once_with_all_found_in_it():
+    from sealedlore.engine.part_words import convert, document_proposals
+    from sealedlore.engine.plot_file import read_plot_document
+
+    plain = (
+        PLOT.replace("{Elena Ruiz}", "Elena Ruiz")
+        .replace("{Elena:They}", "She")
+        .replace("{Elena:them}", "her")
+        .replace("{Elena:they}", "she")
+        .replace("{Elena}", "Elena")
+    )
+    document = read_plot_document(plain).document
+    elena = next(c for c in document.characters if c.name == "Elena Ruiz")
+    proposals = document_proposals(document, elena)
+    by_text = {p.before: p for p in proposals}
+    # Name and pronoun in one sentence: one row, both made.
+    pays = by_text["He relies on Elena and pays her in bread."]
+    assert pays.after == "He relies on {Elena} and pays {Elena:them} in bread." and pays.sure
+    world = [p for p in proposals if p.label == "World"]
+    assert [p.after for p in world] == [
+        "{Elena Ruiz} keeps the clinic in town.",
+        "{Elena:They} trusts nobody.",
+    ]
+    # Made as the author left them; one not taken stays as it was.
+    taken = [(world[0], world[0].after), (world[1], "{Elena:They} trusts only Marcus.")]
+    assert convert(document, elena, taken) == 2
+    assert (
+        document.world == "{Elena Ruiz} keeps the clinic in town. {Elena:They} trusts only Marcus."
+    )
+    marcus = next(c for c in document.characters if c.name == "Marcus Webb")
+    assert marcus.description.endswith("He relies on Elena and pays her in bread.")
+
+
+def test_a_placeholder_naming_nobody_or_no_role_is_a_problem_and_noted_on_import():
+    from sealedlore.engine.part_words import placeholder_problems
+
+    people = [ELENA, MARCUS]
+    assert placeholder_problems("{Elena} and {Marcus Webb:They} and {Webb}", people) == []
+    problems = placeholder_problems("{Elna} waits; {Elena:thier} bag; {Elena", people)
+    assert problems[0] == "{Elna} names nobody in the plot"
+    assert problems[1].startswith("{Elena:thier}: a pronoun is")
+    assert problems[2].startswith("a brace not closed")
+    parsed = parse_plot_markdown(PLOT.replace("{Elena:They} trusts", "{Elna:They} trusts"))
+    assert any("A placeholder: {Elna:They} names nobody" in p.message for p in parsed.problems)

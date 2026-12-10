@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.engine.part_words import convert, document_characters, document_proposals
 from sealedlore.engine.plot_bring import (
     Offer,
     ReadPicture,
@@ -102,6 +103,8 @@ from sealedlore.gui.guides import (
     WRITING_TIP,
     open_guide,
 )
+from sealedlore.gui.placeholder_dialog import NO_GENDER, ConvertDialog
+from sealedlore.gui.placeholder_dialog import TITLE as CONVERT_TITLE
 from sealedlore.gui.plot_bring import BringDialog, SourceChoice
 from sealedlore.gui.plot_editor_pages import (
     CharacterPage,
@@ -382,6 +385,9 @@ class PlotEditorWindow(QMainWindow):
             page = self._pages[section]
             assert isinstance(page, EntryPage)
             page.place_toggled.connect(self._on_place_toggled)
+        characters = self._pages[CHARACTER]
+        assert isinstance(characters, CharacterPage)
+        characters.convert_requested.connect(self._convert_placeholders)
 
         self.problem_list = QListWidget()
         self.problem_list.setObjectName("plotProblems")
@@ -764,6 +770,34 @@ class PlotEditorWindow(QMainWindow):
         name = new if new.strip() and new not in others else start
         for write in follow:
             write(name)
+
+    def _convert_placeholders(self) -> None:
+        """Each sentence through the rest of the plot that names the
+        character shown, or may mean them, offered with its placeholders
+        made for the author to change and keep (engine/part_words.py)."""
+        ref = self.current_ref()
+        if ref is None or ref[0] != CHARACTER or not 0 <= ref[1] < len(self.document.characters):
+            return
+        character = self.document.characters[ref[1]]
+        if not character.name.strip():
+            return
+        found = document_proposals(self.document, character)
+        if not found:
+            more = "" if character.gender else f" {NO_GENDER}"
+            QMessageBox.information(
+                self, CONVERT_TITLE, f"Nothing else in the plot names {character.name}.{more}"
+            )
+            return
+        dialog = ConvertDialog(
+            character.name, character.gender, found, document_characters(self.document), self
+        )
+        try:
+            dialog.exec()
+            taken = dialog.taken()
+        finally:
+            dialog.deleteLater()
+        if taken and convert(self.document, character, taken):
+            self._touch()
 
     def _on_place_toggled(self, place: bool) -> None:
         """An entry moved between Places and Lore: a story's lore entry
