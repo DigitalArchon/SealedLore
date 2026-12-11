@@ -11,8 +11,10 @@ from pathlib import Path
 from PySide6.QtCore import QEventLoop, QObject, Qt, Slot
 from PySide6.QtWidgets import QDialog, QProgressDialog, QWidget
 
+from sealedlore.engine.card_link import kept_from_story
 from sealedlore.engine.swap import has_placeholders_for, swappable
 from sealedlore.gui import file_dialogs
+from sealedlore.gui.describe_character import DescribeCharacterDialog
 from sealedlore.gui.modal_job import run_with_progress
 from sealedlore.gui.start_dialog import swap_label
 from sealedlore.gui.swap_backstory_dialog import Part, SwapBackstoryDialog
@@ -54,6 +56,7 @@ class _LinkWait(QObject):
 
 
 TITLE_DRAFT = "A backstory for your character"
+TITLE_MAKE_UP = "Someone for the part"
 
 
 class SwapWindow:
@@ -76,6 +79,9 @@ class SwapWindow:
             parent,
             from_file=self._card_file_now if writable else None,
             from_link=self._card_link_now if writable else None,
+            describe=lambda parent: self._describe_now(
+                card.part or label if card.plot_hidden else card.name, card.gender, parent
+            ),
             gender=card.gender,
             asks_gender=has_placeholders_for(self.session.bundle, card),
         )
@@ -89,6 +95,32 @@ class SwapWindow:
             return chosen
         # Theirs for this story only: their card in Your characters is as it was.
         return chosen.model_copy(update={"gender": gender}, deep=True)
+
+    def _describe_now(self, part: str, gender: str | None, parent: QWidget) -> Character | None:
+        """A character the player describes to play a part: this story's
+        alone, or kept in Your characters too when they tick it (then the
+        story's is a linked copy, as for any of Your characters)."""
+        dialog = DescribeCharacterDialog(part, parent, gender=gender)
+        try:
+            if dialog.exec() != QDialog.Accepted:
+                return None
+            card, keep = dialog.character(), dialog.keep()
+        finally:
+            dialog.deleteLater()
+        if not keep:
+            return card
+        if self._collection_unwritable():
+            self.statusBar().showMessage(
+                f"{card.name} plays the part in this story, but couldn't be kept in Your "
+                "characters.",
+                12000,
+            )
+            return card
+        kept = kept_from_story(card, "described at a story's start")
+        self._collection_session().cast.append(kept)
+        self._save_collection()
+        self.statusBar().showMessage(f"{kept.name} is kept in Your characters.", 12000)
+        return kept
 
     def _keep_brought(self, card: TavernCard, came_from: str) -> Character | None:
         """A card brought in at the start, kept in Your characters (said
@@ -203,7 +235,13 @@ class SwapWindow:
         swaps made, and what couldn't be done, in words."""
         made, notes = [], []
         for original_id, card in swaps.items():
-            copy = self._story_copy_of(card)
+            # One of Your characters goes in as a linked copy; one described
+            # for this story alone is the story's own already.
+            copy = (
+                self._story_copy_of(card)
+                if card.collection is not None
+                else card.model_copy(deep=True)
+            )
             try:
                 made.append(self.session.swap_in(original_id, copy))
             except (KeyError, ValueError) as exc:
@@ -212,6 +250,57 @@ class SwapWindow:
             self._on_cast_changed()
             self.refresh_panels()
         return made, notes
+
+    def _make_up_parts(self, part_ids: list[str], held: str | None) -> list[str]:
+        """Someone made up by the authoring model for each part the player
+        fills and left to the story, the part they play first (a partner is
+        made up for them), each swapped in. What couldn't be made up, in
+        words; a Stop leaves the rest as written."""
+        session = self.session
+        notes: list[str] = []
+        order = sorted(part_ids, key=lambda part_id: part_id != held)
+        for part_id in order:
+            card = next((c for c in (*session.cast, *session.supporting) if c.id == part_id), None)
+            if card is None:
+                continue
+            shown = card.part or "a part" if card.plot_hidden else card.name
+            result: dict[str, object] = {}
+
+            @as_job
+            def job(part_id=part_id, result=result):
+                result["made"] = session.make_up_part(part_id, held)
+
+            run_with_progress(
+                self._dialog_parent(),
+                session,
+                f"{session.authoring_model} is making up someone to play {shown}…",
+                job,
+                result,
+                title=TITLE_MAKE_UP,
+            )
+            for usage in session.unreported_usage:
+                self.status_strip.add_cost(usage)
+            session.unreported_usage.clear()
+            self._refresh_story_cost()
+            if result.get("stopped") or result.get("let_go"):
+                notes.append(f"Stopped: {shown} is played as the story wrote the part.")
+                break
+            made = result.get("made")
+            if not isinstance(made, Character):
+                notes.append(
+                    f"Nobody was made up for {shown} ({result.get('error', 'no reply')}): the "
+                    "part is played as the story wrote it."
+                )
+                continue
+            try:
+                session.swap_in(part_id, made)
+            except (KeyError, ValueError) as exc:
+                notes.append(f"{made.name} couldn't take the part: {exc}")
+        if part_ids:
+            self._on_cast_changed()
+            self.refresh_panels()
+        self._refresh_story_cost()
+        return notes
 
     def _swap_heading(self, record: Swap) -> str:
         """Who is in which part, as the player may be told it: a part the plot

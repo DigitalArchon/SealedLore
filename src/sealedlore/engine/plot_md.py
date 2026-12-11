@@ -741,6 +741,18 @@ class _Parser:
 
     # --- values -----------------------------------------------------------------
 
+    def swap(self, line: int, value: str) -> tuple[bool, bool]:
+        """`swap:` as (swappable, the player fills the part): yes, no, or ask."""
+        lowered = _norm(value)
+        if lowered == "ask":
+            return True, True
+        if lowered in ("yes", "true", "y", "on"):
+            return True, False
+        if lowered in ("no", "false", "n", "off", ""):
+            return False, False
+        self.error(line, f"`swap` should be yes, no or ask, not “{value}”.")
+        return False, False
+
     def flag(self, line: int, value: str, what: str) -> bool:
         lowered = _norm(value)
         if lowered in ("yes", "true", "y", "on"):
@@ -1109,7 +1121,8 @@ class _Parser:
                         "in the opening scene or chosen at the start.",
                     )
             if "swap" in values:
-                character.swappable = self.flag(*values["swap"], "swap")
+                line, said = values["swap"]
+                character.swappable, character.player_fills = self.swap(line, said)
             part = values.get("part", (0, ""))[1].strip()
             if part:
                 character.part = part

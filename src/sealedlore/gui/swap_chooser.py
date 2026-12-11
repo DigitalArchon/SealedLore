@@ -1,6 +1,7 @@
 """Who of the player's own characters plays a part (gui/start_dialog.py's
-Swap…): one of Your characters, or a card brought in now, from a file or a
-link, which is kept in Your characters as an import would keep it; and,
+Swap…): one of Your characters, a card brought in now, from a file or a
+link, which is kept in Your characters as an import would keep it, or one
+described there and then (gui/describe_character.py); and,
 where the story keeps placeholders for the part, whether they are a man or a
 woman, for its pronouns (engine/part_words.py)."""
 
@@ -33,7 +34,11 @@ LEAD = (
     "in this story: their name, looks and voice, with what the story has in store for the "
     "part. Your card in Your characters stays as it is."
 )
-NONE_YET = "You have no characters kept yet: bring one in from a card file or a link."
+NONE_YET = (
+    "You have no characters kept yet: describe one yourself, or bring one in from a card "
+    "file or a link."
+)
+DESCRIBE = "Describe them yourself…"
 GENDER_LABEL = "In this story they are"
 GENDER_HINT = (
     "The story speaks of this part in placeholders: they become your character's name, and "
@@ -60,6 +65,7 @@ class SwapChooser(QDialog):
         *,
         from_file: BringCard | None = None,
         from_link: BringCard | None = None,
+        describe: BringCard | None = None,
         gender: str | None = None,
         asks_gender: bool = False,
     ) -> None:
@@ -87,12 +93,20 @@ class SwapChooser(QDialog):
         )
         self.link_button = QPushButton("From a link…")
         self.link_button.setToolTip("A card's page or file on a card site, kept in Your characters")
-        self._from_file, self._from_link = from_file, from_link
+        self.describe_button = QPushButton(DESCRIBE)
+        self.describe_button.setToolTip(
+            "A name and a few lines on who they are: for this story, or kept in Your characters "
+            "too if you like"
+        )
+        self._from_file, self._from_link, self._describe = from_file, from_link, describe
         self.file_button.clicked.connect(lambda: self._bring(self._from_file))
         self.link_button.clicked.connect(lambda: self._bring(self._from_link))
+        self.describe_button.clicked.connect(lambda: self._bring(self._describe))
         self.file_button.setVisible(from_file is not None)
         self.link_button.setVisible(from_link is not None)
+        self.describe_button.setVisible(describe is not None)
         bring = QHBoxLayout()
+        bring.addWidget(self.describe_button)
         bring.addWidget(self.file_button)
         bring.addWidget(self.link_button)
         bring.addStretch(1)

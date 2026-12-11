@@ -2263,6 +2263,7 @@ class MainWindow(
         )
         accepted = dialog.exec() == StartDialog.Accepted
         swaps = dialog.swaps()
+        left_to_story = dialog.left_to_story()
         held = dialog.held_character_id()
         own_models = dialog.own_models()
         round_order = dialog.round_order()
@@ -2279,6 +2280,11 @@ class MainWindow(
         made, swap_notes = self._apply_swaps(swaps)
         if swap_notes:
             self._warn_plain("Not every part was swapped", "\n".join(swap_notes))
+        # Then someone made up for each part the player left to the story,
+        # the player's own first, so a partner is made up for them.
+        made_up_notes = self._make_up_parts(left_to_story, held)
+        if made_up_notes:
+            self._warn_plain("Not every part was filled", "\n".join(made_up_notes))
         # How they came to be in their parts, before anything is written of them.
         self._write_backstories(made)
         if kept_wanted:

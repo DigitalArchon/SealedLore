@@ -191,7 +191,7 @@ def character_doc(
         summary=_line(character.summary),
         canon=_line(character.canon),
         hidden=hidden,
-        swap=character.swappable,
+        swap="ask" if character.player_fills else character.swappable,
         part=_line(character.part),
         gender=character.gender,
         pictures=picture_docs(character.reference_images) if pictures else [],
@@ -834,6 +834,7 @@ def _apply_character(
         card.plot_hidden = doc.hidden
     if (doc.swap, doc.part, doc.gender) != (old.swap, old.part, old.gender):
         card.swappable = made.swappable
+        card.player_fills = made.player_fills
         card.part = made.part
         card.gender = made.gender
     if doc.role != old.role:

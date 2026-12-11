@@ -298,7 +298,10 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
             writer.field("summary", character.summary)
             writer.flag("hidden", character.hidden)
             if character.swap is not None:
-                writer.field("swap", "yes" if character.swap else "no")
+                writer.field(
+                    "swap",
+                    "ask" if character.swap == "ask" else "yes" if character.swap else "no",
+                )
             writer.field("part", character.part)
             writer.field("gender", character.gender or "")
             writer.pictures(character.pictures)
@@ -391,6 +394,12 @@ class _Reader:
     def problem(self, line: int, message: str) -> None:
         self.parser.note(line, message)
 
+    def _swap(self, values: dict[str, tuple[int, str]]) -> bool | Literal["ask"] | None:
+        if "swap" not in values:
+            return None
+        swappable, fills = self.parser.swap(*values["swap"])
+        return "ask" if fills else swappable
+
     def _flag(self, values: dict[str, tuple[int, str]], key: str, what: str) -> bool | None:
         if key not in values:
             return None
@@ -445,7 +454,7 @@ class _Reader:
             summary=values.get("summary", (0, ""))[1],
             canon=values.get("canon", (0, ""))[1],
             hidden=bool(self._flag(values, "hidden", "hidden")),
-            swap=self._flag(values, "swap", "swap"),
+            swap=self._swap(values),
             part=values.get("part", (0, ""))[1],
             gender=_gender(values.get("gender", (0, ""))[1]),
             pictures=self._pictures(found, block.title),

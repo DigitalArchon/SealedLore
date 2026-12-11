@@ -74,6 +74,12 @@ class Character(BaseModel):
     # its main character, played by "their own personal favorite character"):
     # None goes by the role (`swaps`), as a plot file's `swap:` left out does.
     swappable: bool | None = None
+    # The part is the player's to fill at the start (a plot file's `swap:
+    # ask`; the author, Dec 11 2026: a plot's player or partner left for the
+    # player's own character, chosen, described there, or, left to the
+    # story, made up by the authoring model). Implies `swappable`. Kept by
+    # whoever fills it, so a Restart asks again.
+    player_fills: bool = False
     # The part they play, said without spoilers, shown to the player when
     # choosing ("your best friend", "the love interest"); None says nothing.
     part: str | None = None
@@ -119,6 +125,8 @@ class Character(BaseModel):
         """Whether the player may swap this card for one of their own: as
         `swappable` says, else a playable cast member may and anyone else
         may not (a supporting card only when marked)."""
+        if self.player_fills:
+            return True
         if self.swappable is not None:
             return self.swappable
         return self.is_player_available and not supporting

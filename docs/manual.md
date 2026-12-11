@@ -1475,14 +1475,25 @@ and anyone else the story marks (a plot file's `swap: yes`), each with what
 they are to your character ("your closest friend"). A character the plot
 keeps hidden until an event brings them in is shown by that part alone, not
 by name (Doomsville's town doctor is one, to try it with). **Swap…** chooses
-who plays the part: one of Your characters, or a
+who plays the part: one of Your characters, a
 card brought in on the spot with **Import a card file…** or **From a
-link…** (kept in Your characters, as any import is). Where the plot speaks of
+link…** (kept in Your characters, as any import is), or someone you write
+there and then with **Describe them yourself…**: a name, whether they are a
+man or a woman, and a few lines on who they are. Someone described is this
+story's alone unless you tick **Keep them in Your characters too**. Where the plot speaks of
 the part in placeholders (see the plot editor), the chooser also asks whether
 your character is **A man** or **A woman** ("In this story they are"), guessed
 from their card, so the story's "he" and "she" for the part are theirs; their
 card in Your characters stays as it is. **As written** takes the swap back.
 **Play as** then names your character in the part.
+
+Some stories leave a part for you to fill (a plot file's `swap: ask`): the
+character you play, or a partner the story has you meet. Its row says **the
+story makes someone up** and its button is **Choose…**. Fill it as any part,
+or leave it: when you press Start, the AI makes someone up for it from the
+part, the world and the opening, with your own character in mind, and puts
+them in it (they are on the Cast board to read, like anyone else). **Leave to
+the story** takes back a choice.
 
 Pressing **Start** puts your character in the part's place: their name,
 description, voice, pictures and looks, as a linked copy (see "Into a story"

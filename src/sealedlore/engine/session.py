@@ -132,6 +132,11 @@ from sealedlore.engine.lore_pick import (
     scene_line,
 )
 from sealedlore.engine.model_tuning import tuned_texts
+from sealedlore.engine.part_make_up import (
+    MAKE_UP_MAX_TOKENS,
+    build_make_up_messages,
+    character_from_reply,
+)
 from sealedlore.engine.pricing import estimate_cost
 from sealedlore.engine.prompt import (
     SECTION_REMINDER,
@@ -2195,6 +2200,41 @@ class StorySession(
         if not draft:
             raise ValueError("the reply held no backstory")
         return draft
+
+    def make_up_part(self, original_id: str, player_id: str | None = None) -> Character:
+        """Someone to play a part the player fills and left to the story
+        (engine/part_make_up.py), made up by the authoring model from the
+        part, the world and how the story opens, and `player_id`'s card when
+        that is another part: a new character for `swap_in`, nothing changed
+        here. Raises ProviderError or ValueError."""
+        self._refuse_in_private("Making up a character")
+        self._refuse_in_chat("Making up a character")
+        if self.nodes:
+            raise ValueError("A part is filled before the story begins, not after.")
+        part = self._swapped_in(original_id)
+        player = next((c for c in self.cast if c.id == player_id), None) if player_id else None
+        model = self.authoring_model
+        request = ChatRequest(
+            model=model,
+            extra_body=self.route_for("authoring"),
+            messages=build_make_up_messages(self.bundle, part, player, texts=self.texts),
+            params=self.side_params(model, max_tokens=MAKE_UP_MAX_TOKENS),
+        )
+        log_ref = self._log(
+            "swap_make_up_request",
+            {"character_id": part.id, "payload": self.provider.build_payload(request)},
+        )
+        text, completed = self.provider.complete(request)
+        self._log(
+            "swap_make_up_response",
+            {"request_log_ref": log_ref, "text": text, "usage": completed.raw_usage},
+        )
+        self.unreported_usage.append(self.priced(completed.usage, model))
+        unfit = why_not_whole(completed)
+        if unfit:
+            raise ValueError(f"the character wasn't whole: {unfit}")
+        taken = [c.name for c in (*self.cast, *self.supporting) if c.id != part.id]
+        return character_from_reply(text, part, taken)
 
     def give_backstory(self, character_id: str, backstory: str) -> bool:
         """Their backstory, as the player left it, added to their card in

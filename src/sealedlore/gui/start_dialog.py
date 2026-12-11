@@ -39,10 +39,13 @@ def opening_note(story: Story) -> str:
 
 SWAP_LEAD = (
     "Put one of your own characters in a part: the story follows them instead, with "
-    "everything it has in store for the part. Before the story starts you're told what "
-    "about them may not fit."
+    "everything it has in store for the part. Once you press Start you can give each a "
+    "backstory for this story."
 )
 AS_WRITTEN = "as written"
+# A part the player fills (a plot file's `swap: ask`) that nobody was put in:
+# the authoring model makes someone up for it once Start is pressed.
+LEFT_TO_STORY = "the story makes someone up"
 
 
 def swap_label(card: Character, *, hidden_from_you: bool) -> str:
@@ -115,6 +118,15 @@ class StartDialog(QDialog):
         # Who the player may swap for one of their own (engine/swap.py): each
         # (card, how the part is named here), and the one chosen for it.
         self._swappable = list(swappable)
+        # Parts the player fills that are still as the plot wrote them: one
+        # filled in an earlier playthrough (a Restart keeps it) is played as
+        # it is unless swapped again.
+        filled = {record.original.id for record in story.swaps}
+        self._left_to_story = {
+            card.id
+            for card, _label in self._swappable
+            if card.player_fills and card.id not in filled
+        }
         self._choose_swap = choose_swap
         self._swaps: dict[str, Character] = {}
         self._swap_rows: dict[str, tuple[QLabel, QPushButton, QPushButton]] = {}
@@ -205,12 +217,21 @@ class StartDialog(QDialog):
         for row, (card, label) in enumerate(self._swappable):
             part = QLabel(label)
             part.setToolTip(label)
-            who = QLabel(AS_WRITTEN)
+            to_story = card.id in self._left_to_story
+            who = QLabel(LEFT_TO_STORY if to_story else AS_WRITTEN)
             who.setObjectName("hintLabel")
-            swap = QPushButton("Swap…")
-            swap.setToolTip("Put one of your own characters in this part")
-            keep = QPushButton("As written")
-            keep.setToolTip("Play the part as the story has it")
+            swap = QPushButton("Choose…" if to_story else "Swap…")
+            swap.setToolTip(
+                "One of your characters, a card, or someone you describe"
+                if to_story
+                else "Put one of your own characters in this part"
+            )
+            keep = QPushButton("Leave to the story" if to_story else "As written")
+            keep.setToolTip(
+                "The AI makes up someone to play the part when the story starts"
+                if to_story
+                else "Play the part as the story has it"
+            )
             keep.setEnabled(False)
             swap.clicked.connect(lambda _c=False, card=card, label=label: self._swap(card, label))
             keep.clicked.connect(lambda _c=False, card=card: self._unswap(card))
@@ -246,7 +267,8 @@ class StartDialog(QDialog):
                 del self._swaps[card_id]
         for card_id, (who, swap, keep) in self._swap_rows.items():
             chosen = self._swaps.get(card_id)
-            who.setText(f"→ {chosen.name}" if chosen is not None else AS_WRITTEN)
+            fallback = LEFT_TO_STORY if card_id in self._left_to_story else AS_WRITTEN
+            who.setText(f"→ {chosen.name}" if chosen is not None else fallback)
             swap.setEnabled(card_id not in aside)
             keep.setEnabled(chosen is not None)
         names = {card.id: card.name for card, _label in self._swappable}
@@ -265,6 +287,16 @@ class StartDialog(QDialog):
             for rows in (getattr(self, "players", None), getattr(self, "presence", None)):
                 if rows is not None:
                     rows.rename(card_id, shown)
+
+    def left_to_story(self) -> list[str]:
+        """The parts the player fills that nobody was put in (and that a
+        "play one of these" didn't set aside): someone is made up for each."""
+        aside = set(self._aside())
+        return [
+            card_id
+            for card_id in self._left_to_story
+            if card_id not in self._swaps and card_id not in aside
+        ]
 
     def swaps(self) -> dict[str, Character]:
         """The story's card id → the character of Your characters chosen to

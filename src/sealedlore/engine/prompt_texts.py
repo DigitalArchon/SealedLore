@@ -4709,6 +4709,90 @@ How the story opens:
 )
 
 
+# A part the player fills (a plot file's `swap: ask`) that they left to the
+# story: the authoring model makes up who plays it (engine/part_make_up.py;
+# the author, Dec 11 2026). Never the plot: the card is on the Cast board.
+# Not measured.
+_text(
+    "swap.make_up",
+    CHARACTERS,
+    "Parts the player fills: someone made up",
+    "The system prompt when a part a plot leaves to the player (their own character, a "
+    "partner) is left to the story: the reply is a character for it, as JSON.",
+    """\
+You write for SealedLore, an app for roleplay stories. A story was written
+with a part for the player to fill with a character of their own, and the
+player has left it to you. Make up someone to play it: a person who fits the
+world and the part, ordinary or remarkable as the part needs, with a past of
+their own that explains how they came to be where the story begins. Say
+nothing of what happens once the story has begun.
+
+Reply with a JSON object and nothing else:
+{"name": "their full name", "gender": "male" or "female",
+ "summary": "one line: who they are",
+ "description": "a paragraph: how they look, what they have lived through,
+   how they came to be where the story begins",
+ "personality": "a few sentences: how they think and behave",
+ "voice": "a line: how they speak"}
+
+Use a name nobody in the story has. Write about them in the third person.
+Never sexual content involving anyone under 18.""",
+)
+
+_text(
+    "swap.make_up.ask",
+    CHARACTERS,
+    "Parts the player fills: what someone is made up from",
+    "The request: the part as the plot file wrote it, whom the player plays, the names "
+    "already taken, the world and how the story opens. Never the plot.",
+    """\
+The part, as the story was written for it:
+{part}
+{gender}
+
+{player}
+
+Names already in the story: {names}
+
+The world:
+{world}
+
+Where the story begins: {place}
+
+How the story opens:
+{opening}""",
+    (
+        ("part", "the part's card: name, part, summary, description, personality"),
+        ("gender", "a line saying the part is a man or a woman, when the plot says"),
+        ("player", "the player's own character, when the part is someone else"),
+        ("names", "the names of the story's characters, but those the plot keeps hidden"),
+        ("world", "the story's world"),
+        ("place", "where the story begins"),
+        ("opening", "the story's opening, or its notes for one"),
+    ),
+)
+
+_text(
+    "swap.make_up.gender",
+    CHARACTERS,
+    "Parts the player fills: the part's gender",
+    "Said when the plot file gives the part a gender.",
+    "The part is {gender}.",
+    (("gender", "“a man” or “a woman”"),),
+)
+
+_text(
+    "swap.make_up.player",
+    CHARACTERS,
+    "Parts the player fills: whom the player plays",
+    "Said when the part made up is someone else's: a partner made up for the player's character.",
+    """\
+The player's character, whom this part is written around:
+{card}""",
+    (("card", "the player's character's card"),),
+)
+
+
 # Expand and Generate in Your characters (engine/card_fill.py; the author,
 # Nov 19 2026): one character's profile written by the authoring model, from
 # what the card says, the author's wishes and the world they come from. Not

@@ -194,6 +194,7 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
     newcomer.author_only = original.author_only
     newcomer.plot_hidden = original.plot_hidden
     newcomer.swappable = original.swappable
+    newcomer.player_fills = original.player_fills
     newcomer.part = original.part
     # Who plays them, of the story's choices, is chosen after the swap.
     newcomer.forget_own_model()

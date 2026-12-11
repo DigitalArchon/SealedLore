@@ -52,6 +52,7 @@ KIND_LABELS: dict[str, str] = {
     "lore_cast_response": "Lore characters",
     "card_fill_response": "Character profiles",
     "swap_backstory_response": "Swapped characters",
+    "swap_make_up_response": "Swapped characters",
     # The check the backstory replaced (Dec 10 2026), for its spending in old logs.
     "swap_review_response": "Swapped characters",
     "lore_people_response": "People in a lorebook",

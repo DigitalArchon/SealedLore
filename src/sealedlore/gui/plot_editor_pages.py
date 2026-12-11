@@ -568,9 +568,15 @@ class CharacterPage(Page):
         self.swap = QCheckBox("Players may swap in a character of their own")
         self.swap.setToolTip(
             "At the start, whoever plays the story can put one of their own characters in this "
-            "one's place, and the story follows them instead (checked for what the plot needs "
-            "of them). Playable characters are swappable unless you untick it; anyone else "
-            "only when ticked."
+            "one's place, and the story follows them instead. Playable characters are "
+            "swappable unless you untick it; anyone else only when ticked."
+        )
+        self.fills = QCheckBox("The player fills this part: choose or describe their own")
+        self.fills.setToolTip(
+            "For a part written to be the player's own: their character, a partner they bring. "
+            "At the start the player picks one of their characters or describes one; left to "
+            "the story, the model makes someone up for the part. What you write here is what "
+            "the part is for, not who plays it."
         )
         self.part = QLineEdit()
         self.part.setPlaceholderText("Shown to the player, without spoilers: “your best friend”")
@@ -614,6 +620,7 @@ class CharacterPage(Page):
             )
         )
         form.addRow(self.swap)
+        form.addRow(self.fills)
         form.addRow("Part", self.part)
         form.addRow("Gender", self.gender)
         form.addRow("", self.convert)
@@ -638,6 +645,7 @@ class CharacterPage(Page):
             self.present,
             self.hidden,
             self.swap,
+            self.fills,
             self.part,
             self.gender,
             self.aliases,
@@ -666,8 +674,12 @@ class CharacterPage(Page):
         self._role_was = role
 
     def _sync_part(self) -> None:
-        self.part.setEnabled(self.swap.isChecked())
-        self.convert.setEnabled(self.swap.isChecked())
+        swaps = self.swap.isChecked()
+        self.part.setEnabled(swaps)
+        self.convert.setEnabled(swaps)
+        self.fills.setEnabled(swaps)
+        if not swaps and self.fills.isChecked():
+            self.fills.setChecked(False)
 
     def _fill(self) -> None:
         character: CharacterDoc = self.item
@@ -678,8 +690,11 @@ class CharacterPage(Page):
         self.hidden.setChecked(character.hidden)
         self._role_was = character.role
         self.swap.setChecked(
-            character.swap if character.swap is not None else self._swaps_by_role(character.role)
+            bool(character.swap)
+            if character.swap is not None
+            else self._swaps_by_role(character.role)
         )
+        self.fills.setChecked(character.swap == "ask")
         self.part.setText(character.part)
         self.gender.setCurrentIndex(max(self.gender.findData(character.gender or ""), 0))
         self._sync_part()
@@ -701,7 +716,10 @@ class CharacterPage(Page):
         character.hidden = self.hidden.isChecked()
         swaps = self.swap.isChecked()
         # Said in the file only where it isn't what the role gives.
-        character.swap = None if swaps == self._swaps_by_role(character.role) else swaps
+        if swaps and self.fills.isChecked():
+            character.swap = "ask"
+        else:
+            character.swap = None if swaps == self._swaps_by_role(character.role) else swaps
         character.part = self.part.text().strip()
         character.gender = self.gender.currentData() or None
         character.aliases = _split(self.aliases.text())

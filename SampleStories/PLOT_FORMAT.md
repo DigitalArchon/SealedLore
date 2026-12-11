@@ -102,7 +102,7 @@ These settings go straight after the heading:
 - voice: Clipped, few words.
 - summary: One line; otherwise the first sentence of the description is used.
 - hidden: yes           <!-- kept out of the story until an event brings them in -->
-- swap: yes             <!-- the player may put a character of their own in this one's place; left out, playable characters may and others may not -->
+- swap: yes             <!-- the player may put a character of their own in this one's place; left out, playable characters may and others may not; `ask`: the part is the player's to fill -->
 - part: the survivor    <!-- what the player is told of this part when choosing, without spoilers -->
 - gender: male          <!-- male or female: the pronouns {John:they} and the like take for them (see Swapping) -->
 - picture: pictures/john.png | front view | look: winter coat   <!-- a reference picture, one line each; labels optional (see Pictures) -->
@@ -137,6 +137,17 @@ player sees only the part. Before the story starts the player may give each
 character they swapped in a backstory for this story, how they came to be in
 this world and in the part, written by them or drafted by the AI from the
 character's card, the world and the opening (never the plot).
+
+**Parts the player fills.** `swap: ask` writes a part for the player's own
+character: the one they play, or a partner the story has them meet. At the
+start the player chooses one of their characters, brings in a card, or
+describes someone with a name and a few lines; a part they leave is filled
+by the AI, which makes someone up from the part, the world, the opening and
+the player's own character (never the plot). Write such a part as what it is
+for: its `part:`, and a description of what the story needs of them ("Someone
+the survivor will come to trust"), not of who they are. Use placeholders for
+its name and pronouns in the rest of the plot, so they follow whoever fills
+it.
 
 A swappable character's name and pronouns can be placeholders, filled with
 whoever plays the part: `{Elena}` (or `{Elena Ruiz}`, `{Ruiz}`, an alias that

@@ -71,8 +71,9 @@ class CharacterDoc(BaseModel):
     canon: str = ""
     hidden: bool = False
     # `swap:` as the file says it: None when it doesn't (the role decides:
-    # playable characters may be swapped, others not), so a file round-trips.
-    swap: bool | None = None
+    # playable characters may be swapped, others not), so a file round-trips;
+    # "ask" when the player fills the part (`Character.player_fills`).
+    swap: bool | Literal["ask"] | None = None
     # `part:`, the spoiler-free label a player choosing sees.
     part: str = ""
     # "male" or "female": the pronouns a plot's placeholders take for them.

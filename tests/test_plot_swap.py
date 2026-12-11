@@ -83,7 +83,7 @@ def test_a_part_nobody_can_see_is_noted_and_a_bad_swap_is_an_error():
     assert parsed.ok
     assert any("can't be swapped" in p.message for p in parsed.problems)
     bad = parse_plot_markdown("# Characters\n\n## John\n- role: player\n- swap: perhaps\n")
-    assert not bad.ok and any("`swap` should be yes or no" in p.message for p in bad.problems)
+    assert not bad.ok and any("`swap` should be yes, no or ask" in p.message for p in bad.problems)
 
 
 GENDERED = """---
