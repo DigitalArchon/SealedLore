@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from PySide6.QtCore import Qt, QTime, Signal
+from PySide6.QtCore import QPoint, Qt, QTime, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -45,6 +45,7 @@ from sealedlore.gui.composer import (
 )
 from sealedlore.gui.fields import set_field_text, set_spin_value
 from sealedlore.gui.picture_style import PictureStyleField
+from sealedlore.gui.plot_links import Links, link_characters
 from sealedlore.gui.plot_pictures import (
     Folder,
     PlotPictureStrip,
@@ -176,6 +177,7 @@ class Page(QWidget):
         self._loading = False
         self.item = None
         self.document = PlotDocument()
+        self._links: dict[QPlainTextEdit, Links] = {}
         inner = QWidget()
         self._form = QFormLayout(inner)
         self._form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
@@ -223,6 +225,7 @@ class Page(QWidget):
                 widget.textChanged.connect(self._on_change)
             elif isinstance(widget, QPlainTextEdit):
                 widget.textChanged.connect(self._on_change)
+                self._linkable(widget)
             elif isinstance(widget, QComboBox):
                 widget.currentIndexChanged.connect(self._on_change)
                 if widget.isEditable():
@@ -235,6 +238,21 @@ class Page(QWidget):
                 widget.timeChanged.connect(self._on_change)
             elif isinstance(widget, (ConditionsEditor, SetsEditor, NamePicker, PlotPictureStrip)):
                 widget.changed.connect(self._on_change)
+
+    def _linkable(self, edit: QPlainTextEdit) -> None:
+        """Link to a character… and Unlink in the box's context menu, and its
+        placeholders shown as links (gui/plot_links.py)."""
+        links = Links(edit, lambda: link_characters(self.document))
+        self._links[edit] = links
+        edit.setContextMenuPolicy(Qt.CustomContextMenu)
+
+        def menu(at: QPoint) -> None:
+            shown = edit.createStandardContextMenu(at)
+            links.add_to(shown, at)
+            shown.exec(edit.viewport().mapToGlobal(at))
+            shown.deleteLater()
+
+        edit.customContextMenuRequested.connect(menu)
 
     def _name_changed(self, old: str, new: str) -> None:
         # Every change, from a blank name too: the window keeps what named the

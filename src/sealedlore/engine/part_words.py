@@ -34,12 +34,22 @@ def _is_name(word: str) -> bool:
     return bool(word) and word[0].isupper() and word.strip(".").casefold() not in TITLES
 
 
+# Words a description begins with, never a name's first word.
+_DESCRIBING = frozenset("the a an my your our their his her its this that".split())
+
+
 def _name_parts(name: str) -> list[str]:
     """The words of a name that are names: its titles left out ("Investigator
     Teodor Vance"), and an epithet after "the" too ("Calix the Unbound" is
     Calix): "the Unbound" said alone is no surname to rename."""
     words = name.split()
     folded = [word.casefold() for word in words]
+    if folded and folded[0] in _DESCRIBING:
+        # A part named as a description ("The survivor", "Your partner",
+        # "THE PLAYER'S PARTNER") has no given or family name: only the whole
+        # is theirs. Split, swapping someone in renamed every "The" and
+        # "Your" in the story ("The cities fell" → "Mara cities fell").
+        return []
     if "the" in folded[1:]:
         words = words[: folded.index("the", 1)]
     return [word for word in words if _is_name(word)]

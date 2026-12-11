@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from sealedlore.engine.part_make_up import build_make_up_messages, character_from_reply
+from sealedlore.engine.part_words import keys_of, name_pairs
 from sealedlore.engine.plot_file import read_plot_document, render_plot_markdown
 from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.engine.story_plot import document_from_story
@@ -176,3 +177,19 @@ def test_the_session_makes_them_up_on_the_authoring_model(tmp_path: Path, estima
     assert card(session.bundle, "Your partner").name == "Your partner", "nothing changed yet"
     kinds = [e["kind"] for e in read_api_log(session.story.id, root=tmp_path)]
     assert kinds[-2:] == ["swap_make_up_request", "swap_make_up_response"]
+
+
+def test_a_part_named_as_a_description_is_renamed_only_whole():
+    # "The survivor" is no given name "The": swapping someone in renamed
+    # every capitalised "The" in the story, unless another name had one too.
+    story = bundle_from_scenario(
+        parse_plot_markdown(PLOT.replace("## The warlord", "## Warlord Kess")).scenario
+    )
+    survivor = card(story, "The survivor")
+    record = swap_in(story, survivor.id, Character(name="Dax Holloway"))
+    assert record.renamed == [("The survivor", "Dax Holloway")]
+    assert story.story.world_bible.startswith("The cities fell.")
+    assert name_pairs(Character(name="Your partner"), Character(name="Mara Quill")) == [
+        ("Your partner", "Mara Quill")
+    ]
+    assert keys_of(Character(name="THE PLAYER'S PARTNER")) == ["THE PLAYER'S PARTNER"]

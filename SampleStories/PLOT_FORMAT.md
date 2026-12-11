@@ -170,7 +170,9 @@ filled for the player's character, exactly. Names not made placeholders are
 still renamed; a "she" not made one stays a "she". In the plot editor,
 **Convert to placeholders** on a swappable character's page finds their names
 and pronouns throughout and lists each sentence with them made, for you to
-change and keep. A placeholder that names nobody, or a pronoun role that
+change and keep, and **Link to a character…** (right-click a selection in any
+long text box) makes one placeholder of whatever words you choose, "your" or
+"the player" included, showing the sentence as it will read. A placeholder that names nobody, or a pronoun role that
 isn't one, is noted on import: it would reach the story as written. The importer
 notes a he or she in a sentence that names a swappable character (or follows
 a sentence that does), unless it also names someone who can't be swapped,

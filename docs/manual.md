@@ -1341,6 +1341,17 @@ sentence in as its box reads; a placeholder mistyped there is pointed out
 under it, and the importer notes one in a file too. Giving the other
 characters a gender lets it tell more of them apart.
 
+Any words can be linked by hand too: select them in a long text box (a
+place's description, an event's text, the world) and right-click **Link to a
+character…**. It guesses whom and how from what you selected ("your" is that
+part's "his or her", "you" their name) and shows the sentence as it will read
+for someone else in the part, as a man and as a woman. Linking "you" needs the
+verb changed with it ("you have" reads "Sam has"), which it points out. Links
+show underlined in the accent colour, and one that names nobody is wavy, in
+the error colour. Right-click a link for **Unlink**. A part named as a
+description ("The survivor", "Your partner") is only ever renamed whole when
+someone takes it, never its "The" or "Your".
+
 A plot file can carry the story's secrets as well: a `# Storyteller's notes`
 section, the truth behind what the story has not shown yet and what its
 people want and hide, sent to the storyteller alone. In the editor they are
