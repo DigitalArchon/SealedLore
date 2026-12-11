@@ -577,6 +577,11 @@ class OpeningPage(Page):
         names = start_choice(opening.location)
         self._starts = list(names or [])
         places = [(place.name, False) for place in self.item.places if not place.hidden]
+        titles = {" ".join(title.casefold().split()): title for title, _ in places}
+        self._starts = [
+            titles.get(" ".join(name.casefold().split()), name) for name in self._starts
+        ]
+        self._start_order = list(self._starts)
         self.starts.load(self._starts, places)
         self.choose_start.setChecked(names is not None)
         self.location.setText("" if names is not None else opening.location)
@@ -589,10 +594,14 @@ class OpeningPage(Page):
         opening = self.item.opening
         opening.mode = "as_written" if self.as_written.isChecked() else "generate"
         if self.choose_start.isChecked():
-            # In the places' own order, as the player is offered them.
-            order = {place.name: i for i, place in enumerate(self.item.places)}
-            ticked = sorted(self._starts, key=lambda name: order.get(name, len(order)))
-            opening.location = start_location(ticked)
+            # Keep the author's default and append newly ticked places in file order.
+            order = dict.fromkeys([*self._start_order, *(place.name for place in self.item.places)])
+            ticked = [name for name in order if name in self._starts]
+            previous = start_choice(opening.location)
+            if previous is None or [name.casefold().split() for name in previous] != [
+                name.casefold().split() for name in ticked
+            ]:
+                opening.location = start_location(ticked)
         else:
             opening.location = self.location.text()
         opening.time = self.time.text()

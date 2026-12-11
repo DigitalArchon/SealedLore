@@ -188,3 +188,23 @@ def test_a_story_in_the_editor_offers_its_choice_the_chosen_first_and_keeps_it(t
     setup = bundle.story.setup
     assert titles(bundle, setup.start_places) == ["The camp", "The cabin"]
     assert titles(bundle, [setup.start_place_id]) == ["The camp"]
+
+
+def test_a_fixed_location_can_start_with_one_office():
+    assert start_choice("One office above the station") is None
+
+
+def test_an_empty_start_choice_needs_places_even_after_a_file_round_trip():
+    source = PLOT.replace("one of The cabin, The camp or The farmhouse", "one of")
+    errors = check_plot_document(read_plot_document(source).document)[1]
+    assert any(p.error and "starting places" in p.message for p in errors)
+
+
+def test_opening_choices_round_trip_without_facts_or_events():
+    parsed = parse_plot_markdown(PLOT.split("## The bandit camp")[0])
+    bundle = bundle_from_scenario(parsed.scenario)
+    assert bundle.story.plot is None
+    document = document_from_story(bundle, whole=True)
+    again = parse_plot_markdown(render_plot_markdown(document).text)
+    assert again.ok, again.problems
+    assert len(again.scenario.start_places) == 3

@@ -1279,7 +1279,9 @@ class _Parser:
                 self.error(line, f"{entry.title} is hidden, so the story can't begin there.")
             elif entry.id not in found:
                 found.append(entry.id)
-        if len(names) < 2:
+        if not names:
+            self.error(line, "`location: one of` needs the names of the starting places.")
+        elif len(found) < 2 and len(found) == len(set(map(_norm, names))):
             self.note(line, "`location: one of` names fewer than two places: nothing to choose.")
         return found if len(found) > 1 else []
 

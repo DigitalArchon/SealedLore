@@ -105,3 +105,22 @@ def test_starting_begins_where_chosen(app, tmp_path: Path, monkeypatch):
         assert "The cabin" not in [e.title for e in session.visible_lore()]
     finally:
         window.close()
+
+
+def test_changing_opening_notes_keeps_the_authors_default_and_choice_order(app):
+    location = "one of the FARMHOUSE or The cabin"
+    document = read_plot_document(
+        PLOT.replace("one of The cabin, The camp or The farmhouse", location)
+    ).document
+    page = OpeningPage()
+    page.load(document, document)
+    page.notes.setPlainText("Morning comes.")
+    assert document.opening.location == location
+    assert set(ticked(page)) == {"The farmhouse", "The cabin"}
+    camp = next(
+        page.starts.item(i)
+        for i in range(page.starts.count())
+        if page.starts.item(i).data(Qt.UserRole) == "The camp"
+    )
+    camp.setCheckState(Qt.Checked)
+    assert document.opening.location == "one of The farmhouse, The cabin, The camp"

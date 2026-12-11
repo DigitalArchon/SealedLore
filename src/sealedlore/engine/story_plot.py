@@ -411,13 +411,15 @@ def document_from_story(
         document.places.append(
             entry_doc(entry, pictures=whole) if entry is not None else EntryDoc(name=place.name)
         )
+    start_ids = set(setup.start_places)
     for entry in bundle.lore:
         if not entry.title.strip() or _norm(entry.title) in seen:
             continue
         if for_model and not entry.enabled:
             continue
         seen.add(_norm(entry.title))
-        document.lore.append(entry_doc(entry, pictures=whole))
+        target = document.places if entry.id in start_ids else document.lore
+        target.append(entry_doc(entry, pictures=whole))
 
     if plot is None and not bundle.nodes:
         # A story with no plot yet has no clock: one written for it now (by

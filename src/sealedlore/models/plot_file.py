@@ -42,7 +42,7 @@ ReferenceKind = Literal["fact", "place", "event", "character"]
 
 # An Opening's `location: one of A, B or C`: the player chooses where the
 # story begins, of those places (engine/plot_md.py reads it).
-_ONE_OF = re.compile(r"^\s*one\s+of\s*:?\s*(.+)$", re.IGNORECASE | re.DOTALL)
+_ONE_OF = re.compile(r"^\s*one\s+of\b\s*:?\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _CHOICE_BREAK = re.compile(r"\s*,\s*(?:or\s+)?|\s+or\s+", re.IGNORECASE)
 
 
@@ -236,7 +236,7 @@ class PlotDocument(BaseModel):
 
         starts = start_choice(self.opening.location) or []
         for index, other in enumerate(starts):
-            if kind == "place" and other == name:
+            if kind == "place" and other.casefold().split() == name.casefold().split():
 
                 def start(new: str, index: int = index) -> None:
                     names = start_choice(self.opening.location) or []
