@@ -117,8 +117,11 @@ class SwapWindow:
             )
             return card
         kept = kept_from_story(card, "described at a story's start")
-        self._collection_session().cast.append(kept)
-        self._save_collection()
+        cast = self._collection_session().cast
+        cast.append(kept)
+        if not self._save_collection():
+            cast.remove(kept)
+            return card
         self.statusBar().showMessage(f"{kept.name} is kept in Your characters.", 12000)
         return kept
 

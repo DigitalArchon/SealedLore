@@ -183,3 +183,23 @@ def test_describing_and_keeping_puts_them_in_your_characters_too(app, tmp_path: 
         assert [c.name for c in window._collection_session().cast] == ["Dax Holloway"]
     finally:
         window.close()
+
+
+def test_failed_keep_uses_the_described_character_without_a_collection_link(
+    app, tmp_path, monkeypatch
+):
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+
+        def describe(dialog):
+            dialog.name.setText("Dax Holloway")
+            dialog.keep_box.setChecked(True)
+            return QDialog.Accepted
+
+        monkeypatch.setattr(DescribeCharacterDialog, "exec", describe)
+        monkeypatch.setattr(window, "_save_collection", lambda: False)
+        card = window._describe_now("The survivor", None, window)
+        assert card.name == "Dax Holloway" and card.collection is None
+        assert window._collection_session().cast == []
+    finally:
+        window.close()

@@ -38,11 +38,19 @@ def build_make_up_messages(
     """The request for someone to play `part`; `player` is whom the player
     plays, when that is another part (a partner made up for them)."""
     story = bundle.story
+    aside = set(story.setup.choose_one_of)
+    if player is None or player.id not in aside:
+        aside.clear()
+    else:
+        aside.remove(player.id)
     names = sorted(
         {
             card.name
             for card in (*bundle.cast, *bundle.supporting.characters)
-            if card.id != part.id and not card.plot_hidden and card.name.strip()
+            if card.id != part.id
+            and card.id not in aside
+            and not card.plot_hidden
+            and card.name.strip()
         }
     )
     ask = texts.fill(

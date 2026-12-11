@@ -193,3 +193,14 @@ def test_a_part_named_as_a_description_is_renamed_only_whole():
         ("Your partner", "Mara Quill")
     ]
     assert keys_of(Character(name="THE PLAYER'S PARTNER")) == ["THE PLAYER'S PARTNER"]
+
+
+def test_making_up_a_partner_does_not_name_a_player_set_aside():
+    story = bundle()
+    chosen = card(story, "The survivor")
+    other = Character(name="Another survivor")
+    story.cast.append(other)
+    story.story.setup.choose_one_of = [chosen.id, other.id]
+    part = card(story, "Your partner")
+    assert other.name not in build_make_up_messages(story, part, chosen)[1].parts[0].text
+    assert other.name in build_make_up_messages(story, part, None)[1].parts[0].text
