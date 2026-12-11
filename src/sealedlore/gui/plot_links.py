@@ -18,7 +18,7 @@ with it ("you have" → "Dax has"), which nothing can do for the author.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QSize
@@ -134,29 +134,36 @@ class Choice:
     role: str | None
 
 
-def choices(part: Character) -> list[Choice]:
+def choices(part: Character, cast: Sequence[Character] = ()) -> list[Choice]:
     """A part's names (whole first), then its pronouns."""
-    found = [Choice(f"Their name: {key}", key, None) for key in keys_of(part)]
     whole = part.name.strip()
+    shared = {key.casefold() for other in cast if other.id != part.id for key in keys_of(other)}
+    found = [
+        Choice(f"Their name: {key}", key, None)
+        for key in keys_of(part)
+        if key == whole or key.casefold() not in shared
+    ]
     found.sort(key=lambda choice: choice.key != whole)
     found += [Choice(label, whole, role) for role, label in ROLE_LABELS.items()]
     return found
 
 
-def guess(selected: str, parts: Sequence[Character]) -> tuple[int, int]:
+def guess(
+    selected: str, parts: Sequence[Character], cast: Sequence[Character] = ()
+) -> tuple[int, int]:
     """(part, choice) indices a selection most likely means: a name one of
     them goes by, else a pronoun's role for the part the player plays (the
     first that is a player's), else their name."""
     words = selected.strip()
     for index, part in enumerate(parts):
-        for at, choice in enumerate(choices(part)):
+        for at, choice in enumerate(choices(part, cast)):
             if choice.role is None and choice.key.casefold() == words.casefold():
                 return index, at
     index = next((i for i, part in enumerate(parts) if part.is_player_available), 0)
     role = _GUESS.get(words.casefold())
     if role is not None and parts:
         return index, next(
-            at for at, choice in enumerate(choices(parts[index])) if choice.role == role
+            at for at, choice in enumerate(choices(parts[index], cast)) if choice.role == role
         )
     return index, 0
 
@@ -195,6 +202,8 @@ class LinkDialog(QDialog):
         sentence: tuple[str, int, int],
         parts: Sequence[Character],
         parent: QWidget | None = None,
+        *,
+        cast: Sequence[Character] | None = None,
     ) -> None:
         """`sentence`: the sentence and where the selection is in it."""
         super().__init__(parent)
@@ -203,6 +212,7 @@ class LinkDialog(QDialog):
         self._selected = selected
         self._sentence = sentence
         self._parts = list(parts)
+        self._cast = list(cast) if cast is not None else self._parts
         lead = QLabel(LEAD)
         lead.setWordWrap(True)
         self.who = QComboBox()
@@ -230,7 +240,7 @@ class LinkDialog(QDialog):
         layout.addWidget(self.you)
         layout.addStretch(1)
         layout.addWidget(self.buttons)
-        part_at, choice_at = guess(selected, self._parts)
+        part_at, choice_at = guess(selected, self._parts, self._cast)
         self.who.currentIndexChanged.connect(self._fill_what)
         self.what.currentIndexChanged.connect(self._sync)
         self.who.setCurrentIndex(part_at)
@@ -250,7 +260,7 @@ class LinkDialog(QDialog):
         part = self._part()
         self.what.blockSignals(True)
         self.what.clear()
-        for choice in choices(part) if part is not None else []:
+        for choice in choices(part, self._cast) if part is not None else []:
             self.what.addItem(choice.label, choice)
         self.what.blockSignals(False)
         self._sync()
@@ -278,6 +288,20 @@ class LinkDialog(QDialog):
         self.preview.setText("\n".join(lines))
 
 
+def _qt_length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _link_spans(text: str) -> Iterator[tuple[int, int, re.Match[str]]]:
+    """Placeholder ranges in Qt's UTF-16 cursor coordinates, local to a block."""
+    previous = position = 0
+    for match in PLACEHOLDER.finditer(text):
+        start = position + _qt_length(text[previous : match.start()])
+        position = start + _qt_length(match.group())
+        yield start, position, match
+        previous = match.end()
+
+
 class PlaceholderHighlighter(QSyntaxHighlighter):
     """Placeholders shown as links: underlined in the accent colour when they
     name a character of the plot, in the error colour when they don't."""
@@ -290,7 +314,7 @@ class PlaceholderHighlighter(QSyntaxHighlighter):
         if "{" not in text:
             return
         keys = self._keys()
-        for match in PLACEHOLDER.finditer(text):
+        for start, end, match in _link_spans(text):
             key, role = match.group(1).strip(), match.group(2)
             known = key.casefold() in keys and (role is None or role.casefold() in ROLES)
             shown = QTextCharFormat()
@@ -298,16 +322,16 @@ class PlaceholderHighlighter(QSyntaxHighlighter):
             shown.setFontUnderline(True)
             if not known:
                 shown.setUnderlineStyle(QTextCharFormat.WaveUnderline)
-            self.setFormat(match.start(), match.end() - match.start(), shown)
+            self.setFormat(start, end - start, shown)
 
 
 def placeholder_at(edit: QPlainTextEdit, position: int) -> tuple[int, int] | None:
     """Where the placeholder at `position` of the box is, if one is."""
     block = edit.document().findBlock(position)
     at = position - block.position()
-    for match in PLACEHOLDER.finditer(block.text()):
-        if match.start() <= at <= match.end():
-            return block.position() + match.start(), block.position() + match.end()
+    for start, end, _ in _link_spans(block.text()):
+        if start <= at < end:
+            return block.position() + start, block.position() + end
     return None
 
 
@@ -328,11 +352,31 @@ class Links:
         """Whom a link can follow: the characters a player may swap or fill."""
         return [card for card in self.characters() if card.swaps()]
 
+    def _selection(self) -> QTextCursor | None:
+        """The selected words, including only whole links and leaving whitespace in place."""
+        if self.edit.isReadOnly():
+            return None
+        cursor = self.edit.textCursor()
+        selected = cursor.selectedText()
+        words = selected.strip()
+        if not words:
+            return None
+        leading = selected[: len(selected) - len(selected.lstrip())]
+        start = cursor.selectionStart() + _qt_length(leading)
+        end = start + _qt_length(words)
+        for position in (start, end):
+            span = placeholder_at(self.edit, position)
+            if span and span[0] < position < span[1]:
+                return None
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.KeepAnchor)
+        return cursor
+
     def add_to(self, menu, at: QPoint) -> None:
         """This box's two actions, at the end of its context menu."""
         menu.addSeparator()
         link = menu.addAction(LINK)
-        link.setEnabled(self.edit.textCursor().hasSelection() and not self.edit.isReadOnly())
+        link.setEnabled(self._selection() is not None)
         link.triggered.connect(self.link_selection)
         position = self.edit.cursorForPosition(at).position()
         found = placeholder_at(self.edit, position)
@@ -341,10 +385,10 @@ class Links:
             unlink.triggered.connect(lambda: self.unlink(*found))
 
     def link_selection(self) -> None:
-        cursor = self.edit.textCursor()
-        selected = cursor.selectedText()
-        if not selected.strip():
+        cursor = self._selection()
+        if cursor is None:
             return
+        selected = cursor.selectedText()
         parts = self.parts()
         if not parts:
             from PySide6.QtWidgets import QMessageBox
@@ -352,10 +396,17 @@ class Links:
             QMessageBox.information(self.edit, TITLE, NO_PARTS)
             return
         text = self.edit.toPlainText()
-        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        prefix = QTextCursor(cursor.document())
+        prefix.setPosition(cursor.selectionStart(), QTextCursor.KeepAnchor)
+        start = len(prefix.selectedText())
+        end = start + len(selected)
         begin, finish = sentence_around(text, start, end)
         dialog = LinkDialog(
-            selected, (text[begin:finish], start - begin, end - begin), parts, self.edit
+            selected,
+            (text[begin:finish], start - begin, end - begin),
+            parts,
+            self.edit,
+            cast=self.characters(),
         )
         try:
             if dialog.exec() != QDialog.Accepted or not dialog.link():

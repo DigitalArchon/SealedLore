@@ -158,3 +158,53 @@ def test_every_long_box_of_the_editor_can_link(app):
     for box in (page.tell, page.trigger, page.aftermath):
         assert box in page._links
         assert box.contextMenuPolicy() == Qt.CustomContextMenu
+
+
+def test_unicode_link_preview_highlight_and_unlink_use_the_same_words(app, monkeypatch):
+    edit = GrowingText("🌲 Night.\n🌒 Your cabin.")
+    links = Links(edit, parts)
+    cursor = edit.document().find("Your ")
+    edit.setTextCursor(cursor)
+
+    def accept(dialog):
+        assert "As a woman: 🌒 Her cabin." in dialog.preview.text()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(LinkDialog, "exec", accept)
+    links.link_selection()
+    assert edit.toPlainText() == "🌲 Night.\n🌒 {The survivor:Their} cabin."
+    links.highlighter.rehighlight()
+    actual = edit.document().find("{The survivor:Their}")
+    span = plot_links.placeholder_at(edit, actual.selectionStart() + 1)
+    assert span == (actual.selectionStart(), actual.selectionEnd())
+    block = actual.block()
+    (fmt,) = block.layout().formats()
+    assert fmt.start + block.position() == span[0]
+    assert fmt.length == span[1] - span[0]
+    links.unlink(*span)
+    assert edit.toPlainText() == "🌲 Night.\n🌒 Their cabin."
+
+
+def test_selecting_part_of_a_link_cannot_create_nested_braces(app):
+    edit = GrowingText("{The survivor:Their} cabin.")
+    links = Links(edit, parts)
+    cursor = edit.document().find("Their")
+    edit.setTextCursor(cursor)
+    menu = QMenu()
+    links.add_to(menu, edit.cursorRect(cursor).center())
+    assert not next(action for action in menu.actions() if action.text() == LINK).isEnabled()
+    links.link_selection()
+    assert edit.toPlainText() == "{The survivor:Their} cabin."
+
+
+def test_a_link_never_offers_a_surname_shared_with_a_fixed_character(app):
+    from sealedlore.engine.part_words import Player, fill
+    from sealedlore.models.character import Character
+
+    one = Character(name="Robin West")
+    two = Character(name="West", swappable=False)
+    dialog = LinkDialog("West", ("West leaves.", 0, 4), [one], cast=[one, two])
+    assert dialog.what.findText("Their name: West") == -1
+    assert dialog.link() == "{Robin West}"
+    players = [Player(two, "Alex", None), Player(one, "Sam Ward", None)]
+    assert fill("{West} meets {Robin West}.", players) == "Alex meets Sam Ward."

@@ -174,6 +174,9 @@ def fill(text: str, players: Sequence[Player]) -> str:
         return text
     lookup = {key.casefold(): player for player in players for key in keys_of(player.original)}
 
+    # A whole name is decisive even if another card uses it as a surname or alias.
+    lookup.update((player.original.name.strip().casefold(), player) for player in players)
+
     def one(match: re.Match) -> str:
         key, role = match.group(1).strip(), match.group(2)
         player = lookup.get(key.casefold())
