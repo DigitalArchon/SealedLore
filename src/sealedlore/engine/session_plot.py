@@ -241,8 +241,8 @@ class PlotRuntime:
         setup.start_place_id = entry_id
         setup.starting_scene.location = entry.title
         plot = self.story.plot
-        if plot is not None and any(place.lore_id == entry_id for place in plot.places):
-            plot.start_place = next(p.name for p in plot.places if p.lore_id == entry_id)
+        if plot is not None:
+            plot.start_place = next((p.name for p in plot.places if p.lore_id == entry_id), None)
         self.sync_unstarted_scene()
         self.forget_review_undo()
         self.save()

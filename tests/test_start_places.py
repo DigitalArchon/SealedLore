@@ -256,3 +256,16 @@ def test_played_story_sends_only_its_chosen_start_to_the_plot_writer(tmp_path, e
     assert shown.opening.location == "The camp"
     assert {"The cabin", "The farmhouse"}.isdisjoint(e.name for e in [*shown.places, *shown.lore])
     assert len(start_choice(document_from_story(session.bundle, whole=True).opening.location)) == 3
+
+
+def test_scenario_with_missing_duplicate_and_hidden_choices_keeps_the_surviving_place():
+    scenario = parse_plot_markdown(PLOT).scenario
+    camp = next(e.id for e in scenario.lore if e.title == "The camp")
+    hidden = next(e.id for e in scenario.lore if e.plot_hidden)
+    scenario.start_places = ["gone", hidden, camp, camp]
+    scenario.start_place_id = "gone"
+    story = bundle_from_scenario(scenario).story
+    assert story.setup.start_places == []
+    assert story.setup.start_place_id is None
+    assert story.scene.location == story.setup.starting_scene.location == "The camp"
+    assert story.plot.start_place == "The camp"

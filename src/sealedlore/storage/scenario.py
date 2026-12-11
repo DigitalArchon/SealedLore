@@ -142,9 +142,16 @@ def bundle_from_scenario(
         suggested = None
     # Whom {{user}} and {{char}} name: a card or a supporting card of its own.
     known_ids = cast_ids | {character.id for character in scenario.supporting}
-    lore_ids = {entry.id for entry in scenario.lore}
-    starts = [entry_id for entry_id in scenario.start_places if entry_id in lore_ids]
-    starts = starts if len(starts) > 1 else []
+    places = {entry.id: entry for entry in scenario.lore if not entry.plot_hidden}
+    starts = list(dict.fromkeys(i for i in scenario.start_places if i in places))
+    chosen = (
+        scenario.start_place_id if scenario.start_place_id in starts else next(iter(starts), None)
+    )
+    plot = scenario.plot.model_copy(deep=True) if scenario.plot is not None else None
+    if chosen is not None:
+        starting.location = places[chosen].title
+        if plot is not None:
+            plot.start_place = next((p.name for p in plot.places if p.lore_id == chosen), None)
 
     story = Story(
         title=title or scenario.title,
@@ -172,10 +179,8 @@ def bundle_from_scenario(
             choose_one_of=[
                 character_id for character_id in scenario.choose_one_of if character_id in cast_ids
             ],
-            start_places=starts,
-            start_place_id=scenario.start_place_id
-            if scenario.start_place_id in starts
-            else (starts[0] if starts else None),
+            start_places=starts if len(starts) > 1 else [],
+            start_place_id=chosen if len(starts) > 1 else None,
             template=scenario.template or scenario.title,
             placeholders=scenario.placeholders.model_copy(
                 update={
@@ -190,7 +195,7 @@ def bundle_from_scenario(
         ),
         style=scenario.style.model_copy(deep=True),
         scene=starting.model_copy(deep=True),
-        plot=scenario.plot.model_copy(deep=True) if scenario.plot is not None else None,
+        plot=plot,
         picture_style=scenario.picture_style,
         image_style=scenario.image_style,
         style_picture=scenario.style_picture,
