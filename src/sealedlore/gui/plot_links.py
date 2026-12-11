@@ -119,10 +119,13 @@ def sentence_around(text: str, start: int, end: int) -> tuple[int, int]:
     return begin, len(text)
 
 
-def reads_as(sentence: str, part: Character, gender: str | None) -> str:
+def reads_as(
+    sentence: str, part: Character, gender: str | None, cast: Sequence[Character] = ()
+) -> str:
     """The sentence, its placeholders for `part` filled for someone else
     playing it (the others as written)."""
-    return fill(sentence, [Player(part, SAMPLE, gender)])
+    others = [Player(card, card.name, card.gender) for card in cast if card.id != part.id]
+    return fill(sentence, [*others, Player(part, SAMPLE, gender)])
 
 
 @dataclass(frozen=True)
@@ -281,10 +284,10 @@ class LinkDialog(QDialog):
         linked = text[:start] + link + text[end:]
         choice: Choice = self.what.currentData()
         if choice.role is None:
-            self.preview.setText(reads_as(linked, part, part.gender))
+            self.preview.setText(reads_as(linked, part, part.gender, self._cast))
             return
-        lines = [f"As a man: {reads_as(linked, part, 'male')}"]
-        lines.append(f"As a woman: {reads_as(linked, part, 'female')}")
+        lines = [f"As a man: {reads_as(linked, part, 'male', self._cast)}"]
+        lines.append(f"As a woman: {reads_as(linked, part, 'female', self._cast)}")
         self.preview.setText("\n".join(lines))
 
 

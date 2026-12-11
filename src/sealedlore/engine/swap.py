@@ -144,7 +144,10 @@ def players(bundle: StoryBundle) -> list[Player]:
 def has_placeholders_for(bundle: StoryBundle, card: Character) -> bool:
     """Whether the story keeps placeholders for this part: whether their
     gender, when someone else plays it, changes anything."""
-    keys = {key.casefold() for key in keys_of(card)}
+    original = next(
+        (swap.original for swap in bundle.story.swaps if swap.original.id == card.id), card
+    )
+    keys = {key.casefold() for key in keys_of(original)}
     return any(
         found.group(1).strip().casefold() in keys
         for template in bundle.story.part_templates.values()

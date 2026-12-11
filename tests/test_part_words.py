@@ -248,3 +248,16 @@ def test_a_card_s_gender_is_what_it_says_else_what_its_words_use_most(card, gues
     from sealedlore.engine.part_words import guess_gender
 
     assert guess_gender(card) == guess
+
+
+def test_a_restarted_part_still_asks_for_its_new_players_pronouns():
+    from sealedlore.engine.swap import has_placeholders_for
+    from sealedlore.storage.scenario import fresh_playthrough
+
+    bundle = story()
+    settle_templates(bundle)
+    elena = next(c for c in bundle.supporting.characters if c.name == "Elena Ruiz")
+    swap_in(bundle, elena.id, Character(name="Grak", gender="male"))
+    again = fresh_playthrough(bundle, "Again")
+    grak = next(c for c in again.supporting.characters if c.id == elena.id)
+    assert has_placeholders_for(again, grak)

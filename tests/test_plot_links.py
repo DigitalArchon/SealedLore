@@ -208,3 +208,10 @@ def test_a_link_never_offers_a_surname_shared_with_a_fixed_character(app):
     assert dialog.link() == "{Robin West}"
     players = [Player(two, "Alex", None), Player(one, "Sam Ward", None)]
     assert fill("{West} meets {Robin West}.", players) == "Alex meets Sam Ward."
+
+
+def test_sentence_preview_resolves_the_other_characters_links_as_written(app):
+    cast = parts()
+    sentence = "You meet {Your partner} at {Your partner:their} door."
+    dialog = LinkDialog("You", (sentence, 0, 3), cast)
+    assert dialog.preview.text() == "Sam Ward meet Your partner at her door."
