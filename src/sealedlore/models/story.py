@@ -281,6 +281,13 @@ class StorySetup(BaseModel):
     # request goes out (engine/placeholders.py).
     placeholders: StoryPlaceholders = Field(default_factory=StoryPlaceholders)
 
+    def starts_set_aside(self) -> set[str]:
+        starts = self.start_places
+        if len(starts) < 2:
+            return set()
+        chosen = self.start_place_id if self.start_place_id in starts else starts[0]
+        return set(starts) - {chosen}
+
 
 class Story(BaseModel):
     id: str = Field(default_factory=new_id)

@@ -153,11 +153,11 @@ class StartDialog(QDialog):
         # filled in an earlier playthrough (a Restart keeps it) is played as
         # it is unless swapped again.
         filled = {record.original.id for record in story.swaps}
-        self._left_to_story = {
+        self._left_to_story = [
             card.id
             for card, _label in self._swappable
             if card.player_fills and card.id not in filled
-        }
+        ]
         self._choose_swap = choose_swap
         self._swaps: dict[str, Character] = {}
         self._swap_rows: dict[str, tuple[QLabel, QPushButton, QPushButton]] = {}
@@ -201,6 +201,8 @@ class StartDialog(QDialog):
             self.pictures = QCheckBox()
             layout.addWidget(self.pictures)
             self.play_as.currentIndexChanged.connect(self._sync_pictures)
+            if self.begin_at is not None:
+                self.begin_at.currentIndexChanged.connect(self._sync_pictures)
             self._sync_pictures()
         # Pictures the author kept for this template (the cast board's Keep
         # for new stories…): the template as it is, or with them.
@@ -378,7 +380,12 @@ class StartDialog(QDialog):
         held = self.play_as.currentData()
         aside = set(self._choose_one_of) - {held} if held in self._choose_one_of else set()
         people = [c for c in self._without[0] if c.id not in aside]
-        lore = list(self._without[1])
+        start = self.start_place()
+        lore = [
+            entry
+            for entry in self._without[1]
+            if start is None or entry.id == start or entry.id not in self._setup.start_places
+        ]
         counts = [
             _count(len(people), "character", "characters"),
             _count(len(lore), "lore entry", "lore entries"),

@@ -1199,7 +1199,7 @@ class StorySession(
             # this on the GUI thread — so an unqualified assemble previews the
             # offline selection rather than embedding a query.
             lore = self.retrieve(turn, nodes, allow_network=False).entries
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is not None and not turn.story_time:
             turn = replace(
                 turn,
@@ -5316,7 +5316,7 @@ class StorySession(
         else:
             split = self.split(history)
             verbatim, summaries = list(split.verbatim), list(split.summaries)
-        plot = self.story.plot
+        plot = self.plot_in_play()
         options = options or self.assembly_options()
         prompt = assemble_question(
             story=self.story,

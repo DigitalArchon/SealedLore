@@ -46,6 +46,7 @@ from sealedlore.engine.chronicle import (
     settle_unconfirmed,
     take_viewpoint,
     variant_named,
+    without_start_places,
 )
 from sealedlore.engine.chronicle import describe_changes as describe_chronicle
 from sealedlore.engine.chronicle import set_fact as change_fact
@@ -218,12 +219,11 @@ class PlotRuntime:
 
     def starts_set_aside(self) -> set[str]:
         """The places a story offered to begin at, but the one it begins at."""
-        setup = self.story.setup
-        starts = setup.start_places
-        if len(starts) < 2:
-            return set()
-        chosen = setup.start_place_id if setup.start_place_id in starts else starts[0]
-        return set(starts) - {chosen}
+        return self.story.setup.starts_set_aside()
+
+    def plot_in_play(self) -> Plot | None:
+        """The plot available at the chosen start. Keep the full definition for Restart."""
+        return without_start_places(self.story.plot, self.starts_set_aside())
 
     def choose_start(self, entry_id: str) -> None:
         """Begin at this one of the places the story offers (a plot file's
@@ -235,7 +235,9 @@ class PlotRuntime:
             raise ValueError("Where the story begins is chosen before it begins.")
         if entry_id not in setup.start_places:
             raise ValueError("the story doesn't offer to begin there")
-        entry = next(e for e in self.bundle.lore if e.id == entry_id)
+        entry = next((e for e in self.bundle.lore if e.id == entry_id), None)
+        if entry is None:
+            raise ValueError("the starting place is no longer in the story")
         setup.start_place_id = entry_id
         setup.starting_scene.location = entry.title
         plot = self.story.plot
@@ -268,7 +270,7 @@ class PlotRuntime:
     def plot_place_words(self) -> dict[str, list[str]]:
         """Each plot place's other names: its lore entry's keywords ("the
         town" for Hellsville), by which a read's quote may name it."""
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None:
             return {}
         lore = {entry.id: entry for entry in self.bundle.lore}
@@ -284,7 +286,7 @@ class PlotRuntime:
         return self._places_named(user_node.content + "\n" + (last.content if last else ""))
 
     def _places_named(self, text: str) -> set[str]:
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None:
             return set()
         lore = {entry.id: entry for entry in self.bundle.lore}
@@ -487,7 +489,7 @@ class PlotRuntime:
         (`_places_mentioned`, from the latest turn and passage on the path),
         so it doesn't name an event at a place the director won't be asked
         about."""
-        plot = self.story.plot
+        plot = self.plot_in_play()
         chronicle = self.chronicle
         if plot is None or chronicle is None:
             return []
@@ -608,7 +610,7 @@ class PlotRuntime:
     def _prepare_chronicle_read(self) -> _ChronicleRead | None:
         """The chronicle read's request for the latest passage, logged; None if
         there is nothing to read."""
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None or not self.config.plot_reads:
             return None
         result = self.last_result
@@ -698,7 +700,7 @@ class PlotRuntime:
         the facts as they were, and says so. `fetched` is the reply (or the
         error) of a call already made alongside the scene read.
         """
-        plot = self.story.plot
+        plot = self.plot_in_play()
         pending = pending or self._prepare_chronicle_read()
         if plot is None or pending is None:
             return
@@ -850,7 +852,7 @@ class PlotRuntime:
         again on every turn for the rest of the story (the review of Oct 20
         2026).
         """
-        plot = self.story.plot
+        plot = self.plot_in_play()
         result = self.last_result
         if plot is None or result is None or result.node is None or result.unread:
             return
@@ -957,7 +959,7 @@ class PlotRuntime:
         self, turn: TurnRequest, directions: Sequence[Direction], path: Sequence[Node]
     ) -> TurnRequest:
         """The turn with the plot's clock and this passage's instruction in its tail."""
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None:
             return turn
         held = self._character(turn.controlled_character_id)
@@ -980,7 +982,7 @@ class PlotRuntime:
         "Coming, not yet: [a titled officer] arrives at [the setting]…" came
         back as him arriving, announced by name, three events early.
         """
-        plot = self.story.plot
+        plot = self.plot_in_play()
         event = plot.event(direction.event_id) if plot is not None else None
         if direction.kind != "lead_in" or event is None:
             return direction
@@ -995,7 +997,7 @@ class PlotRuntime:
         introduces them needs them in full; once the event is seen to happen
         they join the cast and the lore for good (`Chronicle.brought_in`).
         """
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None:
             return ""
         ids: list[str] = []
@@ -1055,7 +1057,7 @@ class PlotRuntime:
         a snapshot on the author's turn; the instruction is kept there too,
         for Regenerate. A failed call never costs the turn.
         """
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None or self.story.chat:  # a simple chat has no director
             return turn
         days = self.plot_days()
@@ -1331,7 +1333,8 @@ class PlotRuntime:
 
     def _cards(self, ids: Sequence[str]) -> str:
         people = {c.id: c for c in [*self.cast, *self.supporting]}
-        places = {entry.id: entry for entry in self.bundle.lore}
+        aside = self.starts_set_aside()
+        places = {entry.id: entry for entry in self.bundle.lore if entry.id not in aside}
         # With {{user}} and {{char}} written out, as every card and entry is
         # sent: a hidden one is first sent here.
         names = self.placeholder_names()
@@ -1449,7 +1452,7 @@ class PlotRuntime:
 
     def mark_event(self, event_id: str, state: EventState) -> None:
         """The author's say on an event: it happened, skip it, or it's still to come."""
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None or (event := plot.event(event_id)) is None:
             raise ValueError(f"no event {event_id}")
         chronicle = self._correction_base(plot)
@@ -1484,7 +1487,7 @@ class PlotRuntime:
 
     def set_place(self, place: str | None) -> None:
         """Correct where the author's character is (None: none of the plot's places)."""
-        plot = self.story.plot
+        plot = self.plot_in_play()
         if plot is None:
             raise ValueError("this story has no plot")
         if place is not None and place not in [p.name for p in plot.places]:

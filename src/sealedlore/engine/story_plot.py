@@ -30,7 +30,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from sealedlore.engine.chronicle import time_of_day_minutes
+from sealedlore.engine.chronicle import time_of_day_minutes, without_start_places
 from sealedlore.engine.picture_styles import write_style
 from sealedlore.engine.placeholders import Names
 from sealedlore.engine.plot_file import UNNAMED, render_plot_markdown
@@ -345,6 +345,8 @@ def document_from_story(
     setup = story.setup
     # A story whose starting scene was never set began where it is now.
     scene = setup.starting_scene if setup.starting_scene != SceneState() else story.scene
+    # Once play has begun, the plot writer sees only the chosen starting place.
+    aside = setup.starts_set_aside() if for_model and bundle.nodes else set()
     style = story.style
     document = PlotDocument(
         story_id=story.id,
@@ -362,7 +364,9 @@ def document_from_story(
         storyteller_notes=safe_prose(story.storyteller_notes or "", under=1),
         opening=OpeningDoc(
             mode=setup.opening_mode,
-            location=_start_location(bundle) or _line(scene.location),
+            location=_line(scene.location)
+            if aside
+            else _start_location(bundle) or _line(scene.location),
             time=_line(scene.time_of_day),
             situation=_line(scene.situation),
             notes=safe_prose(setup.opening_text, under=1),
@@ -397,7 +401,7 @@ def document_from_story(
             )
         )
 
-    plot = story.plot
+    plot = without_start_places(story.plot, aside)
     entries = {entry.id: entry for entry in bundle.lore}
     # Two entries of one title would be one name to the importer (it refuses
     # them): the first stands for both.
@@ -413,7 +417,7 @@ def document_from_story(
         )
     start_ids = set(setup.start_places)
     for entry in bundle.lore:
-        if not entry.title.strip() or _norm(entry.title) in seen:
+        if entry.id in aside or not entry.title.strip() or _norm(entry.title) in seen:
             continue
         if for_model and not entry.enabled:
             continue

@@ -208,3 +208,51 @@ def test_opening_choices_round_trip_without_facts_or_events():
     again = parse_plot_markdown(render_plot_markdown(document).text)
     assert again.ok, again.problems
     assert len(again.scenario.start_places) == 3
+
+
+def test_events_and_variant_locations_follow_the_chosen_start(tmp_path, estimator):
+    source = (
+        PLOT
+        + """
+## Meet the farmer
+- at: The farmhouse
+- tell: The farmer waves.
+
+## Get warm
+- tell: Light the fire.
+
+### At home
+- at: The cabin
+
+### At camp
+- at: The camp
+"""
+    )
+    session = session_of(
+        bundle_from_scenario(parse_plot_markdown(source).scenario), tmp_path, estimator
+    )
+    by_title = {e.title: e.id for e in session.bundle.lore}
+    session.choose_start(by_title["The camp"])
+    play = session.plot_in_play()
+    assert "Meet the farmer" not in [e.title for e in play.events]
+    assert [v.title for v in play.events[-1].variants] == ["At camp"]
+    assert session._places_named("The farmhouse") == set()
+    assert "log cabin" not in session._cards([by_title["The cabin"]])
+    assert session._cards([by_title["The camp"]])
+    session.choose_start(by_title["The farmhouse"])
+    assert "Meet the farmer" in [e.title for e in session.plot_in_play().events]
+    assert "Get warm" not in [e.title for e in session.plot_in_play().events]
+
+
+def test_played_story_sends_only_its_chosen_start_to_the_plot_writer(tmp_path, estimator):
+    from sealedlore.models.node import Node
+
+    session = session_of(
+        bundle_from_scenario(parse_plot_markdown(PLOT).scenario), tmp_path, estimator
+    )
+    session.choose_start(next(e.id for e in session.bundle.lore if e.title == "The camp"))
+    session.nodes.append(Node(kind="assistant", speaker_id="narrator", content="It rains."))
+    shown = document_from_story(session.bundle, for_model=True)
+    assert shown.opening.location == "The camp"
+    assert {"The cabin", "The farmhouse"}.isdisjoint(e.name for e in [*shown.places, *shown.lore])
+    assert len(start_choice(document_from_story(session.bundle, whole=True).opening.location)) == 3

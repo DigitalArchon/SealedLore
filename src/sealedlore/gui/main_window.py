@@ -2241,11 +2241,22 @@ class MainWindow(
         if self.session is None or self._busy or self.session.nodes or self.in_chat:
             return
         story = self.session.story
-        offered = (
-            self.session.without_pictures()
-            if self.session.config.images() is not None
-            else ([], [])
-        )
+        lore_by_id = {entry.id: entry for entry in self.session.bundle.lore}
+        start_places = [lore_by_id[i] for i in story.setup.start_places if i in lore_by_id]
+        offered = ([], [])
+        if self.session.config.images() is not None:
+            people, lore = self.session.without_pictures()
+            # The dialog can switch to a different start before it requests pictures.
+            offered_ids = {entry.id for entry in lore}
+            lore.extend(
+                entry
+                for entry in start_places
+                if entry.enabled
+                and not entry.reference_images
+                and entry.id not in offered_ids
+                and not entry.until_mentioned
+            )
+            offered = (people, lore)
         kept = read_kept(template_of(story), self.root) if template_of(story) else None
         dialog = StartDialog(
             story,
@@ -2260,12 +2271,7 @@ class MainWindow(
             qualify=self._qualify_recommended,
             swappable=self._swappable_for_start(),
             choose_swap=self._choose_swap,
-            start_places=[
-                entry
-                for entry_id in story.setup.start_places
-                for entry in self.session.bundle.lore
-                if entry.id == entry_id
-            ],
+            start_places=start_places,
         )
         accepted = dialog.exec() == StartDialog.Accepted
         swaps = dialog.swaps()
@@ -5838,7 +5844,7 @@ class MainWindow(
         held a paragraph saying there was none (Story → Import plot… gives
         one, and Help → Plot format guide and samples explains them)."""
         session = self.session
-        plot = session.story.plot if session is not None else None
+        plot = session.plot_in_play() if session is not None else None
         self.right_tabs.setTabVisible(self.right_tabs.indexOf(self.plot_panel), plot is not None)
         chronicle = session.chronicle if session is not None else None
         started = bool(session and session.path())

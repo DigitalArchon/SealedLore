@@ -124,3 +124,20 @@ def test_changing_opening_notes_keeps_the_authors_default_and_choice_order(app):
     )
     camp.setCheckState(Qt.Checked)
     assert document.opening.location == "one of The farmhouse, The cabin, The camp"
+
+
+def test_picture_offer_follows_the_selected_start(app):
+    bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
+    places = [e for e in bundle.lore if e.id in bundle.story.setup.start_places]
+    dialog = StartDialog(
+        bundle.story,
+        bundle.cast,
+        start_places=places,
+        without_pictures=([], [places[0], places[2]]),
+    )
+    assert places[0].title in dialog.pictures.toolTip()
+    assert places[2].title not in dialog.pictures.toolTip()
+    dialog.begin_at.setCurrentIndex(1)
+    assert dialog.pictures.isHidden()
+    dialog.begin_at.setCurrentIndex(2)
+    assert places[2].title in dialog.pictures.toolTip()

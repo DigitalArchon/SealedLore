@@ -26,6 +26,41 @@ from sealedlore.models.plot import (
 )
 
 
+def without_start_places(plot: Plot | None, aside: set[str]) -> Plot | None:
+    """The events and variants this playthrough can use, including overdue events.
+    Keep the authored plot intact so restarting can choose a different place."""
+    if plot is None or not aside:
+        return plot
+    places = [place for place in plot.places if place.lore_id not in aside]
+    excluded = {place.name for place in plot.places if place.lore_id in aside}
+
+    def needs_excluded(way: EventDef | EventVariant) -> bool:
+        return any(c.place in excluded and c.op == "=" for c in way.requires)
+
+    events = []
+    for event in plot.events:
+        if needs_excluded(event):
+            continue
+        variants = []
+        for way in event.variants:
+            if (way.place or event.place) in excluded or needs_excluded(way):
+                continue
+            if aside.intersection(way.reveals):
+                way = way.model_copy(update={"reveals": [i for i in way.reveals if i not in aside]})
+            variants.append(way)
+        if variants or (not event.variants and event.place not in excluded):
+            events.append(
+                event.model_copy(
+                    update={
+                        "variants": variants,
+                        "place": None if event.place in excluded else event.place,
+                        "reveals": [i for i in event.reveals if i not in aside],
+                    }
+                )
+            )
+    return plot.model_copy(update={"places": places, "events": events})
+
+
 def initial_chronicle(plot: Plot, *, under_way: bool = False) -> Chronicle:
     """The plot's state as the story opens: at the place its starting scene
     names. `under_way`: the plot is being given to a story already played,

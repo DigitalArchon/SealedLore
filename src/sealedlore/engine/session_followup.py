@@ -153,15 +153,15 @@ class FollowUpRuntime:
         if not request.strip():
             raise ValueError("say what you'd like changed first")
         base = without_plot(document_from_story(self.bundle))
-        shown = without_plot(document_from_story(self.bundle, for_model=True))
+        shown = document_from_story(self.bundle, for_model=True)
         # Notes the plot's own writer gave the story are part of its last
         # reply, and its to write again; any others are the story's, told to
         # it as the story's. Never both.
         own = notes_from_plot(self.story)
         notes_before = self.story.storyteller_notes
         messages = build_plot_revision_messages(
-            story_text(shown),
-            plot_reply_text(document_from_story(self.bundle), own_notes=own),
+            story_text(without_plot(shown)),
+            plot_reply_text(shown, own_notes=own),
             plot_request_text(request, self.follow_up_history(PLOT), self.texts),
             plays=self._plot_plays(),
             so_far=self._plot_so_far(),
