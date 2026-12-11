@@ -265,6 +265,14 @@ class StorySetup(BaseModel):
     # The ones not picked, off the cast but kept, so a restart or a scenario
     # export can offer the choice again.
     set_aside: list[Character] = Field(default_factory=list)
+    # Begin at one of these places (lore ids; a plot file's Opening
+    # `location: one of …`; the author, Dec 11 2026: a camp, a cabin or a
+    # farmhouse, the player's choice). The one chosen at Start, else the
+    # first, is the starting location; the others are kept from every model
+    # for good, "irrelevant to later gameplay" (`hidden_ids`). Kept, so a
+    # Restart offers the choice again.
+    start_places: list[str] = Field(default_factory=list)
+    start_place_id: str | None = None
     # The plot file or scenario the story was made from, by its title
     # ("Doomsville"): pictures the author kept for it are offered when a
     # story starts from it again (storage/template_pictures.py).

@@ -1215,6 +1215,9 @@ Everything else keeps its default and is in Setup and on the cast board;
 
 **Story → Start story…** asks who you're playing and who is there at the start
 (the same choice as Setup's, so a new story can have its cast made first),
+where it begins when the story offers a choice (**Begin at**, with each
+place's description under it; the places you don't choose are left out of
+the story for good),
 and which main characters another model plays from the first passage (see
 "Characters played by their own model (a trial)"): tick one and name its model,
 or press **Choose**. Then it runs the opening, so your first turn is in

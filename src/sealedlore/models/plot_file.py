@@ -19,6 +19,7 @@ never written to the file.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Literal
 
@@ -37,6 +38,26 @@ FileLength = Literal["adaptive", "brief", "standard", "two_paragraphs", "descrip
 # What a name in a list or a condition can stand for (`references`); a lore
 # entry is named as a place is.
 ReferenceKind = Literal["fact", "place", "event", "character"]
+
+
+# An Opening's `location: one of A, B or C`: the player chooses where the
+# story begins, of those places (engine/plot_md.py reads it).
+_ONE_OF = re.compile(r"^\s*one\s+of\s*:?\s*(.+)$", re.IGNORECASE | re.DOTALL)
+_CHOICE_BREAK = re.compile(r"\s*,\s*(?:or\s+)?|\s+or\s+", re.IGNORECASE)
+
+
+def start_choice(location: str) -> list[str] | None:
+    """The places a location of `one of …` names, as written; None for a
+    location that offers no choice."""
+    found = _ONE_OF.match(location or "")
+    if not found:
+        return None
+    return [name.strip() for name in _CHOICE_BREAK.split(found.group(1)) if name.strip()]
+
+
+def start_location(names: list[str]) -> str:
+    """The location offering these places, as a plot file says it."""
+    return "one of " + ", ".join(names)
 
 
 class OpeningDoc(BaseModel):
@@ -213,6 +234,17 @@ class PlotDocument(BaseModel):
         def entry(names: list[str], index: int) -> None:
             found.append(lambda new: names.__setitem__(index, new))
 
+        starts = start_choice(self.opening.location) or []
+        for index, other in enumerate(starts):
+            if kind == "place" and other == name:
+
+                def start(new: str, index: int = index) -> None:
+                    names = start_choice(self.opening.location) or []
+                    if index < len(names):
+                        names[index] = new
+                        self.opening.location = start_location(names)
+
+                found.append(start)
         for holder in self._holders():
             if kind == "place" and holder.at == name:
                 field(holder, "at")

@@ -35,6 +35,7 @@ from sealedlore.models.plot import (
     PlaceDef,
     Plot,
 )
+from sealedlore.models.plot_file import start_choice
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
 from sealedlore.models.story import Perspective, Tone, WorldActivity, new_story_style
@@ -584,6 +585,8 @@ class _Parser:
         # Filled as the sections are read, for conditions and `brings`.
         self.people: dict[str, str] = {}
         self.place_entries: dict[str, LoreEntry] = {}
+        # The Opening's `location: one of …`: its line and the names given.
+        self.start_names: tuple[int, list[str]] | None = None
         # Places and lore both: anything `reveals:` can name.
         self.lore_entries: dict[str, LoreEntry] = {}
         self.pictures: list[PlotPicture] = []
@@ -1256,6 +1259,30 @@ class _Parser:
             entries.append(entry)
         return entries
 
+    def start_places(self) -> list[str]:
+        """The places the Opening's `location: one of …` lets the player
+        begin at, as lore ids, in the file's order: each must be one of the
+        file's places. Fewer than two is no choice."""
+        if self.start_names is None:
+            return []
+        line, names = self.start_names
+        found: list[str] = []
+        for name in names:
+            entry = self.place_entries.get(_norm(name))
+            if entry is None:
+                self.error(
+                    line,
+                    f"“{name}” isn't one of the file's places: `location: one of` names places "
+                    "under # Places.",
+                )
+            elif entry.plot_hidden:
+                self.error(line, f"{entry.title} is hidden, so the story can't begin there.")
+            elif entry.id not in found:
+                found.append(entry.id)
+        if len(names) < 2:
+            self.note(line, "`location: one of` names fewer than two places: nothing to choose.")
+        return found if len(found) > 1 else []
+
     def opening(self, block: _Block | None, scene: SceneState) -> tuple[str, str]:
         if block is None:
             return "", "generate"
@@ -1269,7 +1296,14 @@ class _Parser:
                 mode = "as_written"
             elif text not in ("generate", "generated"):
                 self.error(line, f"`mode` is “generate” or “as written”, not “{value}”.")
-        scene.location = values.get("location", (0, ""))[1] or None
+        location = values.get("location", (0, ""))[1]
+        names = start_choice(location)
+        if names is not None:
+            # Where the player begins, of these places: read once the
+            # places are (`start_places`); the first stands until then.
+            self.start_names = (values["location"][0], names)
+            location = names[0] if names else ""
+        scene.location = location or None
         scene.time_of_day = values.get("time", (0, ""))[1] or None
         scene.situation = values.get("situation", (0, ""))[1] or None
         return found.prose, mode
@@ -1419,6 +1453,7 @@ class _Parser:
         self.name_clashes(cast + supporting)
         places = self.places(sections.get("places"))
         lore = [*places, *self.places(sections.get("lore"), are_places=False)]
+        start_places = self.start_places()
         if "map" in sections:
             # A map drawn up beforehand was a Visual Story's, a game of its
             # own now: an older file's is read past, and said so.
@@ -1507,6 +1542,8 @@ class _Parser:
                 choose[0] if choose else next((c.id for c in cast if c.is_player_available), None)
             ),
             choose_one_of=choose if len(choose) > 1 else [],
+            start_places=start_places,
+            start_place_id=start_places[0] if start_places else None,
             style=style,
             cast=cast,
             lore=lore,

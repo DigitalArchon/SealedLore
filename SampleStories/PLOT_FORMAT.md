@@ -90,6 +90,14 @@ These settings go straight after the heading:
 | `mode` | `generate` (default): the model writes the opening from the notes. `as written` (or `written`): the notes *are* the first passage. |
 | `location`, `time`, `situation` | Where the starting scene is. A `location` that names one of the file's places ("The farmhouse, an hour before dark") is where the plot takes the story to open; a `time` that names an hour or a time of day ("mid-morning", "15:30") starts the clock there when the file has no `start:`. |
 
+A `location` of `one of` and some of the file's places (`one of Your Log
+Cabin, The Camp or Your Farmhouse`) lets the player choose at the start where
+the story begins. Each must be under `# Places` and not hidden; the first is
+the default. The places not chosen are left out of that story for good:
+nothing of them reaches the storyteller or any other model, and no event
+brings them back. Write each place so that it stands on its own as where the
+story begins, since the player reads its description when choosing.
+
 ## Characters
 
 ```markdown

@@ -65,6 +65,9 @@ class Scenario(BaseModel):
     absent_at_start: list[str] = Field(default_factory=list)
     suggested_character_id: str | None = None
     choose_one_of: list[str] = Field(default_factory=list)
+    # Places to begin at, and the one chosen (`StorySetup.start_places`).
+    start_places: list[str] = Field(default_factory=list)
+    start_place_id: str | None = None
     # Whom {{user}} and {{char}} name (`StorySetup.placeholders`).
     placeholders: StoryPlaceholders = Field(default_factory=StoryPlaceholders)
     style: StyleDirectives = Field(default_factory=StyleDirectives)

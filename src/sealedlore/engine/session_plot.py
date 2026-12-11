@@ -196,13 +196,17 @@ class PlotRuntime:
         storyteller's cast block leaves `pending` off, so its cached prefix
         only changes when an event is confirmed.
         """
+        # The places the story could have begun at but didn't: kept out for
+        # good, never brought in (the author, Dec 11 2026: a start not
+        # chosen is "irrelevant to later gameplay").
+        aside = self.starts_set_aside()
         plot = self.story.plot
         if plot is None:
-            return set()
+            return aside
         hidden = {c.id for c in (*self.cast, *self.supporting) if c.plot_hidden}
         hidden |= {entry.id for entry in self.bundle.lore if entry.plot_hidden}
         if not hidden:
-            return set()
+            return aside
         chronicle = chronicle_at(self.path() if path is None else path, plot)
         shown = set(chronicle.brought_in)
         if pending:
@@ -210,7 +214,36 @@ class PlotRuntime:
                 status = chronicle.events.get(event.id)
                 if status is not None and status.state == "directed":
                     shown.update(introduced(event, variant_named(event, status.variant)))
-        return hidden - shown
+        return (hidden - shown) | aside
+
+    def starts_set_aside(self) -> set[str]:
+        """The places a story offered to begin at, but the one it begins at."""
+        setup = self.story.setup
+        starts = setup.start_places
+        if len(starts) < 2:
+            return set()
+        chosen = setup.start_place_id if setup.start_place_id in starts else starts[0]
+        return set(starts) - {chosen}
+
+    def choose_start(self, entry_id: str) -> None:
+        """Begin at this one of the places the story offers (a plot file's
+        `location: one of …`), before it begins: the starting location, and
+        the plot's start place, are its title; the others are set aside.
+        Kept on the setup, so a Restart offers it first."""
+        setup = self.story.setup
+        if self.nodes:
+            raise ValueError("Where the story begins is chosen before it begins.")
+        if entry_id not in setup.start_places:
+            raise ValueError("the story doesn't offer to begin there")
+        entry = next(e for e in self.bundle.lore if e.id == entry_id)
+        setup.start_place_id = entry_id
+        setup.starting_scene.location = entry.title
+        plot = self.story.plot
+        if plot is not None and any(place.lore_id == entry_id for place in plot.places):
+            plot.start_place = next(p.name for p in plot.places if p.lore_id == entry_id)
+        self.sync_unstarted_scene()
+        self.forget_review_undo()
+        self.save()
 
     def being_introduced(self) -> list[Character]:
         """Whoever a directed event is bringing into the story at the leaf."""

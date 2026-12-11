@@ -43,6 +43,17 @@ SWAP_LEAD = (
     "backstory for this story."
 )
 AS_WRITTEN = "as written"
+BEGIN_AT_TIP = (
+    "Where the story begins. The places you don't choose are left out of this story for good."
+)
+
+
+def _place_about(text: str, most: int = 320) -> str:
+    """A place's description as the Start dialog shows it: its first paragraph."""
+    paragraph = (text or "").strip().split("\n\n", 1)[0].replace("\n", " ").strip()
+    return paragraph if len(paragraph) <= most else paragraph[: most - 1].rstrip() + "…"
+
+
 # A part the player fills (a plot file's `swap: ask`) that nobody was put in:
 # the authoring model makes someone up for it once Start is pressed.
 LEFT_TO_STORY = "the story makes someone up"
@@ -80,6 +91,7 @@ class StartDialog(QDialog):
         qualify: Callable[[str], str] | None = None,
         swappable: Sequence[tuple[Character, str]] = (),
         choose_swap: Callable[[Character, str, QWidget], Character | None] | None = None,
+        start_places: Sequence[LoreEntry] = (),
     ) -> None:
         """`without_pictures`: the characters and lore entries the models may
         see that have no picture yet; when there are any, a picture of each
@@ -108,6 +120,25 @@ class StartDialog(QDialog):
 
         form = QFormLayout()
         form.addRow("Play as", self.play_as)
+        # Where the story begins, when it offers a choice (a plot file's
+        # `location: one of …`): the others are left out of it for good.
+        self.begin_at: QComboBox | None = None
+        self.begin_about: QLabel | None = None
+        if len(start_places) > 1:
+            self.begin_at = QComboBox()
+            for entry in start_places:
+                self.begin_at.addItem(entry.title, entry.id)
+            self.begin_at.setToolTip(BEGIN_AT_TIP)
+            chosen = self.begin_at.findData(story.setup.start_place_id)
+            self.begin_at.setCurrentIndex(max(chosen, 0))
+            self.begin_about = QLabel()
+            self.begin_about.setObjectName("hintLabel")
+            self.begin_about.setWordWrap(True)
+            self._about = {entry.id: _place_about(entry.content) for entry in start_places}
+            self.begin_at.currentIndexChanged.connect(self._sync_begin)
+            form.addRow("Begin at", self.begin_at)
+            form.addRow("", self.begin_about)
+            self._sync_begin()
 
         layout = QVBoxLayout(self)
         if story.setup.description:
@@ -201,6 +232,14 @@ class StartDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _sync_begin(self) -> None:
+        if self.begin_at is not None and self.begin_about is not None:
+            self.begin_about.setText(self._about.get(self.begin_at.currentData(), ""))
+
+    def start_place(self) -> str | None:
+        """The place chosen to begin at; None when the story offers none."""
+        return self.begin_at.currentData() if self.begin_at is not None else None
 
     def _swap_section(self) -> QWidget:
         box = QWidget()

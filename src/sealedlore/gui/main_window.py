@@ -2260,9 +2260,16 @@ class MainWindow(
             qualify=self._qualify_recommended,
             swappable=self._swappable_for_start(),
             choose_swap=self._choose_swap,
+            start_places=[
+                entry
+                for entry_id in story.setup.start_places
+                for entry in self.session.bundle.lore
+                if entry.id == entry_id
+            ],
         )
         accepted = dialog.exec() == StartDialog.Accepted
         swaps = dialog.swaps()
+        start_place = dialog.start_place()
         left_to_story = dialog.left_to_story()
         held = dialog.held_character_id()
         own_models = dialog.own_models()
@@ -2274,7 +2281,10 @@ class MainWindow(
         dialog.deleteLater()
         if not accepted:
             return
-        # First: the player's own characters in the parts they chose, under
+        # Where it begins, first: whoever is made up for a part reads it.
+        if start_place is not None:
+            self.session.choose_start(start_place)
+        # Then the player's own characters in the parts they chose, under
         # the parts' ids, so everything after (who plays whom, the pins, the
         # character held) holds for them.
         made, swap_notes = self._apply_swaps(swaps)

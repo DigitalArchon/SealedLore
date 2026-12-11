@@ -63,6 +63,8 @@ from sealedlore.models.plot_file import (
     FactDoc,
     PlotDocument,
     VariantDoc,
+    start_choice,
+    start_location,
 )
 from sealedlore.models.story import (
     MODEL_DEFAULT_TONE,
@@ -512,6 +514,16 @@ class OpeningPage(Page):
         self.generate = QRadioButton("The model writes the opening from these notes")
         self.as_written = QRadioButton("Use exactly as written — this is the opening passage")
         self.location = QLineEdit()
+        # Where the player begins, of the plot's places (`location: one of …`).
+        self.choose_start = QCheckBox("The player chooses where they begin, from these places")
+        self.choose_start.setToolTip(
+            "At the start the player picks one of the places ticked below, and the story "
+            "begins there. The others are left out of the story for good: nothing is told of "
+            "them, and the plot never goes there."
+        )
+        self.starts = NamePicker()
+        self._starts: list[str] = []
+        self.choose_start.toggled.connect(self._sync_start)
         self.time = QLineEdit()
         self.situation = QLineEdit()
         self.notes = GrowingText(lines=8, fill=True)
@@ -519,18 +531,38 @@ class OpeningPage(Page):
         form.addRow(self.generate)
         form.addRow(self.as_written)
         form.addRow("Location", self.location)
+        form.addRow(self.choose_start)
+        form.addRow("", self.starts)
         form.addRow("Time", self.time)
         form.addRow("Situation", self.situation)
         form.addRow(hint("Where the starting scene is, for the scene card."))
         form.addRow("Opening", self.notes)
         self._watch(
-            self.generate, self.as_written, self.location, self.time, self.situation, self.notes
+            self.generate,
+            self.as_written,
+            self.location,
+            self.choose_start,
+            self.starts,
+            self.time,
+            self.situation,
+            self.notes,
         )
+
+    def _sync_start(self) -> None:
+        choosing = self.choose_start.isChecked()
+        self.location.setEnabled(not choosing)
+        self._form.setRowVisible(self.starts, choosing)
 
     def _fill(self) -> None:
         opening = self.item.opening
         (self.as_written if opening.mode == "as_written" else self.generate).setChecked(True)
-        self.location.setText(opening.location)
+        names = start_choice(opening.location)
+        self._starts = list(names or [])
+        places = [(place.name, False) for place in self.item.places if not place.hidden]
+        self.starts.load(self._starts, places)
+        self.choose_start.setChecked(names is not None)
+        self.location.setText("" if names is not None else opening.location)
+        self._sync_start()
         self.time.setText(opening.time)
         self.situation.setText(opening.situation)
         self.notes.setPlainText(opening.notes)
@@ -538,7 +570,13 @@ class OpeningPage(Page):
     def _store(self) -> None:
         opening = self.item.opening
         opening.mode = "as_written" if self.as_written.isChecked() else "generate"
-        opening.location = self.location.text()
+        if self.choose_start.isChecked():
+            # In the places' own order, as the player is offered them.
+            order = {place.name: i for i, place in enumerate(self.item.places)}
+            ticked = sorted(self._starts, key=lambda name: order.get(name, len(order)))
+            opening.location = start_location(ticked)
+        else:
+            opening.location = self.location.text()
         opening.time = self.time.text()
         opening.situation = self.situation.text()
         opening.notes = self.notes.toPlainText()

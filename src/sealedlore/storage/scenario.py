@@ -80,6 +80,8 @@ def scenario_from_bundle(
         absent_at_start=list(setup.absent_at_start),
         suggested_character_id=setup.suggested_character_id,
         choose_one_of=list(setup.choose_one_of),
+        start_places=list(setup.start_places),
+        start_place_id=setup.start_place_id,
         placeholders=setup.placeholders.model_copy(),
         style=story.style.model_copy(deep=True),
         agency_mode=story.defaults.agency_mode,
@@ -140,6 +142,9 @@ def bundle_from_scenario(
         suggested = None
     # Whom {{user}} and {{char}} name: a card or a supporting card of its own.
     known_ids = cast_ids | {character.id for character in scenario.supporting}
+    lore_ids = {entry.id for entry in scenario.lore}
+    starts = [entry_id for entry_id in scenario.start_places if entry_id in lore_ids]
+    starts = starts if len(starts) > 1 else []
 
     story = Story(
         title=title or scenario.title,
@@ -167,6 +172,10 @@ def bundle_from_scenario(
             choose_one_of=[
                 character_id for character_id in scenario.choose_one_of if character_id in cast_ids
             ],
+            start_places=starts,
+            start_place_id=scenario.start_place_id
+            if scenario.start_place_id in starts
+            else (starts[0] if starts else None),
             template=scenario.template or scenario.title,
             placeholders=scenario.placeholders.model_copy(
                 update={

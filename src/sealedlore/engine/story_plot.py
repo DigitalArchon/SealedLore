@@ -315,6 +315,20 @@ def plot_parts(plot: Plot, names: dict[str, str], titles: dict[str, str]) -> Plo
     return document
 
 
+def _start_location(bundle: StoryBundle) -> str:
+    """The places a story offers to begin at, as a plot file's Opening says
+    them (`one of A, B, C`), the one chosen first; "" when it offers none."""
+    setup = bundle.story.setup
+    titles = {entry.id: entry.title for entry in bundle.lore}
+    starts = [i for i in setup.start_places if i in titles]
+    if len(starts) < 2:
+        return ""
+    if setup.start_place_id in starts:
+        starts.remove(setup.start_place_id)
+        starts.insert(0, setup.start_place_id)
+    return "one of " + ", ".join(titles[i] for i in starts)
+
+
 def document_from_story(
     bundle: StoryBundle, *, for_model: bool = False, whole: bool = False
 ) -> PlotDocument:
@@ -348,7 +362,7 @@ def document_from_story(
         storyteller_notes=safe_prose(story.storyteller_notes or "", under=1),
         opening=OpeningDoc(
             mode=setup.opening_mode,
-            location=_line(scene.location),
+            location=_start_location(bundle) or _line(scene.location),
             time=_line(scene.time_of_day),
             situation=_line(scene.situation),
             notes=safe_prose(setup.opening_text, under=1),
@@ -1117,6 +1131,9 @@ def apply_document(
             _apply_entry(entry, doc, old, made, bundle, read, notes)
         ids[made.id] = entry.id
         listed.append(entry)
+    if opening.location != was.location:
+        setup.start_places = [ids[i] for i in scenario.start_places if ids.get(i)]
+        setup.start_place_id = setup.start_places[0] if setup.start_places else None
     gone = old_entries.keys() - {entry.id for entry in listed}
     bundle.lore[:] = [entry for entry in bundle.lore if entry.id not in gone]
     if _entry_order(document) != _entry_order(before):
