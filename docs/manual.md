@@ -1447,8 +1447,8 @@ facts, timeline and optional events). Every page says which half it is in.
 
 Anything there can be changed: write the plot, rewrite a character, add or
 remove people, places and lore, hide someone until an event brings them in,
-make one of the story's lore entries a place the plot follows your character
-between (tick **The plot's: a place…** on the entry).
+make one of the story's lore entries a place the plot keeps track of your
+character at (tick **Plot place…** on the entry).
 
 Saving never changes the story you opened. **Save as a new story…** asks for
 a title and makes a new story: the same setup, unplayed, with your changes,

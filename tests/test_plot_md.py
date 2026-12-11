@@ -428,3 +428,24 @@ def test_a_plot_knows_the_place_its_story_opens_at():
     # A plot given to a story already under way assumes nowhere.
     late = initial_chronicle(plot, under_way=True)
     assert late.place is None and late.visited == []
+
+
+def test_every_setting_the_editor_writes_is_one_the_importer_reads():
+    # `tone` was written by the editor and read by the importer, but left off
+    # the importer's list of known settings, so every file with a tone was
+    # told "`tone` isn't a setting this format reads".
+    from sealedlore.engine.plot_file import _FRONT_KEYS, read_plot_document, render_plot_markdown
+
+    text = SAMPLE.read_text(encoding="utf-8").replace(
+        "---\n", "---\ntone: gritty\nperspective: whole story\nlength: brief\n", 1
+    )
+    document = read_plot_document(text).document
+    rendered = render_plot_markdown(document).text
+    front = rendered.split("---", 2)[1]
+    written = {
+        line.split(":", 1)[0].replace(" ", "_") for line in front.splitlines() if ":" in line
+    }
+    assert {"tone", "perspective", "length"} <= written <= set(_FRONT_KEYS)
+    problems = parse_plot_markdown(rendered).problems
+    assert not [p for p in problems if "isn't a setting" in p.message]
+    assert parse_plot_markdown(rendered).scenario.style.tone == "gritty"

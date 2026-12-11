@@ -563,7 +563,7 @@ class CharacterPage(Page):
             self.role.addItem(label, role)
         self.choose = QCheckBox("One of the characters the author chooses between at the start")
         self.present = QCheckBox("In the opening scene")
-        self.hidden = QCheckBox("The plot's: hidden until an event brings them in")
+        self.hidden = QCheckBox("Plot: hidden until an event brings them in")
         # Who a player may replace with a character of their own at the start.
         self.swap = QCheckBox("Players may swap in a character of their own")
         self.swap.setToolTip(
@@ -732,14 +732,17 @@ class EntryPage(Page):
         self.keywords.setPlaceholderText("comma-separated; the name itself is always one")
         self.always = QCheckBox("Sent every turn")
         # A story's own entry becomes one of the plot's places this way.
-        self.place = QCheckBox("The plot's: a place the program follows the character to")
+        self.place = QCheckBox(
+            "Plot place: the program keeps track of when the player's character is here"
+        )
         self.place.setChecked(is_place)
         self.place.setToolTip(
-            "Ticked, it is under Places: events can test “at” and “visited” against it. "
-            "Unticked, it is under Lore."
+            "Ticked, it is under Places: the program records when the player's character "
+            "is here, and an event can need them to be here (“at”) or to have been here "
+            "(“visited”). Unticked, it is under Lore."
         )
         self.place.toggled.connect(self._place_toggled)
-        self.hidden = QCheckBox("The plot's: hidden until an event reveals it")
+        self.hidden = QCheckBox("Plot: hidden until an event reveals it")
         self.description = GrowingText(lines=8, fill=True)
         form = self._form
         form.addRow("Name", self.name)
@@ -1260,7 +1263,11 @@ class WayPage(Page):
         timeline = self.timeline.isChecked()
         self.days_only.setVisible(not timeline)
         self.days_row.setEnabled(timeline or self.days_only.isChecked())
-        self.must_happen.setEnabled(timeline)
+        # Only a timeline event has a window it must be settled by: on an
+        # optional one the setting means nothing, so it isn't shown (greyed,
+        # it read as broken).
+        if self.is_event:
+            self._form.setRowVisible(self.must_happen, timeline)
         self.lead_in.setEnabled(True)
 
     def load_way(self, way: VariantDoc, event: EventDoc | None, document: PlotDocument) -> None:

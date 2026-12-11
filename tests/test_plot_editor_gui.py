@@ -606,3 +606,18 @@ def test_the_editor_opens_both_guides_from_its_help_menu(app, editor, monkeypatc
     assert [Path(path).name for path in opened] == ["PLOT_FORMAT.md", "WRITING_PLOTS.md"]
     assert all(Path(path).is_file() for path in opened)
     editor.close()
+
+
+def test_must_happen_shows_only_on_a_timeline_event(app, editor: PlotEditorWindow):
+    # It means "settled one way or another when its window closes", which an
+    # optional event hasn't got; greyed out there, it read as broken.
+    index = next(i for i, e in enumerate(editor.document.events) if not e.timeline)
+    editor._select((EVENT, index, -1))
+    page = editor.pages.currentWidget()
+    assert not page._form.isRowVisible(page.must_happen)
+    page.timeline.setChecked(True)
+    app.processEvents()
+    assert page._form.isRowVisible(page.must_happen)
+    page.timeline.setChecked(False)
+    app.processEvents()
+    assert not page._form.isRowVisible(page.must_happen)

@@ -1532,6 +1532,7 @@ class _Parser:
                 "agency",
                 "world_activity",
                 "perspective",
+                "tone",
                 "length",
                 "picture_style",
                 "background",
