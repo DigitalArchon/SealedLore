@@ -46,7 +46,6 @@ from sealedlore.engine.chronicle import (
     settle_unconfirmed,
     take_viewpoint,
     variant_named,
-    without_start_places,
 )
 from sealedlore.engine.chronicle import describe_changes as describe_chronicle
 from sealedlore.engine.chronicle import set_fact as change_fact
@@ -92,6 +91,7 @@ from sealedlore.engine.scene_state import (
 from sealedlore.engine.scene_update import (
     render_card,
 )
+from sealedlore.engine.start_reach import without_start_places
 from sealedlore.engine.story_plot import (
     PictureReader,
     apply_document,

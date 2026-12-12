@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
 
 from sealedlore.engine.picture_shapes import BACKGROUND
 from sealedlore.engine.picture_styles import read_style, write_style
+from sealedlore.engine.plot_file import render_plot_markdown
+from sealedlore.engine.plot_md import parse_plot_markdown, start_lines
 from sealedlore.engine.response_style import PRESETS
 from sealedlore.gui.composer import (
     AGENCY_LABELS,
@@ -551,6 +553,11 @@ class OpeningPage(Page):
         form.addRow("Location", self.location)
         form.addRow(self.choose_start)
         form.addRow("", self.starts)
+        # What beginning at each start leaves out (engine/start_reach.py),
+        # worked out from the plot as the importer would read it.
+        self.start_report = hint("")
+        self._reported = None
+        form.addRow("", self.start_report)
         form.addRow("Time", self.time)
         form.addRow("Situation", self.situation)
         form.addRow(hint("Where the starting scene is, for the scene card."))
@@ -570,6 +577,7 @@ class OpeningPage(Page):
         choosing = self.choose_start.isChecked()
         self.location.setEnabled(not choosing)
         self._form.setRowVisible(self.starts, choosing)
+        self._form.setRowVisible(self.start_report, choosing)
 
     def _fill(self) -> None:
         opening = self.item.opening
@@ -585,7 +593,9 @@ class OpeningPage(Page):
         self.starts.load(self._starts, places)
         self.choose_start.setChecked(names is not None)
         self.location.setText("" if names is not None else opening.location)
+        self._reported = None
         self._sync_start()
+        self._report()
         self.time.setText(opening.time)
         self.situation.setText(opening.situation)
         self.notes.setPlainText(opening.notes)
@@ -607,6 +617,24 @@ class OpeningPage(Page):
         opening.time = self.time.text()
         opening.situation = self.situation.text()
         opening.notes = self.notes.toPlainText()
+        self._report()
+
+    def _report(self) -> None:
+        """Each start and what beginning there leaves out, worked out again
+        only when the starts offered or the opening's words change."""
+        opening = self.item.opening if self.item is not None else None
+        if opening is None or start_choice(opening.location) is None:
+            self.start_report.setText("")
+            return
+        key = (opening.location, opening.notes)
+        if key == self._reported:
+            return
+        self._reported = key
+        parsed = parse_plot_markdown(render_plot_markdown(self.item).text)
+        lines = start_lines(parsed.scenario)
+        self.start_report.setText(
+            "\n".join(lines) if lines else "Every event can still happen, wherever they begin."
+        )
 
 
 # --- characters, places, lore, facts ----------------------------------------------

@@ -18,6 +18,7 @@ from sealedlore.engine.chronicle import time_of_day_minutes
 from sealedlore.engine.part_words import placeholder_problems
 from sealedlore.engine.picture_styles import read_style
 from sealedlore.engine.plot_lint import gendered_near, hidden_named
+from sealedlore.engine.start_reach import start_reports, starts_named
 from sealedlore.engine.validators import name_forms
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
@@ -1285,6 +1286,11 @@ class _Parser:
             self.note(line, "`location: one of` names fewer than two places: nothing to choose.")
         return found if len(found) > 1 else []
 
+    def start_notes(self, scenario: Scenario) -> None:
+        line = self.start_names[0] if self.start_names else 0
+        for message in start_lines(scenario):
+            self.note(line, message)
+
     def opening(self, block: _Block | None, scene: SceneState) -> tuple[str, str]:
         if block is None:
             return "", "generate"
@@ -1590,11 +1596,39 @@ class _Parser:
                 "background",
             ):
                 self.note(line, f"`{key}` isn't a setting this format reads.")
+        if start_places and self.start_names is not None:
+            self.start_notes(scenario)
         if not world:
             self.note(0, "There is no # World section.")
         return ParsedPlotFile(
             scenario, sorted(self.problems, key=lambda p: p.line), list(self.pictures)
         )
+
+
+def start_lines(scenario: Scenario) -> list[str]:
+    """What each start a story offers leaves out (engine/start_reach.py),
+    and an opening or world that names a start: true only when the story
+    begins there. A sentence each; none for a story with no choice."""
+    titles = {entry.id: entry.title for entry in scenario.lore}
+    starts = [(i, titles[i]) for i in scenario.start_places if i in titles]
+    if len(starts) < 2:
+        return []
+    hidden = {c.id: c.name for c in (*scenario.cast, *scenario.supporting) if c.plot_hidden}
+    hidden |= {e.id: e.title for e in scenario.lore if e.plot_hidden}
+    lines = [
+        f"Beginning at {report.title}: " + " ".join(report.lost)
+        for report in start_reports(scenario.plot, starts, hidden)
+        if report.lost
+    ]
+    said = ((scenario.opening_text, "The opening"), (scenario.world_bible, "The world"))
+    for text, where in said:
+        named = starts_named(text or "", [title for _id, title in starts])
+        if named:
+            lines.append(
+                f"{where} names {', '.join(named)}, a starting place the story may not "
+                "begin at: say it of whichever start the player chose, or leave it out."
+            )
+    return lines
 
 
 def _first_sentence(text: str) -> str:

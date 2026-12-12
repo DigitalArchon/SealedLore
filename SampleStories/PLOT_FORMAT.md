@@ -95,8 +95,14 @@ Cabin, The Camp or Your Farmhouse`) lets the player choose at the start where
 the story begins. Each must be under `# Places` and not hidden; the first is
 the default. The places not chosen are left out of that story for good:
 nothing of them reaches the storyteller or any other model, and no event
-brings them back. Write each place so that it stands on its own as where the
-story begins, since the player reads its description when choosing.
+brings them back, nor any event that happens there or needs a visit there,
+nor any event that needs one of those to have happened. On import each start
+is noted with what beginning there leaves out ("Beginning at Your Log Cabin:
+The barn burns can't happen: it happens at Your Farmhouse"), with the hidden
+people and places only those events would bring in, and an opening or world
+that names one of the starts (true only for that start) is noted too. Write
+each place so that it stands on its own as where the story begins, since the
+player reads its description when choosing.
 
 ## Characters
 

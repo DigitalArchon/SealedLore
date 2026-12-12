@@ -30,11 +30,12 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from sealedlore.engine.chronicle import time_of_day_minutes, without_start_places
+from sealedlore.engine.chronicle import time_of_day_minutes
 from sealedlore.engine.picture_styles import write_style
 from sealedlore.engine.placeholders import Names
 from sealedlore.engine.plot_file import UNNAMED, render_plot_markdown
 from sealedlore.engine.plot_md import _ALL_FIELDS, _key, _norm, parse_plot_markdown
+from sealedlore.engine.start_reach import without_start_places
 from sealedlore.ids import new_id
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef

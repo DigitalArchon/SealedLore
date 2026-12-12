@@ -1464,6 +1464,16 @@ remove people, places and lore, hide someone until an event brings them in,
 make one of the story's lore entries a place the plot keeps track of your
 character at (tick **Plot place…** on the entry).
 
+On the Opening page, **The player chooses where they begin, from these
+places** offers the ticked places at Start, the first being the default.
+Under them, each start says what beginning there leaves out: the events that
+happen at, or need a visit to, a place not chosen, the events that need those
+to have happened, the ways an event can no longer go, the facts nothing left
+can set, and the hidden people and places nobody brings in any more. An
+opening or world that names one of the starts is pointed out too, since it
+holds only when the story begins there. The same notes come with the file
+when it is imported.
+
 Saving never changes the story you opened. **Save as a new story…** asks for
 a title and makes a new story: the same setup, unplayed, with your changes,
 as Duplicate settings would make it plus what you changed. Everything the
