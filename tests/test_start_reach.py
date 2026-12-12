@@ -245,3 +245,31 @@ def test_an_event_lost_every_way_says_it_once():
         "A stranger at the door can't happen: it happens at The cabin or The farmhouse."
         in camp.lost
     )
+
+
+def test_with_an_error_elsewhere_the_report_says_what_was_checked():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from sealedlore.engine.plot_file import read_plot_document
+    from sealedlore.gui.plot_editor import (
+        HEADER,
+        NOTHING_LOST,
+        NOTHING_LOST_BUT_ERRORS,
+        OPENING,
+        PlotEditorWindow,
+    )
+
+    _app = QApplication.instance() or QApplication([])
+    # Starts that lose nothing, and an error in an event far from them.
+    text = BASE + "\n## Broken\n- requires: nonsense here\n- tell: Never.\n"
+    editor = PlotEditorWindow()
+    editor.load_document(read_plot_document(text).document, path=None)
+    assert any(p.error for p in editor.problems)
+    editor._select((HEADER, OPENING, -1))
+    report = editor.pages.currentWidget().start_report
+    assert report.text() == NOTHING_LOST_BUT_ERRORS
+    editor.document.events = [e for e in editor.document.events if e.title != "Broken"]
+    editor.check_now()
+    assert not any(p.error for p in editor.problems)
+    assert report.text() == NOTHING_LOST

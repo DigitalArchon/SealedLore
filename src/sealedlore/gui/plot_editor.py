@@ -282,6 +282,15 @@ class EditedStory:
     own: bool = False
 
 
+# The Opening page's report when no start leaves anything out.
+NOTHING_LOST = "This choice leaves out no known events."
+NOTHING_LOST_BUT_ERRORS = (
+    "This choice leaves out none of the events the plot could be read with. Parts of the plot "
+    "with errors aren't checked: fix them, and they are."
+)
+NOT_CHECKED = "Fix the plot's errors to check the starting places."
+
+
 class PlotEditorWindow(QMainWindow):
     # The saved file the author wants a story started from.
     start_requested = Signal(object)
@@ -1044,11 +1053,14 @@ class PlotEditorWindow(QMainWindow):
         named = overview.named if overview is not None else []
         lines += [html.escape(message, quote=False) for message in (*named, *others)]
         if not lines:
-            lines.append(
-                "Fix the plot's errors to check the starting places."
-                if any(p.error for p in self.problems)
-                else "This choice leaves out no known events."
-            )
+            if overview is None:
+                lines.append(NOT_CHECKED)
+            elif any(p.error for p in self.problems):
+                # The check ran: on everything the importer could read, which
+                # leaves out what its errors stop it reading.
+                lines.append(NOTHING_LOST_BUT_ERRORS)
+            else:
+                lines.append(NOTHING_LOST)
         return "<br>".join(lines)
 
     def _report_ref(self, scenario, item) -> ItemRef | None:
