@@ -105,7 +105,9 @@ def test_a_thread_lends_its_session_until_it_has_ended(app, lend):
         thread, job = lend(session)
         assert lent(session)
         job.go.set()
-        wait_for(app, lambda: back == [session])
+        # The application-wide signal can also return an earlier story's session.
+        wait_for(app, lambda: session in back)
+        assert back.count(session) == 1
         assert not lent(session)
         assert thread.isFinished()
     finally:
