@@ -151,8 +151,9 @@ def test_the_reply_is_a_new_character_for_the_part():
 )
 def test_a_reply_naming_nobody_or_someone_taken_is_refused(reply: str, said: str):
     partner = card(bundle(), "Your partner")
-    with pytest.raises(ValueError, match=said):
+    with pytest.raises(ValueError, match=said) as failure:
         character_from_reply(reply, partner, ["Dax Holloway"])
+    assert "dax holloway" not in str(failure.value).casefold(), "a taken name may be hidden"
 
 
 def test_the_session_makes_them_up_on_the_authoring_model(tmp_path: Path, estimator):

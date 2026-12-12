@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, PromptTexts
+from sealedlore.engine.swap import CARD_FIELDS, renamer
 from sealedlore.engine.swap_backstory import NOT_GIVEN, card_lines
 from sealedlore.messages import ContentPart, PromptMessage
 from sealedlore.models.character import Character
@@ -89,8 +90,8 @@ def character_from_reply(text: str, part: Character, taken: Sequence[str] = ()) 
     name = _said(reply, "name")
     if not name:
         raise ValueError("the reply gave them no name")
-    if name.casefold() in {other.casefold() for other in taken}:
-        raise ValueError(f"the reply named someone already in the story ({name})")
+    if name.casefold() in {other.strip().casefold() for other in taken}:
+        raise ValueError("the reply named someone already in the story")
     gender = _said(reply, "gender").casefold()
     card = Character(
         name=name,
@@ -102,3 +103,23 @@ def character_from_reply(text: str, part: Character, taken: Sequence[str] = ()) 
         origin="model",
     )
     return card
+
+
+def reviewed_card(
+    generated: Character,
+    edited: Character,
+    names_when_written: Mapping[str, str],
+    current: Mapping[str, Character],
+) -> Character:
+    """Keep the names in generated prose in step with the review. Fields
+    the player wrote themselves keep their wording."""
+    pairs = [(old, current[i].name) for i, old in names_when_written.items()]
+    if all(old == new for old, new in pairs):
+        return edited
+    rename = renamer(sorted(pairs, key=lambda pair: len(pair[0]), reverse=True))
+    changes = {}
+    for _, field in CARD_FIELDS:
+        value = getattr(edited, field)
+        if value and value == getattr(generated, field):
+            changes[field] = rename(value)
+    return edited.model_copy(update=changes)

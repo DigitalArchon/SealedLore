@@ -12,6 +12,7 @@ from PySide6.QtCore import QEventLoop, QObject, Qt, Slot
 from PySide6.QtWidgets import QDialog, QProgressDialog, QWidget
 
 from sealedlore.engine.card_link import kept_from_story
+from sealedlore.engine.part_make_up import reviewed_card
 from sealedlore.engine.swap import has_placeholders_for, swappable
 from sealedlore.gui import file_dialogs
 from sealedlore.gui.describe_character import DescribeCharacterDialog
@@ -265,6 +266,7 @@ class SwapWindow:
         session = self.session
         notes: list[str] = []
         made: dict[str, Character] = {}
+        names_when_written: dict[str, dict[str, str]] = {}
         headings: dict[str, str] = {}
         for part_id in sorted(part_ids, key=lambda part_id: part_id != held):
             card = next((c for c in (*session.cast, *session.supporting) if c.id == part_id), None)
@@ -282,6 +284,7 @@ class SwapWindow:
                 )
                 continue
             made[part_id] = outcome
+            names_when_written[part_id] = {i: card.name for i, card in made.items()}
         spoilers = self.config.show_plot_spoilers
         shown = [
             MadeUp(part_id, headings[part_id], card)
@@ -294,16 +297,27 @@ class SwapWindow:
             visible_ids = {entry.part_id for entry in shown}
             reserved = [(card.id, card.name) for card in (*session.cast, *session.supporting)]
             reserved.extend((i, card.name) for i, card in made.items() if i not in visible_ids)
-            dialog = MadeUpDialog(
-                shown,
-                lambda part_id: self._make_up_again(part_id, held, {**made, **dialog.characters()}),
-                self,
-                reserved=reserved,
-            )
+
+            def reviewed() -> dict[str, Character]:
+                current = {**made, **dialog.characters()}
+                return {
+                    i: reviewed_card(made[i], card, names_when_written[i], current)
+                    for i, card in current.items()
+                }
+
+            def remake(part_id: str) -> Character | None:
+                current = reviewed()
+                card = self._make_up_again(part_id, held, current)
+                if card is not None:
+                    made[part_id] = current[part_id] = card
+                    names_when_written[part_id] = {i: c.name for i, c in current.items()}
+                return card
+
+            dialog = MadeUpDialog(shown, remake, self, reserved=reserved)
             self._backstory_dialog = dialog
             try:
                 dialog.exec()
-                made.update(dialog.characters())
+                made.update(reviewed())
             finally:
                 self._backstory_dialog = None
                 dialog.deleteLater()

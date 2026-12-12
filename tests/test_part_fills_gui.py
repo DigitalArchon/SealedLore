@@ -241,7 +241,14 @@ def made_up_as(names):
         calls.append((part_id, player.name if player is not None else None))
         name = names.pop(0)
         return character_from_reply(
-            json.dumps({"name": name, "summary": f"{name}, made up."}), Character(name="part")
+            json.dumps(
+                {
+                    "name": name,
+                    "summary": f"{name}, made up.",
+                    "description": f"Travels with {player.name}." if player else "",
+                }
+            ),
+            Character(name="part"),
         )
 
     return made_up, calls
@@ -262,7 +269,7 @@ def test_the_player_changes_a_made_up_name_and_the_story_takes_it(app, tmp_path,
         def review(dialog) -> int:
             partner = next(b for b in dialog.boxes if b.made.heading == "Your partner")
             partner.name.setText("Mara Fenn")
-            partner.description.setPlainText("A mechanic, grease to the elbows.")
+            partner.description.setPlainText("Mara Quill used to be her name.")
             return QDialog.Accepted
 
         survivor = start_leaving_both(window, monkeypatch, review, made_up)
@@ -270,7 +277,8 @@ def test_the_player_changes_a_made_up_name_and_the_story_takes_it(app, tmp_path,
         assert calls == [(survivor, None), (calls[1][0], "Dax Holloway")]
         cast = {c.name: c for c in window.session.cast}
         assert "Mara Fenn" in cast and "Dax Holloway" in cast
-        assert cast["Mara Fenn"].full_description.startswith("A mechanic, grease")
+        assert cast["Mara Fenn"].full_description == "Mara Quill used to be her name."
+        assert cast["Mara Fenn"].summary == "Mara Fenn, made up."
         assert cast["Mara Fenn"].origin == "model"
     finally:
         window.close()
@@ -290,14 +298,16 @@ def test_make_up_another_replaces_the_box_and_closing_keeps_it(app, tmp_path, mo
             partner = next(b for b in dialog.boxes if b.made.heading == "Your partner")
             partner.another.click()
             assert partner.name.text() == "Wren Castellanos"
+            survivor_box.name.setText("Dax Stone")
             dialog.reject()  # the close box keeps what the boxes hold
             return QDialog.Accepted
 
         start_leaving_both(window, monkeypatch, review, made_up)
         # Made up again for the player's character as changed in the box.
         assert calls[-1][1] == "Dax Ward"
-        names = {c.name for c in window.session.cast}
-        assert {"Dax Ward", "Wren Castellanos"} <= names and "Mara Quill" not in names
+        cast = {c.name: c for c in window.session.cast}
+        assert {"Dax Stone", "Wren Castellanos"} <= cast.keys() and "Mara Quill" not in cast
+        assert cast["Wren Castellanos"].full_description == "Travels with Dax Stone."
     finally:
         window.close()
 
@@ -320,11 +330,13 @@ def test_a_part_the_plot_hides_is_made_up_but_not_shown(app, tmp_path, monkeypat
 
         def review(dialog) -> int:
             shown.extend(box.made.heading for box in dialog.boxes)
+            dialog.boxes[0].name.setText("Dax Ward")
             return QDialog.Accepted
 
         start_leaving_both(window, monkeypatch, review, made_up)
         assert shown == ["The survivor"]
-        assert "Mara Quill" in {c.name for c in window.session.cast}
+        partner = next(c for c in window.session.cast if c.name == "Mara Quill")
+        assert partner.full_description == "Travels with Dax Ward."
     finally:
         window.close()
 
