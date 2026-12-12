@@ -204,3 +204,18 @@ def test_making_up_a_partner_does_not_name_a_player_set_aside():
     part = card(story, "Your partner")
     assert other.name not in build_make_up_messages(story, part, chosen)[1].parts[0].text
     assert other.name in build_make_up_messages(story, part, None)[1].parts[0].text
+
+
+def test_generated_name_cannot_duplicate_another_uncommitted_nonplayer_part(tmp_path, estimator):
+    from sealedlore.engine.session import StorySession
+    from sealedlore.models.config import Config
+    from sealedlore.providers.mock import MockChatProvider
+
+    story = bundle()
+    partner = card(story, "Your partner")
+    survivor = card(story, "The survivor")
+    provider = MockChatProvider([json.dumps({"name": "mara quill"})])
+    session = StorySession(story, Config(), provider, root=tmp_path, estimator=estimator)
+    with pytest.raises(ValueError, match="already in the story"):
+        session.make_up_part(survivor.id, drafts={partner.id: Character(name="Mara Quill")})
+    assert "Mara Quill" in provider.last_request.messages[1].parts[0].text

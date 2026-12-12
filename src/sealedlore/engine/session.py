@@ -2207,6 +2207,7 @@ class StorySession(
         player_id: str | None = None,
         *,
         player: Character | None = None,
+        drafts: Mapping[str, Character] | None = None,
     ) -> Character:
         """Someone to play a part the player fills and left to the story
         (engine/part_make_up.py), made up by the authoring model from the
@@ -2226,7 +2227,9 @@ class StorySession(
         request = ChatRequest(
             model=model,
             extra_body=self.route_for("authoring"),
-            messages=build_make_up_messages(self.bundle, part, player, texts=self.texts),
+            messages=build_make_up_messages(
+                self.bundle, part, player, drafts=drafts, texts=self.texts
+            ),
             params=self.side_params(model, max_tokens=MAKE_UP_MAX_TOKENS),
         )
         log_ref = self._log(
@@ -2243,6 +2246,8 @@ class StorySession(
         if unfit:
             raise ValueError(f"the character wasn't whole: {unfit}")
         taken = [c.name for c in (*self.cast, *self.supporting) if c.id != part.id]
+        if drafts:
+            taken.extend(card.name for part_id, card in drafts.items() if part_id != original_id)
         if player is not None and player.id != part.id:
             taken.append(player.name)
         return character_from_reply(text, part, taken)

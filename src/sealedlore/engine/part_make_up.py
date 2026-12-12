@@ -13,7 +13,7 @@ would be (engine/swap.py). Pure: the session makes the call."""
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, PromptTexts
@@ -33,6 +33,7 @@ def build_make_up_messages(
     part: Character,
     player: Character | None,
     *,
+    drafts: Mapping[str, Character] | None = None,
     texts: PromptTexts = DEFAULT_TEXTS,
 ) -> list[PromptMessage]:
     """The request for someone to play `part`; `player` is whom the player
@@ -43,9 +44,10 @@ def build_make_up_messages(
         aside.clear()
     else:
         aside.remove(player.id)
+    drafts = drafts or {}
     names = sorted(
         {
-            card.name
+            drafts.get(card.id, card).name
             for card in (*bundle.cast, *bundle.supporting.characters)
             if card.id != part.id
             and card.id not in aside

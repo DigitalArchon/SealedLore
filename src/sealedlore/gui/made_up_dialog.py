@@ -125,8 +125,11 @@ class MadeUpDialog(QDialog):
         made: Sequence[MadeUp],
         remake: Callable[[str], Character | None] | None,
         parent: QWidget | None = None,
+        *,
+        reserved: Sequence[tuple[str, str]] = (),
     ) -> None:
         super().__init__(parent)
+        self._reserved = [(i, name.strip().casefold()) for i, name in reserved]
         self.setWindowTitle(TITLE)
         size_to_screen(self, 0.42, 0.66, at_least=QSize(600, 460))
         lead = QLabel(LEAD)
@@ -148,7 +151,37 @@ class MadeUpDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(lead)
         layout.addWidget(scroll, 1)
+        self.name_problem = QLabel()
+        self.name_problem.setWordWrap(True)
+        layout.addWidget(self.name_problem)
         layout.addWidget(self.buttons)
+        for box in self.boxes:
+            box.name.textChanged.connect(self._check_names)
+        self._check_names()
+
+    def _check_names(self) -> None:
+        seen: set[str] = set()
+        problem = ""
+        for box in self.boxes:
+            name = box.name.text().strip().casefold()
+            if not name:
+                problem = f"Give {box.made.heading} a name."
+                break
+            if name in seen or any(
+                key == name and i != box.made.part_id for i, key in self._reserved
+            ):
+                problem = (
+                    f"Choose a different name for {box.made.heading}. That name is already in use."
+                )
+                break
+            seen.add(name)
+        self.name_problem.setText(problem)
+        self.name_problem.setVisible(bool(problem))
+        self.go_on.setEnabled(not problem)
+
+    def accept(self) -> None:
+        if self.go_on.isEnabled():
+            super().accept()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
         if not enter_only_on_buttons(self, event):

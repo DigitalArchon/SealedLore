@@ -291,10 +291,14 @@ class SwapWindow:
         if shown:
             # Another for one part is made up for the others as the boxes
             # hold them now (the player's own character as they changed it).
+            visible_ids = {entry.part_id for entry in shown}
+            reserved = [(card.id, card.name) for card in (*session.cast, *session.supporting)]
+            reserved.extend((i, card.name) for i, card in made.items() if i not in visible_ids)
             dialog = MadeUpDialog(
                 shown,
                 lambda part_id: self._make_up_again(part_id, held, {**made, **dialog.characters()}),
                 self,
+                reserved=reserved,
             )
             self._backstory_dialog = dialog
             try:
@@ -342,7 +346,7 @@ class SwapWindow:
 
         @as_job
         def job():
-            result["made"] = session.make_up_part(part_id, held, player=player)
+            result["made"] = session.make_up_part(part_id, held, player=player, drafts=made)
 
         run_with_progress(
             self._dialog_parent(),

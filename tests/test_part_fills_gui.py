@@ -136,7 +136,7 @@ def test_starting_fills_one_part_described_and_makes_up_the_other(app, tmp_path:
         monkeypatch.setattr(window, "_write_backstories", backstories.append)
         asked = []
 
-        def make_up(part_id, held, player=None):
+        def make_up(part_id, held, player=None, drafts=None):
             asked.append((part_id, held))
             return parsed_reply(session, part_id)
 
@@ -237,7 +237,7 @@ def made_up_as(names):
 
     calls = []
 
-    def made_up(part_id, held, player=None):
+    def made_up(part_id, held, player=None, drafts=None):
         calls.append((part_id, player.name if player is not None else None))
         name = names.pop(0)
         return character_from_reply(
@@ -327,3 +327,24 @@ def test_a_part_the_plot_hides_is_made_up_but_not_shown(app, tmp_path, monkeypat
         assert "Mara Quill" in {c.name for c in window.session.cast}
     finally:
         window.close()
+
+
+def test_review_checks_other_drafts_and_reserved_names_before_accepting(app):
+    from sealedlore.gui.made_up_dialog import MadeUp
+    from sealedlore.models.character import Character
+
+    parts = [
+        MadeUp("a", "Player", Character(name="Ada")),
+        MadeUp("b", "Partner", Character(name="Ben")),
+    ]
+    dialog = MadeUpDialog(parts, None, reserved=[("hidden", "Cal")])
+    dialog.show()
+    second = dialog.boxes[1]
+    for name in (" ada ", "CAL", ""):
+        second.name.setText(name)
+        assert not dialog.go_on.isEnabled()
+        dialog.reject()
+        assert dialog.isVisible()
+    second.name.setText("Dee")
+    dialog.reject()
+    assert dialog.result() == QDialog.Accepted
