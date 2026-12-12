@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication, QDialog  # noqa: E402
 from sealedlore.engine.plot_file import read_plot_document  # noqa: E402
 from sealedlore.engine.plot_md import parse_plot_markdown  # noqa: E402
 from sealedlore.gui.describe_character import DescribeCharacterDialog  # noqa: E402
+from sealedlore.gui.made_up_dialog import MadeUpDialog  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.gui.plot_editor_pages import CharacterPage  # noqa: E402
 from sealedlore.gui.start_dialog import LEFT_TO_STORY, StartDialog  # noqa: E402
@@ -135,13 +136,19 @@ def test_starting_fills_one_part_described_and_makes_up_the_other(app, tmp_path:
         monkeypatch.setattr(window, "_write_backstories", backstories.append)
         asked = []
 
-        def make_up(part_id, held):
+        def make_up(part_id, held, player=None):
             asked.append((part_id, held))
             return parsed_reply(session, part_id)
 
         monkeypatch.setattr(session, "make_up_part", make_up)
         monkeypatch.setattr(session, "begin", lambda held: iter(()))
+        reviewed = []
+        monkeypatch.setattr(
+            MadeUpDialog, "exec", lambda dialog: reviewed.append(dialog.boxes) or QDialog.Accepted
+        )
         window.start_story()
+        # Shown before anyone took the part: only the one made up.
+        assert [box.made.heading for box in reviewed[0]] == ["Your partner"]
 
         names = {c.id: c.name for c in session.cast}
         assert names[survivor] == "Dax Holloway"
@@ -201,5 +208,122 @@ def test_failed_keep_uses_the_described_character_without_a_collection_link(
         card = window._describe_now("The survivor", None, window)
         assert card.name == "Dax Holloway" and card.collection is None
         assert window._collection_session().cast == []
+    finally:
+        window.close()
+
+
+def start_leaving_both(window, monkeypatch, review, made_up):
+    """Start the story with both parts left to the story; `review(dialog)`
+    answers the review, `made_up(part_id, held, player)` makes each up."""
+    session = window.session
+    survivor = next(c.id for c in session.cast if c.name == "The survivor")
+
+    def start(dialog) -> int:
+        dialog.play_as.setCurrentIndex(dialog.play_as.findData(survivor))
+        return StartDialog.Accepted
+
+    monkeypatch.setattr(StartDialog, "exec", start)
+    monkeypatch.setattr(window, "_write_backstories", lambda made: None)
+    monkeypatch.setattr(session, "make_up_part", made_up)
+    monkeypatch.setattr(session, "begin", lambda held: iter(()))
+    monkeypatch.setattr(MadeUpDialog, "exec", review)
+    window.start_story()
+    return survivor
+
+
+def made_up_as(names):
+    from sealedlore.engine.part_make_up import character_from_reply
+    from sealedlore.models.character import Character
+
+    calls = []
+
+    def made_up(part_id, held, player=None):
+        calls.append((part_id, player.name if player is not None else None))
+        name = names.pop(0)
+        return character_from_reply(
+            json.dumps({"name": name, "summary": f"{name}, made up."}), Character(name="part")
+        )
+
+    return made_up, calls
+
+
+def test_the_player_changes_a_made_up_name_and_the_story_takes_it(app, tmp_path, monkeypatch):
+    text = PLOT.replace(
+        "Someone the survivor will come to trust.",
+        "Someone the survivor will come to trust.\n\nYour partner keeps the fire going.",
+    )
+    story_bundle = bundle_from_scenario(parse_plot_markdown(text).scenario)
+    save_story_bundle(story_bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        window.open_story(story_bundle.story.id)
+        made_up, calls = made_up_as(["Dax Holloway", "Mara Quill"])
+
+        def review(dialog) -> int:
+            partner = next(b for b in dialog.boxes if b.made.heading == "Your partner")
+            partner.name.setText("Mara Fenn")
+            partner.description.setPlainText("A mechanic, grease to the elbows.")
+            return QDialog.Accepted
+
+        survivor = start_leaving_both(window, monkeypatch, review, made_up)
+        # The partner was made up for the player's character as made up.
+        assert calls == [(survivor, None), (calls[1][0], "Dax Holloway")]
+        cast = {c.name: c for c in window.session.cast}
+        assert "Mara Fenn" in cast and "Dax Holloway" in cast
+        assert cast["Mara Fenn"].full_description.startswith("A mechanic, grease")
+        assert cast["Mara Fenn"].origin == "model"
+    finally:
+        window.close()
+
+
+def test_make_up_another_replaces_the_box_and_closing_keeps_it(app, tmp_path, monkeypatch):
+    story_bundle = bundle_from_scenario(parse_plot_markdown(PLOT).scenario)
+    save_story_bundle(story_bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        window.open_story(story_bundle.story.id)
+        made_up, calls = made_up_as(["Dax Holloway", "Mara Quill", "Wren Castellanos"])
+
+        def review(dialog) -> int:
+            survivor_box = next(b for b in dialog.boxes if b.made.heading == "The survivor")
+            survivor_box.name.setText("Dax Ward")
+            partner = next(b for b in dialog.boxes if b.made.heading == "Your partner")
+            partner.another.click()
+            assert partner.name.text() == "Wren Castellanos"
+            dialog.reject()  # the close box keeps what the boxes hold
+            return QDialog.Accepted
+
+        start_leaving_both(window, monkeypatch, review, made_up)
+        # Made up again for the player's character as changed in the box.
+        assert calls[-1][1] == "Dax Ward"
+        names = {c.name for c in window.session.cast}
+        assert {"Dax Ward", "Wren Castellanos"} <= names and "Mara Quill" not in names
+    finally:
+        window.close()
+
+
+def test_a_part_the_plot_hides_is_made_up_but_not_shown(app, tmp_path, monkeypatch):
+    warlord = "## The warlord\n- role: storyteller"
+    text = PLOT.replace("- gender: female\n", "- gender: female\n- hidden: yes\n")
+    text = text.replace(warlord + "\n- hidden: yes", warlord)
+    text = text.replace("- brings: The warlord", "- brings: Your partner")
+    parsed = parse_plot_markdown(text)
+    assert parsed.ok, [p.message for p in parsed.problems if p.error]
+    story_bundle = bundle_from_scenario(parsed.scenario)
+    save_story_bundle(story_bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.config.show_plot_spoilers = False
+    try:
+        window.open_story(story_bundle.story.id)
+        made_up, _calls = made_up_as(["Dax Holloway", "Mara Quill"])
+        shown = []
+
+        def review(dialog) -> int:
+            shown.extend(box.made.heading for box in dialog.boxes)
+            return QDialog.Accepted
+
+        start_leaving_both(window, monkeypatch, review, made_up)
+        assert shown == ["The survivor"]
+        assert "Mara Quill" in {c.name for c in window.session.cast}
     finally:
         window.close()

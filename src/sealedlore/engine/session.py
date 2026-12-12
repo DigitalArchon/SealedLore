@@ -2201,18 +2201,27 @@ class StorySession(
             raise ValueError("the reply held no backstory")
         return draft
 
-    def make_up_part(self, original_id: str, player_id: str | None = None) -> Character:
+    def make_up_part(
+        self,
+        original_id: str,
+        player_id: str | None = None,
+        *,
+        player: Character | None = None,
+    ) -> Character:
         """Someone to play a part the player fills and left to the story
         (engine/part_make_up.py), made up by the authoring model from the
         part, the world and how the story opens, and `player_id`'s card when
         that is another part: a new character for `swap_in`, nothing changed
-        here. Raises ProviderError or ValueError."""
+        here. `player`: whom the player plays, made up and not in the story
+        yet (the player reviews whom the story made up before anyone takes
+        a part). Raises ProviderError or ValueError."""
         self._refuse_in_private("Making up a character")
         self._refuse_in_chat("Making up a character")
         if self.nodes:
             raise ValueError("A part is filled before the story begins, not after.")
         part = self._swapped_in(original_id)
-        player = next((c for c in self.cast if c.id == player_id), None) if player_id else None
+        if player is None and player_id:
+            player = next((c for c in self.cast if c.id == player_id), None)
         model = self.authoring_model
         request = ChatRequest(
             model=model,
@@ -2234,6 +2243,8 @@ class StorySession(
         if unfit:
             raise ValueError(f"the character wasn't whole: {unfit}")
         taken = [c.name for c in (*self.cast, *self.supporting) if c.id != part.id]
+        if player is not None and player.id != part.id:
+            taken.append(player.name)
         return character_from_reply(text, part, taken)
 
     def give_backstory(self, character_id: str, backstory: str) -> bool:

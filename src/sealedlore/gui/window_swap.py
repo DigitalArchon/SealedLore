@@ -15,6 +15,7 @@ from sealedlore.engine.card_link import kept_from_story
 from sealedlore.engine.swap import has_placeholders_for, swappable
 from sealedlore.gui import file_dialogs
 from sealedlore.gui.describe_character import DescribeCharacterDialog
+from sealedlore.gui.made_up_dialog import MadeUp, MadeUpDialog
 from sealedlore.gui.modal_job import run_with_progress
 from sealedlore.gui.start_dialog import swap_label
 from sealedlore.gui.swap_backstory_dialog import Part, SwapBackstoryDialog
@@ -257,53 +258,121 @@ class SwapWindow:
     def _make_up_parts(self, part_ids: list[str], held: str | None) -> list[str]:
         """Someone made up by the authoring model for each part the player
         fills and left to the story, the part they play first (a partner is
-        made up for them), each swapped in. What couldn't be made up, in
-        words; a Stop leaves the rest as written."""
+        made up for them); then shown to the player to change or make up
+        again (gui/made_up_dialog.py), a part the plot hides only with
+        spoilers; then each swapped in. What couldn't be made up, in words;
+        a Stop leaves the rest as written."""
         session = self.session
         notes: list[str] = []
-        order = sorted(part_ids, key=lambda part_id: part_id != held)
-        for part_id in order:
+        made: dict[str, Character] = {}
+        headings: dict[str, str] = {}
+        for part_id in sorted(part_ids, key=lambda part_id: part_id != held):
             card = next((c for c in (*session.cast, *session.supporting) if c.id == part_id), None)
             if card is None:
                 continue
-            shown = card.part or "a part" if card.plot_hidden else card.name
-            result: dict[str, object] = {}
-
-            @as_job
-            def job(part_id=part_id, result=result):
-                result["made"] = session.make_up_part(part_id, held)
-
-            run_with_progress(
-                self._dialog_parent(),
-                session,
-                f"{session.authoring_model} is making up someone to play {shown}…",
-                job,
-                result,
-                title=TITLE_MAKE_UP,
-            )
-            for usage in session.unreported_usage:
-                self.status_strip.add_cost(usage)
-            session.unreported_usage.clear()
-            self._refresh_story_cost()
-            if result.get("stopped") or result.get("let_go"):
-                notes.append(f"Stopped: {shown} is played as the story wrote the part.")
+            headings[part_id] = self._part_heading(card)
+            outcome = self._make_up_one(part_id, held, made)
+            if outcome is None:
+                notes.append(f"Stopped: {headings[part_id]} is played as the story wrote the part.")
                 break
-            made = result.get("made")
-            if not isinstance(made, Character):
+            if isinstance(outcome, str):
                 notes.append(
-                    f"Nobody was made up for {shown} ({result.get('error', 'no reply')}): the "
-                    "part is played as the story wrote it."
+                    f"Nobody was made up for {headings[part_id]} ({outcome}): the part is "
+                    "played as the story wrote it."
                 )
                 continue
+            made[part_id] = outcome
+        spoilers = self.config.show_plot_spoilers
+        shown = [
+            MadeUp(part_id, headings[part_id], card)
+            for part_id, card in made.items()
+            if spoilers or not self._part_hidden(part_id)
+        ]
+        if shown:
+            # Another for one part is made up for the others as the boxes
+            # hold them now (the player's own character as they changed it).
+            dialog = MadeUpDialog(
+                shown,
+                lambda part_id: self._make_up_again(part_id, held, {**made, **dialog.characters()}),
+                self,
+            )
+            self._backstory_dialog = dialog
             try:
-                session.swap_in(part_id, made)
+                dialog.exec()
+                made.update(dialog.characters())
+            finally:
+                self._backstory_dialog = None
+                dialog.deleteLater()
+        for part_id, character in made.items():
+            try:
+                session.swap_in(part_id, character)
             except (KeyError, ValueError) as exc:
-                notes.append(f"{made.name} couldn't take the part: {exc}")
+                notes.append(f"{character.name} couldn't take the part: {exc}")
         if part_ids:
             self._on_cast_changed()
             self.refresh_panels()
         self._refresh_story_cost()
         return notes
+
+    def _part_heading(self, card: Character) -> str:
+        """A part as the player may be told it: one the plot hides by its part."""
+        if card.plot_hidden and not self.config.show_plot_spoilers:
+            return card.part or "a part"
+        return card.name
+
+    def _part_hidden(self, part_id: str) -> bool:
+        session = self.session
+        card = next((c for c in (*session.cast, *session.supporting) if c.id == part_id), None)
+        return card is not None and card.plot_hidden
+
+    def _make_up_one(
+        self, part_id: str, held: str | None, made: dict[str, Character]
+    ) -> Character | str | None:
+        """Someone for one part, with a progress dialog and Stop: the
+        character, why there is none (the error's words), or None when
+        stopped. Whom the
+        player plays, made up already, is given as they now stand."""
+        session = self.session
+        player = None
+        if held is not None and held != part_id and held in made:
+            player = made[held].model_copy(update={"id": held})
+        card = next((c for c in (*session.cast, *session.supporting) if c.id == part_id), None)
+        heading = self._part_heading(card) if card is not None else "a part"
+        result: dict[str, object] = {}
+
+        @as_job
+        def job():
+            result["made"] = session.make_up_part(part_id, held, player=player)
+
+        run_with_progress(
+            self._dialog_parent(),
+            session,
+            f"{session.authoring_model} is making up someone to play {heading}…",
+            job,
+            result,
+            title=TITLE_MAKE_UP,
+        )
+        for usage in session.unreported_usage:
+            self.status_strip.add_cost(usage)
+        session.unreported_usage.clear()
+        self._refresh_story_cost()
+        if result.get("stopped") or result.get("let_go"):
+            return None
+        character = result.get("made")
+        if not isinstance(character, Character):
+            return str(result.get("error") or "no reply")
+        return character
+
+    def _make_up_again(
+        self, part_id: str, held: str | None, made: dict[str, Character]
+    ) -> Character | None:
+        """Make up another, from the review: said why when it failed (the
+        one made up before stays in the box)."""
+        outcome = self._make_up_one(part_id, held, made)
+        if isinstance(outcome, str):
+            self._warn_plain("Nobody else was made up", f"{outcome}. The one made up before stays.")
+            return None
+        return outcome
 
     def _swap_heading(self, record: Swap) -> str:
         """Who is in which part, as the player may be told it: a part the plot

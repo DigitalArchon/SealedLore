@@ -1515,9 +1515,13 @@ Some stories leave a part for you to fill (a plot file's `swap: ask`): the
 character you play, or a partner the story has you meet. Its row says **the
 story makes someone up** and its button is **Choose…**. Fill it as any part,
 or leave it: when you press Start, the AI makes someone up for it from the
-part, the world and the opening, with your own character in mind, and puts
-them in it (they are on the Cast board to read, like anyone else). **Leave to
-the story** takes back a choice.
+part, the world and the opening, with your own character in mind. Before
+the story begins you see whom it made up: change their name, whether they
+are a man or a woman, the line on who they are or their description, or
+press **Make up another**; **Go on** puts them in their parts as the boxes
+hold them, so a name you change is the one the story uses. A part the story
+keeps hidden is made up without being shown, unless you show the plot's
+spoilers. **Leave to the story** takes back a choice.
 
 Pressing **Start** puts your character in the part's place: their name,
 description, voice, pictures and looks, as a linked copy (see "Into a story"
