@@ -69,8 +69,24 @@ game once they are fun to play; this app stays focused on text based roleplay.
 - **Add from…** in the plot editor brings in characters from Your
   characters, entries from Lorebooks, and the cast, places and lore of other
   stories, as copies with their pictures.
-- Phone access runs tor 0.4.9.18 (the
-  [release notes](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1)
+- **Parts the player fills** (3.6.0b2): a plot can leave a part for the
+  player's own character, the one they play or a partner they meet (`swap:
+  ask`). At Start they choose one of their characters, bring in a card, or
+  **Describe them yourself…** with a name and a few lines; a part left to the
+  story is made up by the AI, and shown before the opening to change or
+  **Make up another**.
+- **Choose where you begin** (3.6.0b2): an opening of `location: one of …`
+  offers its places at Start (**Begin at**, each with its description); the
+  others are left out of that story for good, with every event that needed
+  them. In the plot editor, the Opening page lists what each start leaves
+  out, each event a link to its page.
+- **Link words to a character** (3.6.0b2): in the plot editor, select words
+  such as "your" or "the player" and right-click **Link to a character…**:
+  they are filled in for whoever plays the part, and the sentence is shown as
+  it will read.
+- Phone access runs tor 0.4.9.18 (the release notes for
+  [3.6.0b1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1)
+  and [3.6.0b2](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b2)
   list everything).
 
 What versions 2, 3 and 3.5 brought is in [CHANGELOG.md](CHANGELOG.md), and every
