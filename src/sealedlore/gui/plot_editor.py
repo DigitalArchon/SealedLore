@@ -1016,6 +1016,17 @@ class PlotEditorWindow(QMainWindow):
     def check_now(self) -> None:
         self._check_timer.stop()
         self.rendered, self.problems = check_plot_document(self.document)
+        opening = self._pages[OPENING]
+        # The importer already checked this choice, including the opening and world's words.
+        lines = [p.message for p in self.problems if p.where == (OPENING, 0, -1)]
+        opening.start_report.setText(
+            "\n".join(lines)
+            or (
+                "Fix the plot errors to check the starting places."
+                if any(p.error for p in self.problems)
+                else "This choice leaves out no known events."
+            )
+        )
         self.problem_list.clear()
         for problem in self.problems:
             where = describe_where(self.document, problem.where)

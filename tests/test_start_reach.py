@@ -156,12 +156,14 @@ def test_the_opening_page_shows_what_each_start_loses():
     from PySide6.QtWidgets import QApplication
 
     from sealedlore.engine.plot_file import read_plot_document
-    from sealedlore.gui.plot_editor_pages import OpeningPage
+    from sealedlore.gui.plot_editor import HEADER, OPENING, PlotEditorWindow
 
     _app = QApplication.instance() or QApplication([])
     document = read_plot_document(PLOT).document
-    page = OpeningPage()
-    page.load(document, document)
+    editor = PlotEditorWindow()
+    editor.load_document(document, path=None)
+    editor._select((HEADER, OPENING, -1))
+    page = editor.pages.currentWidget()
     assert "Beginning at The cabin: The barn burns can't happen" in page.start_report.text()
     assert page._form.isRowVisible(page.start_report)
     # Untick the farmhouse: nothing needs a start set aside any more but the stranger's way.
@@ -171,7 +173,14 @@ def test_the_opening_page_shows_what_each_start_loses():
         if page.starts.item(i).data(Qt.UserRole) == "The farmhouse"
     )
     item.setCheckState(Qt.Unchecked)
-    page._store()
+    editor.check_now()
     assert "The barn burns" not in page.start_report.text()
     page.choose_start.setChecked(False)
     assert not page._form.isRowVisible(page.start_report)
+
+
+def test_a_fact_cannot_unlock_itself_after_the_only_other_setter_is_lost():
+    text = PLOT.replace("## Ashes\n", "## Ashes\n- sets: barn = ash\n")
+    plot = parse_plot_markdown(text).scenario.plot
+    assert "Ashes" in {e.title for e in reach(plot, {"The farmhouse"}, facts=True).events}
+    assert "Ashes" not in {e.title for e in reach(plot, {"The cabin"}, facts=True).events}

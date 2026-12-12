@@ -80,15 +80,36 @@ def reach(
     out_ways: dict[tuple[str, int], str] = {}
     fact_defs = {fact.name: fact for fact in plot.facts}
 
-    def settable(name: str) -> set[str]:
-        values = {fact_defs[name].initial}
-        for event in plot.events:
-            if event.id in out:
-                continue
-            for index, way in enumerate(event.variants):
-                if (event.id, index) in out_ways:
+    def missing_fact(condition: Condition, values: dict[str, set[str]]) -> str | None:
+        fact = fact_defs.get(condition.fact)
+        if fact is None or fact.watched:
+            return None
+        possible = values[fact.name]
+        if condition.op == "=" and condition.value not in possible:
+            return f"needs {fact.name} = {condition.value}, which nothing left can set"
+        if condition.op == "!=" and possible == {condition.value}:
+            return f"needs {fact.name} other than {condition.value}, which nothing can change"
+        return None
+
+    def settable() -> dict[str, set[str]]:
+        # Start with what is true. An assignment cannot unlock its own prerequisite.
+        values = {name: {fact.initial} for name, fact in fact_defs.items()}
+        changed = True
+        while changed:
+            changed = False
+            for event in plot.events:
+                if event.id in out or any(missing_fact(c, values) for c in event.requires):
                     continue
-                values |= {a.value for a in way.sets if a.fact == name}
+                for index, way in enumerate(event.variants):
+                    if (event.id, index) in out_ways or any(
+                        missing_fact(c, values) for c in way.requires
+                    ):
+                        continue
+                    for assignment in way.sets:
+                        possible = values.get(assignment.fact)
+                        if possible is not None and assignment.value not in possible:
+                            possible.add(assignment.value)
+                            changed = True
         return values
 
     def blocked(condition: Condition) -> str | None:
@@ -100,16 +121,7 @@ def reach(
             )
         if condition.event_id is not None and condition.happened and condition.event_id in out:
             return f"needs {titles.get(condition.event_id, 'an event')} to have happened"
-        if facts and condition.fact and condition.fact in fact_defs:
-            fact = fact_defs[condition.fact]
-            if fact.watched:
-                return None
-            values = settable(fact.name)
-            if condition.op == "=" and condition.value not in values:
-                return f"needs {fact.name} = {condition.value}, which nothing left can set"
-            if condition.op == "!=" and values == {condition.value}:
-                return f"needs {fact.name} other than {condition.value}, which nothing can change"
-        return None
+        return missing_fact(condition, values) if facts else None
 
     def first_block(conditions) -> str | None:
         return next((why for c in conditions if (why := blocked(c))), None)
@@ -117,6 +129,7 @@ def reach(
     changed = True
     while changed:
         changed = False
+        values = settable() if facts else {}
         for event in plot.events:
             if event.id in out:
                 continue
