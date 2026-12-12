@@ -62,6 +62,19 @@ def _place_of(event: EventDef, way: EventVariant | None) -> str | None:
     return (way.place if way is not None else None) or event.place
 
 
+def _every_way(reasons: list[str]) -> str:
+    """Why every way an event can go is lost, said once: "happens at The
+    cabin or The farmhouse", else each reason ("…; it needs …")."""
+    unique = list(dict.fromkeys(reasons))
+    at = "happens at "
+    if all(reason.startswith(at) for reason in unique):
+        places = [reason[len(at) :] for reason in unique]
+        if len(places) == 1:
+            return at + places[0]
+        return at + ", ".join(places[:-1]) + " or " + places[-1]
+    return "; it ".join(unique)
+
+
 def reach(
     plot: Plot,
     excluded: set[str],
@@ -149,7 +162,7 @@ def reach(
                         changed = True
                 if all((event.id, i) in out_ways for i in range(len(event.variants))):
                     reasons = [out_ways[(event.id, i)] for i in range(len(event.variants))]
-                    why = "; ".join(dict.fromkeys(reasons))
+                    why = _every_way(reasons)
             if why is not None:
                 out[event.id] = why
                 changed = True
@@ -213,12 +226,34 @@ def without_start_places(plot: Plot | None, aside: set[str]) -> Plot | None:
 
 
 @dataclass(frozen=True)
+class ReportItem:
+    """One thing a start loses, said as `name` + `rest` ("The barn burns" +
+    " can't happen: …"), with what it is: an event (`way` None), one way an
+    event can go, or a hidden person or place (`hidden_id`). The plot
+    editor links `name` to the item to edit."""
+
+    name: str
+    rest: str
+    event_id: str | None = None
+    way: int | None = None
+    hidden_id: str | None = None
+
+    @property
+    def sentence(self) -> str:
+        return self.name + self.rest
+
+
+@dataclass(frozen=True)
 class StartReport:
-    """One offered start: what beginning there leaves out of the story, in
-    words, an item a sentence (empty: everything can still happen)."""
+    """One offered start: what beginning there leaves out of the story, an
+    item a sentence (empty: everything can still happen)."""
 
     title: str
-    lost: list[str]
+    items: list[ReportItem]
+
+    @property
+    def lost(self) -> list[str]:
+        return [item.sentence for item in self.items]
 
 
 def start_reports(
@@ -237,10 +272,18 @@ def start_reports(
         aside = {lore_id for lore_id, _title in starts if lore_id != chosen}
         excluded = {by_lore[i] for i in aside if i in by_lore}
         found = reach(plot, excluded, facts=True, hidden=hidden)
-        lost = [f"{item.title} can't happen: it {item.why}." for item in found.events]
-        lost += [f"{item.title} can't go that way: it {item.why}." for item in found.ways]
-        lost += [f"{hidden[i]} is never brought in." for i in found.never_brought]
-        reports.append(StartReport(title, lost))
+        items = [
+            ReportItem(item.title, f" can't happen: it {item.why}.", item.event_id)
+            for item in found.events
+        ]
+        items += [
+            ReportItem(item.title, f" can't go that way: it {item.why}.", item.event_id, item.way)
+            for item in found.ways
+        ]
+        items += [
+            ReportItem(hidden[i], " is never brought in.", hidden_id=i) for i in found.never_brought
+        ]
+        reports.append(StartReport(title, items))
     return reports
 
 

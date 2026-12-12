@@ -54,6 +54,7 @@ from sealedlore.models.plot_file import (
     PlotDocument,
     VariantDoc,
 )
+from sealedlore.models.scenario import Scenario
 from sealedlore.models.story import TONES
 
 # Where a line of the rendered file came from: a section, the item's index
@@ -112,6 +113,9 @@ class RenderedPlot:
     text: str
     # One entry per line, 0-based.
     owners: list[ItemRef | None] = field(default_factory=list)
+    # What the importer made of `text`, once `check_plot_document` has read
+    # it: the plot editor's Opening page links what each start leaves out.
+    scenario: Scenario | None = None
 
     def owner(self, line: int) -> ItemRef | None:
         """The item that wrote 1-based line `line`."""
@@ -780,6 +784,7 @@ def check_plot_document(document: PlotDocument) -> tuple[RenderedPlot, list[DocP
     rendered = render_plot_markdown(document)
     problems = _document_problems(document)
     parsed = parse_plot_markdown(rendered.text, fallback_title=document.title or "Untitled")
+    rendered.scenario = parsed.scenario
     for problem in parsed.problems:
         problems.append(DocProblem(rendered.owner(problem.line), problem.message, problem.error))
     errors = [p for p in problems if p.error]

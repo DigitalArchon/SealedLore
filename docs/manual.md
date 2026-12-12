@@ -1469,7 +1469,8 @@ places** offers the ticked places at Start, the first being the default.
 Under them, each start says what beginning there leaves out: the events that
 happen at, or need a visit to, a place not chosen, the events that need those
 to have happened, the ways an event can no longer go, the facts nothing left
-can set, and the hidden people and places nobody brings in any more. An
+can set, and the hidden people and places nobody brings in any more; click
+one to open its page (an event, the way it can go, the person or place). An
 opening or world that names one of the starts is pointed out too, since it
 holds only when the story begins there. The same notes come with the file
 when it is imported.

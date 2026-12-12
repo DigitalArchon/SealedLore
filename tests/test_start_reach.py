@@ -164,7 +164,9 @@ def test_the_opening_page_shows_what_each_start_loses():
     editor.load_document(document, path=None)
     editor._select((HEADER, OPENING, -1))
     page = editor.pages.currentWidget()
-    assert "Beginning at The cabin: The barn burns can't happen" in page.start_report.text()
+    shown = page.start_report.text()
+    assert "<b>Beginning at The cabin:</b>" in shown
+    assert ">The barn burns</a> can't happen: it happens at The farmhouse." in shown
     assert page._form.isRowVisible(page.start_report)
     # Untick the farmhouse: nothing needs a start set aside any more but the stranger's way.
     item = next(
@@ -184,3 +186,62 @@ def test_a_fact_cannot_unlock_itself_after_the_only_other_setter_is_lost():
     plot = parse_plot_markdown(text).scenario.plot
     assert "Ashes" in {e.title for e in reach(plot, {"The farmhouse"}, facts=True).events}
     assert "Ashes" not in {e.title for e in reach(plot, {"The cabin"}, facts=True).events}
+
+
+def test_a_lost_item_in_the_opening_report_opens_its_page():
+    pytest.importorskip("PySide6")
+    import re
+
+    from PySide6.QtWidgets import QApplication
+
+    from sealedlore.engine.plot_file import CHARACTER, EVENT, read_plot_document
+    from sealedlore.gui.plot_editor import HEADER, OPENING, PlotEditorWindow
+
+    _app = QApplication.instance() or QApplication([])
+    document = read_plot_document(PLOT).document
+    editor = PlotEditorWindow()
+    editor.load_document(document, path=None)
+    editor._select((HEADER, OPENING, -1))
+    report = editor.pages.currentWidget().start_report
+    links = dict(
+        (name, href) for href, name in re.findall(r'<a href="(\d+)">([^<]+)</a>', report.text())
+    )
+    events = [e.title for e in document.events]
+    report.linkActivated.emit(links["Smoke on the horizon"])
+    assert editor.current_ref() == (EVENT, events.index("Smoke on the horizon"), -1)
+    stranger = events.index("A stranger at the door")
+    way = [v.title for v in document.events[stranger].variants].index("At the cabin")
+    report.linkActivated.emit(links["A stranger at the door / At the cabin"])
+    assert editor.current_ref() == (EVENT, stranger, way)
+    report.linkActivated.emit(links["Kess"])
+    kess = [c.name for c in document.characters].index("Kess")
+    assert editor.current_ref() == (CHARACTER, kess, -1)
+
+
+def test_words_from_the_plot_are_shown_as_text_in_the_report():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from sealedlore.engine.plot_file import read_plot_document
+    from sealedlore.gui.plot_editor import HEADER, OPENING, PlotEditorWindow
+
+    _app = QApplication.instance() or QApplication([])
+    text = PLOT.replace("## The barn burns", "## The <b>barn</b> & burns").replace(
+        "requires: The barn burns happened", "requires: The <b>barn</b> & burns happened"
+    )
+    editor = PlotEditorWindow()
+    editor.load_document(read_plot_document(text).document, path=None)
+    editor._select((HEADER, OPENING, -1))
+    shown = editor.pages.currentWidget().start_report.text()
+    assert "The &lt;b&gt;barn&lt;/b&gt; &amp; burns</a>" in shown and "<b>barn</b>" not in shown
+
+
+def test_an_event_lost_every_way_says_it_once():
+    found = scenario()
+    lore = {e.id: e.title for e in found.lore}
+    starts = [(i, lore[i]) for i in found.start_places]
+    camp = next(r for r in start_reports(found.plot, starts, {}) if r.title == "The camp")
+    assert (
+        "A stranger at the door can't happen: it happens at The cabin or The farmhouse."
+        in camp.lost
+    )

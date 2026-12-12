@@ -34,6 +34,7 @@ its one writer. The story's pictures are shown from a copy of them
 
 from __future__ import annotations
 
+import html
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,7 +93,7 @@ from sealedlore.engine.plot_file import (
     read_plot_document,
     render_plot_markdown,
 )
-from sealedlore.engine.plot_md import PLOT_SUFFIX
+from sealedlore.engine.plot_md import PLOT_SUFFIX, start_overview
 from sealedlore.engine.story_plot import PictureReader, document_from_story
 from sealedlore.gui import file_dialogs, theme, user_files
 from sealedlore.gui.guides import (
@@ -388,6 +389,12 @@ class PlotEditorWindow(QMainWindow):
         characters = self._pages[CHARACTER]
         assert isinstance(characters, CharacterPage)
         characters.convert_requested.connect(self._convert_placeholders)
+        # What each start leaves out, each lost item a link to its page.
+        self._report_refs: list[ItemRef] = []
+        report = self._pages[OPENING].start_report
+        report.setTextFormat(Qt.RichText)
+        report.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+        report.linkActivated.connect(self._open_report_link)
 
         self.problem_list = QListWidget()
         self.problem_list.setObjectName("plotProblems")
@@ -1013,20 +1020,73 @@ class PlotEditorWindow(QMainWindow):
 
     # --- checking --------------------------------------------------------------------
 
-    def check_now(self) -> None:
-        self._check_timer.stop()
-        self.rendered, self.problems = check_plot_document(self.document)
-        opening = self._pages[OPENING]
-        # The importer already checked this choice, including the opening and world's words.
-        lines = [p.message for p in self.problems if p.where == (OPENING, 0, -1)]
-        opening.start_report.setText(
-            "\n".join(lines)
-            or (
-                "Fix the plot errors to check the starting places."
+    def _start_report(self) -> str:
+        """What each start leaves out, as the importer found it, its lost
+        events, ways and hidden people and places links to their pages
+        (`_report_refs`); the opening's other notes under it. Rich text:
+        every word from the plot escaped."""
+        scenario = self.rendered.scenario
+        overview = start_overview(scenario) if scenario is not None else None
+        said = set(overview.lines()) if overview is not None else set()
+        opening = (OPENING, 0, -1)
+        others = [p.message for p in self.problems if p.where == opening and p.message not in said]
+        self._report_refs = []
+        lines: list[str] = []
+        for report in overview.reports if overview is not None else []:
+            lines.append(f"<b>Beginning at {html.escape(report.title, quote=False)}:</b>")
+            for item in report.items:
+                name = html.escape(item.name, quote=False)
+                ref = self._report_ref(scenario, item)
+                if ref is not None:
+                    self._report_refs.append(ref)
+                    name = f'<a href="{len(self._report_refs) - 1}">{name}</a>'
+                lines.append(f"• {name}{html.escape(item.rest, quote=False)}")
+        named = overview.named if overview is not None else []
+        lines += [html.escape(message, quote=False) for message in (*named, *others)]
+        if not lines:
+            lines.append(
+                "Fix the plot's errors to check the starting places."
                 if any(p.error for p in self.problems)
                 else "This choice leaves out no known events."
             )
-        )
+        return "<br>".join(lines)
+
+    def _report_ref(self, scenario, item) -> ItemRef | None:
+        """The editor's item a lost item is about, by its name: the event
+        (or its way, when it has a title), the hidden character or place."""
+        if item.event_id is not None:
+            event = scenario.plot.event(item.event_id) if scenario.plot is not None else None
+            if event is None:
+                return None
+            events = self.document.events
+            index = next((i for i, doc in enumerate(events) if doc.title == event.title), None)
+            if index is None:
+                return None
+            if item.way is not None and event.variants[item.way].title:
+                title = event.variants[item.way].title
+                variants = self.document.events[index].variants
+                way = next((j for j, doc in enumerate(variants) if doc.title == title), None)
+                if way is not None:
+                    return (EVENT, index, way)
+            return (EVENT, index, -1)
+        for section, items in (
+            (CHARACTER, self.document.characters),
+            (PLACE, self.document.places),
+            (LORE, self.document.lore),
+        ):
+            for index, doc in enumerate(items):
+                if doc.name == item.name:
+                    return (section, index, -1)
+        return None
+
+    def _open_report_link(self, link: str) -> None:
+        if link.isdigit() and int(link) < len(self._report_refs):
+            self._select(self._report_refs[int(link)])
+
+    def check_now(self) -> None:
+        self._check_timer.stop()
+        self.rendered, self.problems = check_plot_document(self.document)
+        self._pages[OPENING].start_report.setText(self._start_report())
         self.problem_list.clear()
         for problem in self.problems:
             where = describe_where(self.document, problem.where)

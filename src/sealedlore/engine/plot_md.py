@@ -18,7 +18,7 @@ from sealedlore.engine.chronicle import time_of_day_minutes
 from sealedlore.engine.part_words import placeholder_problems
 from sealedlore.engine.picture_styles import read_style
 from sealedlore.engine.plot_lint import gendered_near, hidden_named
-from sealedlore.engine.start_reach import start_reports, starts_named
+from sealedlore.engine.start_reach import StartReport, start_reports, starts_named
 from sealedlore.engine.validators import name_forms
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
@@ -1605,30 +1605,46 @@ class _Parser:
         )
 
 
-def start_lines(scenario: Scenario) -> list[str]:
+@dataclass(frozen=True)
+class StartOverview:
+    """What a story's offered starts leave out (`reports`, a start each that
+    loses anything) and the sentences about an opening or world that names
+    a start (`named`)."""
+
+    reports: list[StartReport]
+    named: list[str]
+
+    def lines(self) -> list[str]:
+        lost = [f"Beginning at {report.title}: " + " ".join(report.lost) for report in self.reports]
+        return lost + self.named
+
+
+def start_overview(scenario: Scenario) -> StartOverview:
     """What each start a story offers leaves out (engine/start_reach.py),
     and an opening or world that names a start: true only when the story
-    begins there. A sentence each; none for a story with no choice."""
+    begins there. Empty for a story with no choice."""
     titles = {entry.id: entry.title for entry in scenario.lore}
     starts = [(i, titles[i]) for i in scenario.start_places if i in titles]
     if len(starts) < 2:
-        return []
+        return StartOverview([], [])
     hidden = {c.id: c.name for c in (*scenario.cast, *scenario.supporting) if c.plot_hidden}
     hidden |= {e.id: e.title for e in scenario.lore if e.plot_hidden}
-    lines = [
-        f"Beginning at {report.title}: " + " ".join(report.lost)
-        for report in start_reports(scenario.plot, starts, hidden)
-        if report.lost
-    ]
+    reports = [r for r in start_reports(scenario.plot, starts, hidden) if r.items]
+    named = []
     said = ((scenario.opening_text, "The opening"), (scenario.world_bible, "The world"))
     for text, where in said:
-        named = starts_named(text or "", [title for _id, title in starts])
-        if named:
-            lines.append(
-                f"{where} names {', '.join(named)}, a starting place the story may not "
+        found = starts_named(text or "", [title for _id, title in starts])
+        if found:
+            named.append(
+                f"{where} names {', '.join(found)}, a starting place the story may not "
                 "begin at: say it of whichever start the player chose, or leave it out."
             )
-    return lines
+    return StartOverview(reports, named)
+
+
+def start_lines(scenario: Scenario) -> list[str]:
+    """`start_overview` as sentences, the importer's notes."""
+    return start_overview(scenario).lines()
 
 
 def _first_sentence(text: str) -> str:
