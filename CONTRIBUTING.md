@@ -231,6 +231,9 @@ Help → About SealedLore shows the version and the data folder. A story's
 it; `crash.log` in the data folder holds only stack traces and is safe to
 send.
 
+A security problem goes privately, not in an issue: see
+[SECURITY.md](SECURITY.md).
+
 ## Licence and contributions
 
 SealedLore is licensed to everyone under the GNU Affero General Public

@@ -576,6 +576,8 @@ prove and what they don't, is in the manual:
   to word one.
 - [Building and checking the AppImage](docs/building.md).
 - [The changelog](CHANGELOG.md): what each version before 3.5 brought.
+- [Security policy](SECURITY.md): how to report a vulnerability privately, and
+  what counts as one.
 - [Contributing](CONTRIBUTING.md): setting up, running the tests, and how
   the project works.
 
