@@ -34,3 +34,22 @@ def test_betas_and_release_candidates_are_published_as_pre_releases():
     assert '"${prerelease[@]}"' in workflow.split("gh release create", 1)[1].split("\n\n", 1)[0]
     build = (ROOT / "packaging/appimage/build.sh").read_text(encoding="utf-8")
     assert "|latest|" in build
+
+
+def test_installing_from_source_takes_this_release_not_master():
+    """The source instructions cloned master and updated with `git pull` (and
+    Windows' downloaded master's ZIP): someone installing a stable release
+    got whatever master held that day."""
+    import tomllib
+
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "version"
+    ]
+    for name in ("README.md", "docs/manual.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        clones = re.findall(r"^git clone .*$", text, re.M)
+        assert clones, name
+        for line in clones:
+            assert f"--branch v{version} " in line, f"{name}: {line}"
+        assert "git pull" not in text, name
+        assert "Download ZIP" not in text, name

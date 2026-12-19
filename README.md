@@ -367,7 +367,7 @@ X11 libraries Qt needs. Install them first:
 Then:
 
 ```bash
-git clone https://github.com/DigitalArchon/SealedLore && cd SealedLore
+git clone --branch v3.6.0b2 https://github.com/DigitalArchon/SealedLore && cd SealedLore
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
@@ -390,7 +390,7 @@ winget install -e --id Git.Git --source winget --accept-source-agreements --acce
 ```
 
 ```powershell
-git clone https://github.com/DigitalArchon/SealedLore
+git clone --branch v3.6.0b2 https://github.com/DigitalArchon/SealedLore
 cd SealedLore
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -e .

@@ -194,15 +194,18 @@ desktop, the X11 libraries Qt draws its windows with. Install them first
 Then:
 
 ```bash
-git clone https://github.com/DigitalArchon/SealedLore && cd SealedLore
+git clone --branch v3.6.0b2 https://github.com/DigitalArchon/SealedLore && cd SealedLore
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 sealedlore-gui
 ```
 
-To update, run `git pull` and `pip install -e .` again in that folder. Your
-stories are kept in the data folder, not here, so updating never touches them.
+That is this release, as the AppImage is (master is where the next one is
+made). To update to a newer release, run `git fetch --tags`, then `git
+checkout` its tag (the releases page lists them: `git checkout v3.7.0`, say)
+and `pip install -e .` again in that folder. Your stories are kept in the data
+folder, not here, so updating never touches them.
 
 #### System packages
 
@@ -315,8 +318,8 @@ rights.
      doesn't ask for an administrator's password);
    - leave "Add python.exe to PATH" as it is;
    - click **Install Now**, and **Close** when it says it was successful.
-3. Go to <https://github.com/DigitalArchon/SealedLore>, click the green
-   **Code** button, and click **Download ZIP**.
+3. Go to <https://github.com/DigitalArchon/SealedLore/releases/latest> and,
+   under **Assets**, click **Source code (zip)**.
 4. Open your **Downloads** folder, right-click the ZIP file, choose
    **Extract All**, and click **Extract**.
 5. Close PowerShell and open it again (see above). Then go to Step 2,
@@ -333,7 +336,7 @@ warns at every start when that has happened, and says where they are.
 **With Git** (the quick way above). Paste these two lines:
 
 ```powershell
-git clone https://github.com/DigitalArchon/SealedLore
+git clone --branch v3.6.0b2 https://github.com/DigitalArchon/SealedLore
 cd SealedLore
 ```
 
@@ -382,11 +385,13 @@ PowerShell again until you update.
 Your stories are not kept in the SealedLore folder (they are in
 `%LOCALAPPDATA%\SealedLore`), so updating never touches them.
 
-- **With Git:** open PowerShell and paste these three lines:
+- **With Git:** open PowerShell and paste these lines, with the new
+  release's tag (the releases page lists them) in place of `v3.7.0`:
 
   ```powershell
   cd SealedLore
-  git pull
+  git fetch --tags
+  git checkout v3.7.0
   .venv\Scripts\python -m pip install -e .
   ```
 
