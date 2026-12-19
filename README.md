@@ -5,14 +5,19 @@ in an open world, with a number of particularly useful features.
 
 ![The start page: five sample stories, each with its picture and a line on what it is, and below them the ways to start a story of your own and Your characters](docs/screenshots/start-page.webp)
 
-*Beta.* This application has been tested extensively both through
-automation and manually by the developer. It is however still in early
-public testing, so expect bugs, and there are no guarantees that everything
-works as intended. Bug reports and pull requests are welcome; see
-[CONTRIBUTING.md](CONTRIBUTING.md). Free software under the AGPL (see
-[Licence](#licence)).
+> [!NOTE]
+> Everything you write, and the story it belongs to, is sent to the model
+> endpoints you choose, and can be read there unless the model is a private
+> one (see [Privacy](#privacy)). Stories are written by language models,
+> which can be wrong or contradict themselves, even when they sound sure. A
+> pay-as-you-go provider charges for every call: set a spending limit with
+> yours.
 
-## Beta Features Status
+Free software under the AGPL (see [Licence](#licence)). Bug reports and pull
+requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md), and report a
+security problem privately as [SECURITY.md](SECURITY.md) says.
+
+## What is settled and what is still a trial
 
 Simple Chat is complete, and the most settled part of the app. While simple
 by design, it offers features useful to basic roleplay chat: auto
