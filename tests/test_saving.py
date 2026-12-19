@@ -486,3 +486,81 @@ def test_a_record_after_a_torn_last_line_starts_a_line_of_its_own(tmp_path):
     since, _start, _end = read_api_log_since(bundle.story.id, offset, root=tmp_path)
     assert [entry["id"] for entry in since] == ["two", "three"]
     assert log.read_bytes().count(b"\n\n") == 0  # no blank line where nothing was torn
+
+
+# --- nodes.json lost or damaged beside a readable backup -------------------------
+
+
+def _saved_twice(tmp_path):
+    """A story saved after three messages and again after a fourth: its
+    backup holds the three."""
+    nodes = chain(4)
+    bundle = bundle_of(nodes[:3])
+    save_story_bundle(bundle, root=tmp_path)
+    bundle.nodes.append(nodes[3])
+    bundle.story.active_leaf_id = nodes[3].id
+    save_story_bundle(bundle, root=tmp_path)
+    return bundle, story_dir(bundle.story.id, tmp_path)
+
+
+def _turn_saved(bundle, root, number):
+    node = Node(kind="user", speaker_id="char-1", content=f"later {number}")
+    link_child(next(n for n in bundle.nodes if n.id == bundle.story.active_leaf_id), node)
+    bundle.nodes.append(node)
+    bundle.story.active_leaf_id = node.id
+    save_story_bundle(bundle, root=root)
+
+
+def test_a_missing_nodes_json_beside_its_backup_opens_from_the_backup_and_keeps_it(tmp_path):
+    """Read as no messages, a story whose nodes.json a restore had left out
+    opened empty, at its start, and its next two saves put that over the
+    backup: every message was gone."""
+    bundle, directory = _saved_twice(tmp_path)
+    (directory / "nodes.json").unlink()
+
+    loaded = load_story_bundle(bundle.story.id, root=tmp_path)
+    assert [n.content for n in loaded.nodes] == ["message 0", "message 1", "message 2"]
+    assert any("nodes.json is missing" in notice for notice in loaded.notices)
+
+    for number in (1, 2):
+        _turn_saved(loaded, tmp_path, number)
+    again = load_story_bundle(bundle.story.id, root=tmp_path)
+    assert [n.content for n in again.nodes][:3] == ["message 0", "message 1", "message 2"]
+    assert [n.content for n in again.nodes][-2:] == ["later 1", "later 2"]
+    assert again.story.active_leaf_id == again.nodes[-1].id
+    backup = json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))
+    assert len(backup) == 4  # a save behind, never empty
+
+
+def test_a_save_cut_short_after_a_recovery_still_leaves_a_readable_copy(tmp_path, monkeypatch):
+    """The first save after nodes.json was read from its backup kept the
+    unreadable nodes.json as the backup, over the readable one, before
+    replacing it: cut short there, neither file could be read."""
+    from sealedlore.storage import folder_lock
+
+    bundle, directory = _saved_twice(tmp_path)
+    (directory / "nodes.json").write_text("[{torn", encoding="utf-8")
+    lock = folder_lock.hold(tmp_path)
+    try:
+        loaded = load_story_bundle(bundle.story.id, root=tmp_path)
+        assert len(loaded.nodes) == 3
+        assert (directory / "nodes.json.broken").read_text(encoding="utf-8") == "[{torn"
+
+        real = atomic.replace
+
+        def cut_short(source, target):
+            if Path(target).name == "nodes.json":
+                raise OSError("the computer stopped")
+            real(source, target)
+
+        monkeypatch.setattr(atomic, "replace", cut_short)
+        try:
+            _turn_saved(loaded, tmp_path, 1)
+        except OSError:
+            pass
+        monkeypatch.setattr(atomic, "replace", real)
+
+        reopened = load_story_bundle(bundle.story.id, root=tmp_path)
+        assert [n.content for n in reopened.nodes] == ["message 0", "message 1", "message 2"]
+    finally:
+        lock.release()

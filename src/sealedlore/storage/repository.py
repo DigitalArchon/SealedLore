@@ -754,20 +754,7 @@ def load_story_bundle(
         sweep_temps(directory)
 
     notices: list[str] = []
-    try:
-        nodes = [Node.model_validate(n) for n in read_json(directory / "nodes.json", [])]
-    except ValueError as exc:
-        # nodes.json is rewritten on every turn, and is the one file with a
-        # backup: the previous save stands in, and the author is told.
-        backup = directory / "nodes.json.bak"
-        if not backup.exists():
-            raise
-        nodes = [Node.model_validate(n) for n in read_json(backup, [])]
-        reason = str(exc).splitlines()[0][:120]
-        notices.append(
-            f"nodes.json couldn't be read ({reason}); the messages come from its backup, "
-            "which may be a save behind."
-        )
+    nodes = _read_nodes(directory, notices, ours=folder_lock.held(root))
 
     story = Story.model_validate(story_data)
     if story.id != story_id:
@@ -801,6 +788,52 @@ def load_story_bundle(
             Recollection.model_validate(m) for m in read_json(directory / "memories.json", [])
         ],
     )
+
+
+def _read_nodes(directory: Path, notices: list[str], *, ours: bool) -> list[Node]:
+    """The story's messages: nodes.json, else its backup, and the author told.
+
+    nodes.json is rewritten on every turn, and is the one file with a backup.
+    The backup stands in when nodes.json can't be read, and also when it is
+    missing beside one (a restore or copy that left it out, a file deleted by
+    hand): read as no messages at all, such a story opened empty, and its next
+    two saves put that emptiness over the backup too.
+
+    A nodes.json that can't be read is set aside (`nodes.json.broken`, as
+    config.json's is) and taken away when this process holds the folder (`ours`):
+    left where it was, the first save kept it as the backup, over the readable
+    one, and a save cut short there left no readable copy at all."""
+    primary = directory / "nodes.json"
+    backup = directory / "nodes.json.bak"
+    try:
+        raw = read_json(primary)
+        if raw is not None:
+            return [Node.model_validate(n) for n in raw]
+        if not backup.exists():
+            return []
+        said = "nodes.json is missing"
+    except ValueError as exc:
+        if not backup.exists():
+            raise
+        said = f"nodes.json couldn't be read ({str(exc).splitlines()[0][:120]})"
+        if ours:
+            said += _take_away(primary)
+    nodes = [Node.model_validate(n) for n in read_json(backup, [])]
+    notices.append(f"{said}; the messages come from its backup, which may be a save behind.")
+    return nodes
+
+
+def _take_away(path: Path) -> str:
+    """Set `path` aside and remove it, for `_read_nodes`; what to tell the
+    author of it. Removed only once its copy is written."""
+    try:
+        aside = _set_aside(path, path.read_bytes())
+        if aside is None:
+            return ""
+        path.unlink()
+    except OSError:
+        return ""
+    return f", and is kept as {aside.name}"
 
 
 def _repair_leaf(story: Story, nodes: list[Node], directory: Path, notices: list[str]) -> None:
