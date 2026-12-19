@@ -28,7 +28,9 @@ from sealedlore.providers.tee import is_private_mode, is_tee
 RELAY_MODELS_PATH = "/api/v1/private/tinfoil/models"
 # nano-gpt's published Private Mode markup (the proxy's README, Sept 2026).
 MARKUP = 1.05
-PRIVATE_HOSTS = frozenset({"nano-gpt.com"})
+# NanoGPT's API answers at both: its own proxy's default is api.nano-gpt.com
+# since 0.2.33 (Dec 2026), and nano-gpt.com is the one for IPv6-only networks.
+PRIVATE_HOSTS = frozenset({"nano-gpt.com", "api.nano-gpt.com"})
 _PRICE_FIELDS = (
     "prompt",
     "completion",

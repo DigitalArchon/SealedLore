@@ -1083,6 +1083,22 @@ def test_a_private_model_on_another_endpoint_is_refused_before_anything_is_sent(
     assert asked == [] and fake.wire == []
 
 
+@pytest.mark.parametrize("host", ["nano-gpt.com", "api.nano-gpt.com"])
+def test_both_of_nanogpts_addresses_offer_private_mode(host):
+    """NanoGPT's own proxy defaults to api.nano-gpt.com since 0.2.33: an
+    endpoint at that address was refused every private/ model, though its
+    relay is there too."""
+    from sealedlore.providers import make_chat_provider
+
+    base = f"https://{host}/api/v1"
+    assert _private_mode.not_nanogpt(base) is None
+    provider = make_chat_provider(
+        ProviderConfig(name="nano", base_url=base, api_key="k", model="private/glm-5-3")
+    )
+    assert isinstance(provider, PrivateModeProvider)
+    assert provider.relay == f"https://{host}/api/v1/private/tinfoil"
+
+
 def test_a_password_in_the_address_never_goes_to_the_relay(fake):
     """httpx (and requests, in Tinfoil's SDK) send a user name and password
     written into an address as Basic credentials, over the key's header: the
