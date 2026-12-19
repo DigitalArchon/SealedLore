@@ -467,7 +467,9 @@ paying is more private. The free tier takes at most 32,768 tokens a
 request, so give each story played on it a context budget of 28,000 or less
 (Settings → Context, with the story open), or its requests are refused once
 the story grows; Kitani says only "Free tier limit reached" then, the same as
-when the day's requests are used up, and SealedLore says which it may be. A
+when the day's requests are used up, and SealedLore says which it may be and
+offers to lower the story's budget to 28,000 (leave it if your account is a
+paid one). A
 turn takes about four requests (the passage, then the scene read, and in a
 story with a plot the clock read and often the plot's director), so 400 a day
 is about a hundred turns; the free tier also takes at most 20 requests a

@@ -435,7 +435,8 @@ Windows offers weaker privacy on the machine itself (see
    that run them can read what you send), and on the free tier Kitani first
    sends each request to OpenAI for a content check, so paying is more
    private. The free tier takes 32,768 tokens a request, so give a story on it
-   a context budget of 28,000 or less (Settings → Context). Settings →
+   a context budget of 28,000 or less (Settings → Context; when the free tier
+   refuses a request, SealedLore offers to set it). Settings →
    Endpoints → Add Kitani fills in its address. Until an endpoint, key and story model are set, the window's start
    screen walks through these steps, with **Set up NanoGPT…** and **Set up
    Kitani…** to begin with either.

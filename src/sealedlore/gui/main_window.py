@@ -182,6 +182,7 @@ from sealedlore.ids import utc_now_iso
 from sealedlore.models.authoring import SettingsChange, SettingsReview
 from sealedlore.models.character import Character
 from sealedlore.models.config import (
+    KITANI_FREE_BUDGET,
     RECOMMENDED_TEXT_MODELS,
     Config,
     model_label,
@@ -203,6 +204,7 @@ from sealedlore.providers.local_embeddings import make_embeddings
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.model_hosts import Host
 from sealedlore.providers.privacy import PRIVACY_LEVELS, Privacy, level_line, privacy_of
+from sealedlore.providers.streaming import FINAL_REFUSALS
 from sealedlore.storage import disk, keychain
 from sealedlore.storage.archive import (
     ARCHIVE_FORMAT,
@@ -4478,8 +4480,52 @@ class MainWindow(
             # an answer" from then on. The phone is told by its own events.
             self._keep_phone_failure(title, failed)
             return
+        if self._offer_free_tier_budget(title, failed):
+            return
         # The message can carry the endpoint's own words; never render it as HTML.
         self._warn_plain(title, failed)
+
+    def _offer_free_tier_budget(self, title: str, failed: str) -> bool:
+        """Kitani's free tier refused a request that may have been too large
+        for it: offer to lower the story's context budget to what it takes, in
+        the failure's own dialog. Every story starts at a budget twice that,
+        and the message alone left the change to be found under Settings. Not
+        set for every story on Kitani: a paid account takes more. Whether it
+        was asked (True) or there was nothing to offer."""
+        session = self.session
+        if (
+            session is None
+            or self.in_private
+            or FINAL_REFUSALS["free_tier_limit"] not in failed
+            or session.story.defaults.context_token_budget <= KITANI_FREE_BUDGET
+        ):
+            return False
+        budget = session.story.defaults.context_token_budget
+        box = QMessageBox(
+            QMessageBox.Warning,
+            title,
+            f"{failed}\n\nThis {'chat' if self.in_chat else 'story'} has a context budget of "
+            f"{budget:,} tokens. Lower it to {KITANI_FREE_BUDGET:,}, which the free tier takes? "
+            "Leave it if your Kitani account is a paid one, or if today's free requests are "
+            "what ran out.",
+            QMessageBox.NoButton,
+            self._dialog_parent(),
+        )
+        box.setTextFormat(Qt.PlainText)
+        lower = box.addButton(f"Lower to {KITANI_FREE_BUDGET:,}", QMessageBox.AcceptRole)
+        box.addButton("Leave it", QMessageBox.RejectRole)
+        box.setDefaultButton(lower)
+        box.exec()
+        if box.clickedButton() is not lower or self.session is not session:
+            return True
+        session.story.defaults.context_token_budget = KITANI_FREE_BUDGET
+        session.save()
+        self._refresh_over_budget()
+        self.refresh_inspector()
+        self.statusBar().showMessage(
+            f"The context budget is now {KITANI_FREE_BUDGET:,} tokens (Settings → Context).", 8000
+        )
+        return True
 
     def _keep_phone_failure(self, title: str, failed: str) -> None:
         """What failed, kept under the story's latest message (`NodeMeta.notes`,
