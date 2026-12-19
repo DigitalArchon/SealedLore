@@ -31,6 +31,10 @@ def png() -> bytes:
     )
 
 
+# A turn holding this is refused as Kitani's free tier refuses one.
+FREE_TIER_TEST = "KITANI-FREE-TIER-TEST"
+
+
 def text_of(messages) -> str:
     out = []
     for m in messages:
@@ -144,6 +148,25 @@ def reply_for(body) -> str:
                 }
             )
         return json.dumps({"entries": entries})
+    if '{"name": "their full name", "gender": "male" or "female"' in text:
+        # Someone made up for a part the player left to the story
+        # (swap.make_up): the first of these names the story hasn't taken.
+        taken = re.search(r"^Names already in the story: (.*)$", text, re.M)
+        taken = taken.group(1).casefold() if taken else ""
+        name = next(
+            (n for n in ("Wren Calder", "Ash Morrow", "Tamsin Vale") if n.casefold() not in taken),
+            "Tamsin Vale",
+        )
+        return json.dumps(
+            {
+                "name": name,
+                "gender": "female",
+                "summary": f"A drover caught on the wrong side of the pass. ({TAG})",
+                "description": "Weathered, quick with a knife, slow to trust.",
+                "personality": "Patient until she isn't.",
+                "voice": "Few words, all of them plain.",
+            }
+        )
     if '{"people": [' in text and '"starts"' in text:
         return json.dumps({"people": []})
     if '"lore_new": [{"title"' in text:
@@ -302,6 +325,19 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         if self.path.startswith("/v1/chat/completions"):
+            if FREE_TIER_TEST in text_of(body.get("messages", [])[-1:]):
+                # Kitani's free tier refusing a request (providers/streaming.py
+                # FINAL_REFUSALS), for a turn that asks for it.
+                return self._json(
+                    429,
+                    {
+                        "error": {
+                            "message": "Free tier limit reached",
+                            "type": "free_tier_limit",
+                            "code": "free_tier_limit",
+                        }
+                    },
+                )
             text = reply_for(body)
             kind = "json" if text[:1] in "{[" else "prose"
             tail = text_of(body.get("messages", []))[-90:]
