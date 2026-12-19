@@ -318,8 +318,9 @@ rights.
      doesn't ask for an administrator's password);
    - leave "Add python.exe to PATH" as it is;
    - click **Install Now**, and **Close** when it says it was successful.
-3. Go to <https://github.com/DigitalArchon/SealedLore/releases/latest> and,
-   under **Assets**, click **Source code (zip)**.
+3. Go to <https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b2>
+   (this release; the releases page lists newer ones) and, under **Assets**,
+   click **Source code (zip)**.
 4. Open your **Downloads** folder, right-click the ZIP file, choose
    **Extract All**, and click **Extract**.
 5. Close PowerShell and open it again (see above). Then go to Step 2,

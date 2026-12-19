@@ -39,7 +39,8 @@ def test_betas_and_release_candidates_are_published_as_pre_releases():
 def test_installing_from_source_takes_this_release_not_master():
     """The source instructions cloned master and updated with `git pull` (and
     Windows' downloaded master's ZIP): someone installing a stable release
-    got whatever master held that day."""
+    got whatever master held that day. The ZIP was then the "latest" release's,
+    which for a beta or release candidate (a pre-release) is an older one."""
     import tomllib
 
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
@@ -53,3 +54,6 @@ def test_installing_from_source_takes_this_release_not_master():
             assert f"--branch v{version} " in line, f"{name}: {line}"
         assert "git pull" not in text, name
         assert "Download ZIP" not in text, name
+        assert "/releases/latest" not in text, name
+    manual = (ROOT / "docs/manual.md").read_text(encoding="utf-8")
+    assert f"/releases/tag/v{version}>" in manual, "Windows' source zip isn't this release's"
