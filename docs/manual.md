@@ -3730,9 +3730,11 @@ The default is Seedance 2.5 at 480p for 5 seconds with sound, on NanoGPT
 ($0.90 when this was written). **Settings → Video** also takes another
 service's address: OpenRouter's video API (`https://openrouter.ai/api/v1`) and
 WaveSpeed (`https://api.wavespeed.ai/api/v3`, which quotes each request
-itself) are supported. OpenRouter's list and the quotes were checked live in
-November 2026, but no video has been made through it yet (the account tried
-had zero data retention on, which no video provider there met).
+itself). Both are preliminary. OpenRouter's list and its quotes were checked
+live in November 2026, but no video has been made through it yet (the account
+tried had zero data retention on, which no video provider there met).
+WaveSpeed, for pictures and video alike, is built from its documentation and
+has not yet been tried with an account.
 
 ## Private scenes
 

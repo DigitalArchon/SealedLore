@@ -1025,7 +1025,8 @@ MEDIA_API_LABELS: dict[str, str] = {
     "nanogpt": "NanoGPT",
     "openai": "OpenAI-compatible",
     "openrouter": "OpenRouter",
-    "wavespeed": "WaveSpeed",
+    # Built from WaveSpeed's documentation and never yet run with an account.
+    "wavespeed": "WaveSpeed (preliminary)",
     "comfyui": "ComfyUI (your own)",
     "a1111": "AUTOMATIC1111 / Forge (your own)",
 }

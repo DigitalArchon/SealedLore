@@ -232,7 +232,8 @@ starting or ending on one of your pictures. Video costs far more than
 pictures, so it is off until you give it an API key of its own (Settings →
 Video), and every video shows its price and waits for you to accept it.
 Pictures and video can each use a different service from chat (NanoGPT,
-OpenRouter, WaveSpeed, or anything OpenAI-compatible).
+OpenRouter, anything OpenAI-compatible, or WaveSpeed, which is preliminary:
+built from its documentation and not yet tried with an account).
 
 ### Simple chat
 

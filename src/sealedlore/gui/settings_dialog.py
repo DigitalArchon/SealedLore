@@ -2913,7 +2913,8 @@ class SettingsDialog(QDialog):
         api.setCurrentIndex(max(0, api.findData(endpoint.api)))
         api.setToolTip(
             "Which service the address is. From the address knows NanoGPT, OpenRouter "
-            "and WaveSpeed; anything else is taken as OpenAI-compatible."
+            "and WaveSpeed; anything else is taken as OpenAI-compatible. WaveSpeed is "
+            "preliminary: built from its documentation, not yet tried with an account."
             + (
                 " ComfyUI and AUTOMATIC1111 / Forge draw on a server of your own."
                 if pictures
