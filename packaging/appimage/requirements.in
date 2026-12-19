@@ -43,8 +43,8 @@ huggingface-hub==2.4.0
 # ECC Root CA - G3, whose eMudhra intermediates had recoverable keys (Oct
 # 2026); the floor keeps a relock from standing still on an older one. Pinned
 # by hash below like everything else. The AppImage prefers the host's own CA
-# store (AppRun) and falls back to this.
-certifi>=2026.10.19
+# store (AppRun) and falls back to this. 2026.11.20, the bundle of Dec 2026.
+certifi>=2026.11.20
 # Floors past advisories, which a relock otherwise never crosses (uv keeps
 # what the lock pins; lock.sh's UPGRADE=1 re-resolves everything). pyasn1,
 # which tinfoil and sigstore decode attestation certificates' extensions
@@ -57,3 +57,9 @@ certifi>=2026.10.19
 pyasn1>=0.6.5
 dnspython>=2.9.0
 cryptography>=50.0.2
+# urllib3, under requests (Tinfoil's attestation fetch) and Sigstore's TUF
+# update: 2.8.1 fixes proxy headers sent on through a tunnel's redirect,
+# repeated multi-member gzip, negative chunk sizes and a Brotli loop
+# (GHSA-rhw4-jf8v-p749, GHSA-8qhf-47q9-4g2j, GHSA-3964-798m-7ccq,
+# GHSA-c576-wqhc-7pm8; Dec 2026).
+urllib3>=2.8.1

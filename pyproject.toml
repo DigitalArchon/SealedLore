@@ -60,12 +60,13 @@ dependencies = [
     "tokenizers==0.23.3",
     # Floors, as the AppImage's requirements.in sets them, for a source install
     # too: certifi without the eMudhra root (emSign ECC Root CA - G3, Oct 2026);
-    # cryptography (the TEE checks use it), pyasn1 and dnspython past their
-    # advisories (packaging/appimage/requirements.in says which).
-    "certifi>=2026.10.19",
+    # cryptography (the TEE checks use it), pyasn1, dnspython and urllib3 past
+    # their advisories (packaging/appimage/requirements.in says which).
+    "certifi>=2026.11.20",
     "cryptography>=50.0.2",
     "pyasn1>=0.6.5",
     "dnspython>=2.9.0",
+    "urllib3>=2.8.1",
 ]
 
 [project.urls]

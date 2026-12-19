@@ -120,7 +120,8 @@ def _locked() -> dict[str, str]:
 def test_the_lock_meets_every_floor_the_in_file_sets():
     """A relock keeps what the lock already pins, so a floor set for an advisory
     (certifi's root; pyasn1's and dnspython's denials of service; cryptography's
-    50.0.2, the other apps' version) is only as good as the relock after it."""
+    50.0.2, the other apps' version; urllib3 2.8.1's four fixes) is only as good
+    as the relock after it."""
     floors = re.findall(
         r"^([A-Za-z0-9_.-]+)>=([0-9.]+)$",
         (APPIMAGE / "requirements.in").read_text(encoding="utf-8"),
@@ -128,7 +129,8 @@ def test_the_lock_meets_every_floor_the_in_file_sets():
     )
     named = dict(floors)
     assert named["pyasn1"] == "0.6.5" and named["dnspython"] == "2.9.0"
-    assert named["cryptography"] == "50.0.2" and named["certifi"] == "2026.10.19"
+    assert named["cryptography"] == "50.0.2" and named["certifi"] == "2026.11.20"
+    assert named["urllib3"] == "2.8.1"
     locked = _locked()
     for name, floor in floors:
         version = locked[re.sub(r"[-_.]+", "-", name).lower()]
