@@ -40,7 +40,8 @@ def opening_note(story: Story) -> str:
 SWAP_LEAD = (
     "Put one of your own characters in a part: the story follows them instead, with "
     "everything it has in store for the part. Once you press Start you can give each a "
-    "backstory for this story."
+    "backstory for this story. This is a trial: how well a story plays with someone it "
+    "wasn't written for isn't known yet."
 )
 AS_WRITTEN = "as written"
 BEGIN_AT_TIP = (
@@ -249,7 +250,7 @@ class StartDialog(QDialog):
         box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         column = QVBoxLayout(box)
         column.setContentsMargins(0, 4, 0, 4)
-        column.addWidget(QLabel("Play it with your own characters"))
+        column.addWidget(QLabel("Play it with your own characters (a trial)"))
         lead = QLabel(SWAP_LEAD)
         lead.setObjectName("hintLabel")
         lead.setWordWrap(True)

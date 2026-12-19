@@ -21,7 +21,7 @@ part of the window, and what each feature does. The README's
 - [Setting up a story](#setting-up-a-story)
   - [A plot written by the model](#a-plot-written-by-the-model)
   - [The plot editor on a story](#the-plot-editor-on-a-story)
-  - [Playing a story with your own characters](#playing-a-story-with-your-own-characters)
+  - [Playing a story with your own characters (a trial)](#playing-a-story-with-your-own-characters-a-trial)
 - [Your characters](#your-characters)
 - [Lorebooks](#lorebooks)
 - [SillyTavern cards and lorebooks](#sillytavern-cards-and-lorebooks)
@@ -1500,11 +1500,11 @@ unread or not. Looking changes nothing. Notes you change in the editor are
 saved as read; left as they are, notes a model wrote are still unread in the
 new story's Setup.
 
-### Playing a story with your own characters
+### Playing a story with your own characters (a trial)
 
 A story can be played with characters of your own in its parts: your wizard
 as the survival story's lead, your favourite character as its best friend.
-The Start dialog lists, under **Play it with your own characters**, every
+The Start dialog lists, under **Play it with your own characters (a trial)**, every
 part you may swap: the characters you can play, unless the story says not,
 and anyone else the story marks (a plot file's `swap: yes`), each with what
 they are to your character ("your closest friend"). A character the plot
