@@ -74,24 +74,32 @@ game once they are fun to play; this app stays focused on text based roleplay.
 - **Add from…** in the plot editor brings in characters from Your
   characters, entries from Lorebooks, and the cast, places and lore of other
   stories, as copies with their pictures.
-- **Parts the player fills** (3.6.0b2): a plot can leave a part for the
+- **Parts the player fills** (3.6.0rc1): a plot can leave a part for the
   player's own character, the one they play or a partner they meet (`swap:
   ask`). At Start they choose one of their characters, bring in a card, or
   **Describe them yourself…** with a name and a few lines; a part left to the
   story is made up by the AI, and shown before the opening to change or
   **Make up another**.
-- **Choose where you begin** (3.6.0b2): an opening of `location: one of …`
+- **Choose where you begin** (3.6.0rc1): an opening of `location: one of …`
   offers its places at Start (**Begin at**, each with its description); the
   others are left out of that story for good, with every event that needed
   them. In the plot editor, the Opening page lists what each start leaves
   out, each event a link to its page.
-- **Link words to a character** (3.6.0b2): in the plot editor, select words
+- **Link words to a character** (3.6.0rc1): in the plot editor, select words
   such as "your" or "the player" and right-click **Link to a character…**:
   they are filled in for whoever plays the part, and the sentence is shown as
   it will read.
+- **Ready for a stable release** (3.6.0rc1): a story whose file of messages
+  is lost or damaged opens from its backup and says so; Help → **User
+  manual** opens the manual of the version you run; AppImage updaters offer
+  only stable releases from now on (betas and release candidates are
+  published as pre-releases), and an install from source takes the release's
+  own tag; when Kitani's free tier refuses a request for its size, the
+  failure offers to lower the story's budget to fit; and NanoGPT's Private
+  Mode works at api.nano-gpt.com too.
 - Phone access runs tor 0.4.9.18 (the release notes for
   [3.6.0b1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1)
-  and [3.6.0b2](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b2)
+  and [3.6.0rc1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc1)
   list everything).
 
 What versions 2, 3 and 3.5 brought is in [CHANGELOG.md](CHANGELOG.md), and every
@@ -373,7 +381,7 @@ X11 libraries Qt needs. Install them first:
 Then:
 
 ```bash
-git clone --branch v3.6.0b2 https://github.com/DigitalArchon/SealedLore && cd SealedLore
+git clone --branch v3.6.0rc1 https://github.com/DigitalArchon/SealedLore && cd SealedLore
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
@@ -396,7 +404,7 @@ winget install -e --id Git.Git --source winget --accept-source-agreements --acce
 ```
 
 ```powershell
-git clone --branch v3.6.0b2 https://github.com/DigitalArchon/SealedLore
+git clone --branch v3.6.0rc1 https://github.com/DigitalArchon/SealedLore
 cd SealedLore
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -e .
@@ -582,7 +590,7 @@ prove and what they don't, is in the manual:
   [Writing a plot that plays well](SampleStories/WRITING_PLOTS.md), on how
   to word one.
 - [Building and checking the AppImage](docs/building.md).
-- [The changelog](CHANGELOG.md): what each version before 3.5 brought.
+- [The changelog](CHANGELOG.md): what each version before 3.6 brought.
 - [Security policy](SECURITY.md): how to report a vulnerability privately, and
   what counts as one.
 - [Contributing](CONTRIBUTING.md): setting up, running the tests, and how
