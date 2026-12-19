@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import sys
 import traceback
 from collections.abc import Callable, Collection, Iterable, Sequence
@@ -338,8 +339,20 @@ NOT_A_TAKE = (
 # The centre column's margin at each side, clear of the docks.
 CENTRE_MARGIN = 10
 # Help → User manual: the manual isn't bundled, so its copy in the public
-# repository.
-MANUAL_URL = "https://github.com/DigitalArchon/SealedLore/blob/master/docs/manual.md"
+# repository, as it stood for this version (`manual_url`): master's describes
+# features a release doesn't have yet from the first commit after it.
+MANUAL_AT = "https://github.com/DigitalArchon/SealedLore/blob/{ref}/docs/manual.md"
+
+
+def manual_url(version: str) -> str:
+    """The manual at this version's tag (`v3.6.0`), or master's for a version
+    that names no release (a source checkout with no installed metadata)."""
+    if re.fullmatch(r"\d+(\.\d+)*((a|b|rc)\d+)?", version):
+        return MANUAL_AT.format(ref=f"v{version}")
+    return MANUAL_AT.format(ref="master")
+
+
+MANUAL_URL = manual_url(__version__)
 
 
 def _standard_keys(action: QAction, key: QKeySequence.StandardKey, *also: str) -> None:

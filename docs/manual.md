@@ -159,7 +159,10 @@ installs), run it with `--appimage-extract-and-run`.
 
 Each release carries update information pointing at the latest release on
 GitHub, and a `.zsync` file beside the AppImage. An AppImage updater reads
-them and downloads only the parts of the new version that changed:
+them and downloads only the parts of the new version that changed. Betas and
+release candidates are published as pre-releases, which GitHub never counts
+as the latest: an updater offers only stable releases, and a beta is
+downloaded from the releases page.
 
 - **AppImageUpdate**: `appimageupdatetool SealedLore-<version>-x86_64.AppImage`
   (or open the AppImage in its window).

@@ -181,6 +181,13 @@ jobs:
               echo "package from here once they have gone."
             } >> notes.md
           fi
+          # A beta or release candidate is a pre-release: GitHub's "latest" release, which the
+          # AppImage's update information follows (build.sh, UPDATE_INFO), stays the last stable
+          # one, so AppImageUpdate never offers a beta to someone on a stable release.
+          prerelease=()
+          if [[ "${GITHUB_REF_NAME#v}" =~ (a|b|rc)[0-9]+$ ]]; then
+            prerelease=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "SealedLore ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+            "${prerelease[@]}" --title "SealedLore ${GITHUB_REF_NAME#v}" --notes-file notes.md \
             "${files[@]}" "${tor[@]}"

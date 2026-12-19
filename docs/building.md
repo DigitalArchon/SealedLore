@@ -12,7 +12,9 @@ packaging/appimage/build.sh check   # build it twice and compare (below)
 The AppImage carries update information
 (`gh-releases-zsync|DigitalArchon|SealedLore|latest|SealedLore-*-x86_64.AppImage.zsync`),
 and a release attaches the `.zsync` beside it, so AppImage updaters fetch only
-the blocks that changed. The `.zsync` is made by appimagetool's own
+the blocks that changed. The release workflow publishes a tag ending in a beta
+or release-candidate number (`3.6.0b2`, `3.6.0rc1`) as a pre-release, so
+GitHub's "latest", and with it every updater, stays on the last stable release. The `.zsync` is made by appimagetool's own
 `zsyncmake` from the AppImage dated to the commit, so it is reproducible too.
 
 It builds the current commit, not uncommitted changes (it stops if there are
