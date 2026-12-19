@@ -16,8 +16,10 @@ authors = [{ name = "Digital Archon" }]
 keywords = ["fiction", "roleplay", "llm", "writing", "qt"]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
     "Environment :: X11 Applications :: Qt",
     "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
