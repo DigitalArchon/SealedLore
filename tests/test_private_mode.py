@@ -98,6 +98,10 @@ class FakeEnclave:
         self.sealed_reply = True
         self.private_header = True
         self.refuse_key = 0  # how many requests to answer "key changed"
+        # The reply in this many sealed chunks, and which one (if any) is
+        # spoiled after sealing: someone in between changing a byte.
+        self.chunks = 1
+        self.spoil: int | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = request.read()
@@ -124,9 +128,15 @@ class FakeEnclave:
         nonce = os.urandom(32)
         keys = derive_response_keys(context.export(EXPORT_LABEL, EXPORT_LENGTH), enc, nonce)
         headers[RESPONSE_NONCE_HEADER] = nonce.hex()
-        return httpx.Response(
-            200, headers=headers, content=frame_chunk(encrypt_chunk(keys, 0, self.reply))
-        )
+        size = -(-len(self.reply) // self.chunks)
+        pieces = [self.reply[i : i + size] for i in range(0, len(self.reply), size)]
+        sealed = []
+        for index, piece in enumerate(pieces):
+            chunk = bytearray(encrypt_chunk(keys, index, piece))
+            if index == self.spoil:
+                chunk[-1] ^= 1
+            sealed.append(frame_chunk(bytes(chunk)))
+        return httpx.Response(200, headers=headers, content=b"".join(sealed))
 
 
 class Clock:
@@ -697,6 +707,22 @@ def test_the_encryption_stack_is_pinned_exactly_and_alike_everywhere():
         )
 
 
+def test_the_relays_sdk_loads_with_the_ehbp_the_lock_pins():
+    """NanoGPT's relay path attests with tinfoil 0.15, which imports these
+    three from tinfoil-ehbp; 0.8.0 still has them (its attestation is run live
+    before a release)."""
+    import importlib
+    import importlib.metadata
+
+    import ehbp
+
+    assert importlib.metadata.version("tinfoil") == "0.15.0"
+    client = importlib.import_module("tinfoil.client")
+    for name in ("EHBPTransport", "AsyncEHBPTransport", "KeyConfigMismatchError"):
+        assert getattr(client, name) is getattr(ehbp, name)
+    assert client.SecureClient.verify
+
+
 def retired_setup(listed: list[str], preflight_status: int = 400):
     """A provider whose relay lists `listed` and whose preflight answers
     `preflight_status`; the attestation is recorded, never run."""
@@ -861,8 +887,47 @@ def test_a_reply_the_enclave_didnt_seal_is_refused_whatever_its_status(fake, set
         )
 
     fake.handler = forge
-    with pytest.raises(ProviderError, match="sealed|couldn't be opened"):
-        list(provider.stream(request()))
+    seen: list = []
+    with pytest.raises(ProviderError) as refused:
+        for event in provider.stream(request()):
+            seen.append(event)
+    assert seen == []
+    if status == 200:
+        assert "couldn't be opened" in str(refused.value)
+    else:
+        # EHBP refuses a 3xx itself; it is said in our words, never as a
+        # reply that "couldn't be opened" (there was nothing sealed in it).
+        assert str(refused.value) == (
+            f"the reply wasn't sealed by the enclave (HTTP {status}); refused"
+        )
+        assert refused.value.status_code == status
+
+
+def test_a_sealed_reply_whose_first_chunk_doesnt_open_gives_nothing(fake, setup):
+    """From tinfoil-ehbp 0.8.0 a sealed success is handed over only once its
+    first chunk has opened: a reply whose first chunk was changed on the way
+    fails in the request itself, before any of it is read, and is said as a
+    reply that couldn't be opened."""
+    provider, *_ = setup
+    fake.spoil = 0
+    seen: list = []
+    with pytest.raises(ProviderError, match="couldn't be opened") as refused:
+        for event in provider.stream(request()):
+            seen.append(event)
+    assert seen == []
+    assert "AEAD_DECRYPT_FAILED" in str(refused.value)
+
+
+def test_a_later_chunk_that_doesnt_open_ends_the_reply_as_a_failure(fake, setup):
+    """What opened before it stands as read; the reply is never complete."""
+    provider, *_ = setup
+    fake.reply = sse("One. ", "Two. ", "Three.")
+    fake.chunks, fake.spoil = 3, 2
+    seen: list = []
+    with pytest.raises(ProviderError, match="couldn't be opened"):
+        for event in provider.stream(request()):
+            seen.append(event)
+    assert not any(isinstance(event, StreamCompleted) for event in seen)
 
 
 def test_what_the_relay_writes_in_an_error_is_said_to_be_its_own(fake, setup):

@@ -17,14 +17,17 @@ SDK, pinned by hash.
    off https, nor one from the internet into this computer or its network,
    and its caches are pointed where nothing can be made; where it can't be
    held to that, nothing is attested (providers/sdk_guard.py).
-2. **Seal** the body with EHBP (`ehbp.EHBPTransport`: HPKE X25519, AES-GCM)
-   to the attested key, and decrypt the reply. Only a success the transport
-   opened is taken (`_accept`): EHBP refuses a 2xx that isn't sealed but
-   passes any other status through as it came, so a reply someone in between
-   made itself (a 302 with an answer in it) is refused here, as is a stream
-   that ends without its final chunk. What a relay or service writes in an
-   error is never sealed, so it is said as theirs (`_http_error`). Nothing is
-   ever sent unsealed (`_NonEmptyBodyTransport`).
+2. **Seal** the body with EHBP (`ehbp.EHBPTransport`: HPKE, AES-GCM) to the
+   attested key, and decrypt the reply. Only a success the transport opened
+   is taken (`_accept`): EHBP refuses a 2xx that isn't sealed and any 3xx
+   (`redirect_refused` says so in our words), hands a sealed 2xx over only
+   once its first chunk has opened (from tinfoil-ehbp 0.8.0: a first chunk
+   that doesn't open is raised by the request itself), but passes a 4xx or
+   5xx without the enclave's nonce through as it came, so a reply someone in
+   between made itself is refused here, as is a stream that ends without its
+   final chunk. What a relay or service writes in an error is never sealed,
+   so it is said as theirs (`_http_error`). Nothing is ever sent unsealed
+   (`_NonEmptyBodyTransport`).
 
 The router scopes its prompt cache to the API identity and a secret sealed in
 the body: ours, random per provider and never written (`Enclave.cache_secret`),
@@ -48,6 +51,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import sys
 import threading
@@ -319,6 +323,21 @@ class _Attempt:
         return self.late or (not self.done.is_set() and time.monotonic() >= self.deadline)
 
 
+def redirect_refused(exc: BaseException) -> ProviderError:
+    """Our own refusal of a 3xx in reply to a sealed request, in `_accept`'s
+    words. tinfoil-ehbp refuses one itself (UnexpectedRedirectError, from
+    0.7.1), before the reply reaches `_accept`, and it was told as "the
+    encrypted reply couldn't be opened: UNEXPECTED_REDIRECT: status 302 …"
+    (DA Toolkit's `redirect_refused`, Dec 2026). Its error names the status
+    alone: where the redirect pointed isn't kept, so it isn't said."""
+    found = re.search(r"\b(3\d\d)\b", str(exc))
+    status = int(found.group(1)) if found else None
+    return ProviderError(
+        f"the reply wasn't sealed by the enclave (HTTP {status or '3xx'}); refused",
+        status_code=status,
+    )
+
+
 def _not_attested(exc: BaseException) -> ProviderError:
     """An attestation's failure, as said."""
     if isinstance(exc, ProviderError):
@@ -548,11 +567,12 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
     def _accept(self, response: httpx.Response) -> None:
         from ehbp.protocol import RESPONSE_NONCE_HEADER
 
-        # EHBP opens a sealed reply and refuses an unsealed success, but passes
-        # any other status through as it came: one the relay made itself (a
-        # 302 or a 304 with an answer in it) would pass for the enclave's, and
-        # be marked as sealed. Only a success EHBP opened counts, and it keeps
-        # the enclave's nonce header (DA Toolkit 27af7c7, DA Vibe Manager).
+        # EHBP opens a sealed reply and refuses an unsealed success and any
+        # 3xx (`redirect_refused`), but an older one passed a 3xx through as it
+        # came: one the relay made itself (a 302 or a 304 with an answer in it)
+        # would pass for the enclave's, and be marked as sealed. Only a success
+        # EHBP opened counts, and it keeps the enclave's nonce header (DA
+        # Toolkit 27af7c7, DA Vibe Manager): held here too, whatever EHBP does.
         if not 200 <= response.status_code < 300 or RESPONSE_NONCE_HEADER not in response.headers:
             raise ProviderError(
                 f"the reply wasn't sealed by the enclave (HTTP {response.status_code}); refused",
@@ -590,7 +610,7 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
         return False
 
     def _stream(self, request: ChatRequest) -> Iterator[StreamEvent]:
-        from ehbp import EHBPError, KeyConfigMismatchError
+        from ehbp import EHBPError, KeyConfigMismatchError, UnexpectedRedirectError
 
         for attempt in (0, 1):
             started = False
@@ -608,6 +628,12 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
             except ProviderError as exc:
                 if started or attempt or not self._may_resend(exc):
                     raise
+            except UnexpectedRedirectError as exc:
+                # Not the enclave's: a redirect carries nothing sealed.
+                raise redirect_refused(exc) from exc
             except EHBPError as exc:
+                # A reply that claims to be sealed and doesn't open: from
+                # tinfoil-ehbp 0.8.0 its first chunk is opened before the
+                # request returns, so this comes before any event of it.
                 raise ProviderError(f"the encrypted reply couldn't be opened: {exc}") from exc
             self.enclave.invalidate(self._verified)
