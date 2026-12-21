@@ -50,6 +50,12 @@ installed, whose ratios are unbounded per chunk), a reply in any other coding is
 reply not streamed is read to REPLY_MAX_BYTES at most, decoded, and an error's or a redirect's body
 to ERROR_BODY_BYTES, its start kept and the rest unread.
 
+And what the SDK's and Sigstore's fetches say of themselves is the app's own fixed User-Agent
+(`user_agent`, guard()'s), never requests', TUF's or sigstore's, which name the libraries and their
+versions, and none of the headers by which an SDK names itself (DESCRIBING_HEADERS: tinfoil's
+Tinfoil-SDK and Tinfoil-SDK-Version): no telemetry of any kind, the headers describing the software
+included (the user's rule, Dec 21 2026).
+
 The same module in each of the author's apps that use the SDK (DA Assistant, DA Media Browser,
 DA Vibe Manager, DA Private Coder, DA Toolkit, SealedLore), each passing its own reading of "this
 computer or its network" and its own rule for an address: SealedLore's (providers/sdk_guard.py) is
@@ -87,6 +93,9 @@ REPLY_MAX_BYTES = 32 * 1024 * 1024
 ERROR_BODY_BYTES = 64 * 1024
 # The most read at once: a limit and one byte more where that is less, so little past it is read
 _PIECE = 1024 * 1024
+# The headers by which software names itself on a request, by prefix (lowercase), taken off every fetch
+# the guard governs: tinfoil's Tinfoil-SDK and Tinfoil-SDK-Version, an OpenAI-made client's X-Stainless-*
+DESCRIBING_HEADERS = ("tinfoil-sdk", "x-stainless-")
 # The SDK's own caches (tinfoil 0.15): (module, attribute) of each folder it writes into, read at
 # each use (guard_files)
 _SDK_CACHES = (
@@ -229,14 +238,19 @@ class _Reading:
     so far only: a whole one REPLY_MAX_BYTES, an error's or a redirect's ERROR_BODY_BYTES (requests
     reads a redirect's body whole before following it). A streamed reply is the caller's to read."""
 
-    def __init__(self, adapter: Any, too_large: type, undecodable: type):
+    def __init__(self, adapter: Any, too_large: type, undecodable: type, user_agent: str):
         self._adapter, self._too_large, self._undecodable = adapter, too_large, undecodable
+        self._user_agent = user_agent
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._adapter, name)
 
     def send(self, request: Any, stream: bool = False, **kwargs: Any) -> Any:
         request.headers["Accept-Encoding"] = ACCEPT_ENCODING
+        # As it goes out, redirects' included: the app's User-Agent, none of the SDK's own names
+        for name in [n for n in request.headers if n.lower().startswith(DESCRIBING_HEADERS)]:
+            del request.headers[name]
+        request.headers["User-Agent"] = self._user_agent
         response = self._adapter.send(request, stream=True, **kwargs)
         coding = str(response.headers.get("Content-Encoding") or "").strip().lower()
         if coding not in _TAKEN_CODINGS:
@@ -252,7 +266,9 @@ class _Reading:
         return response
 
 
-def _session_class(is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None) -> type:
+def _session_class(
+    is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None, user_agent: str = "app"
+) -> type:
     import requests
 
     class RedirectRefused(RedirectNotFollowed, requests.exceptions.InvalidURL):
@@ -277,7 +293,7 @@ def _session_class(is_local: Callable[[str], bool], check: Callable[[str], Any] 
             return target
 
         def get_adapter(self, url: str) -> Any:
-            return _Reading(super().get_adapter(url), TooLarge, Undecodable)
+            return _Reading(super().get_adapter(url), TooLarge, Undecodable, user_agent)
 
     return GuardedSession
 
@@ -324,7 +340,10 @@ class _GuardedRequests(types.ModuleType):
 
 
 def guard(
-    is_local: Callable[[str], bool], package: str = "tinfoil", check: Callable[[str], Any] | None = None
+    is_local: Callable[[str], bool],
+    package: str = "tinfoil",
+    check: Callable[[str], Any] | None = None,
+    user_agent: str = "app",
 ) -> list[str]:
     """Have the SDK's modules fetch through a GuardedSession, and (for the SDK, tinfoil) what it
     verifies with too (guard_sigstore). Returns the names of the modules changed (none on a second
@@ -333,7 +352,9 @@ def guard(
 
     `is_local` is the app's reading of "this computer or its network", `check` its rule for an
     address it uses (SealedLore's require_https, the other apps' netguard.check): it raises for
-    one the app wouldn't send to, and a redirect there isn't followed.
+    one the app wouldn't send to, and a redirect there isn't followed. `user_agent` is the app's own
+    fixed User-Agent, naming no library, runtime or version, which every fetch the guard governs
+    sends (the first guard() of a process decides it: a module guarded already is left as it is).
 
     Call it after importing the SDK and before it fetches anything (before attesting). Every
     module of the package is loaded first; one that can't be loaded is left, as the SDK could
@@ -342,9 +363,9 @@ def guard(
     if root is None:
         return []
     changed = guard_files() if package == "tinfoil" else []
-    changed += _guard_requests(is_local, root, package, check=check)
+    changed += _guard_requests(is_local, root, package, check=check, user_agent=user_agent)
     if package == "tinfoil":
-        changed += guard_sigstore(is_local, check)
+        changed += guard_sigstore(is_local, check, user_agent)
     return changed
 
 
@@ -380,7 +401,9 @@ def guard_files() -> list[str]:
     return changed
 
 
-def guard_sigstore(is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None) -> list[str]:
+def guard_sigstore(
+    is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None, user_agent: str = "app"
+) -> list[str]:
     """sigstore-python, as the SDK verifies with it: its users of requests given the stand-in,
     and its TUF client the guarded fetcher (_guard_tuf). Nothing, where sigstore isn't installed:
     then nothing fetches through it. Raises Unguarded when its TUF client isn't as expected."""
@@ -388,9 +411,9 @@ def guard_sigstore(is_local: Callable[[str], bool], check: Callable[[str], Any] 
         root = importlib.import_module("sigstore")
     except ImportError:
         return []
-    return _guard_requests(is_local, root, "sigstore", skipped=_SIGSTORE_SKIPPED, check=check) + _guard_tuf(
-        is_local, check
-    )
+    return _guard_requests(
+        is_local, root, "sigstore", skipped=_SIGSTORE_SKIPPED, check=check, user_agent=user_agent
+    ) + _guard_tuf(is_local, check, user_agent)
 
 
 def _guard_requests(
@@ -399,6 +422,7 @@ def _guard_requests(
     package: str,
     skipped: tuple = (),
     check: Callable[[str], Any] | None = None,
+    user_agent: str = "app",
 ) -> list[str]:
     """`package`'s modules, every one loaded first (but `skipped`), given the requests stand-in."""
     import requests
@@ -421,12 +445,12 @@ def _guard_requests(
             continue
         touched = False
         if getattr(module, "requests", None) is requests:
-            stand_in = stand_in or _GuardedRequests(requests, _session_class(is_local, check))
+            stand_in = stand_in or _GuardedRequests(requests, _session_class(is_local, check, user_agent))
             module.requests = stand_in
             touched = True
         for attribute in _REQUESTS_NAMES:
             if getattr(module, attribute, None) is getattr(requests, attribute):
-                stand_in = stand_in or _GuardedRequests(requests, _session_class(is_local, check))
+                stand_in = stand_in or _GuardedRequests(requests, _session_class(is_local, check, user_agent))
                 setattr(module, attribute, getattr(stand_in, attribute))
                 touched = True
         if touched:
@@ -434,10 +458,13 @@ def _guard_requests(
     return changed
 
 
-def _fetcher_class(is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None) -> type:
-    """TUF's own urllib3 fetcher (its proxies from the environment, its User-Agent: sigstore's), asking
-    urllib3 to follow no redirect, and following one itself only where redirect_problem allows, at most
-    TUF_MAX_REDIRECTS. One it may not follow is a DownloadError, as TUF expects of a failed fetch."""
+def _fetcher_class(
+    is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None, user_agent: str = "app"
+) -> type:
+    """TUF's own urllib3 fetcher (its proxies from the environment), asking urllib3 to follow no redirect,
+    and following one itself only where redirect_problem allows, at most TUF_MAX_REDIRECTS. One it may not
+    follow is a DownloadError, as TUF expects of a failed fetch. Every fetch sends `user_agent` alone: the
+    headers given to a request replace its pool's, whose User-Agent named sigstore, TUF and their versions."""
     import urllib3
     from tuf.api import exceptions
     from tuf.ngclient import Urllib3Fetcher
@@ -453,7 +480,7 @@ def _fetcher_class(is_local: Callable[[str], bool], check: Callable[[str], Any] 
                 try:
                     response = self._proxy_env.request(
                         "GET", url, preload_content=False, timeout=urllib3.Timeout(self.socket_timeout),
-                        redirect=False,
+                        redirect=False, headers={"User-Agent": user_agent},
                     )
                 except urllib3.exceptions.MaxRetryError as e:
                     if isinstance(e.reason, urllib3.exceptions.TimeoutError):
@@ -484,7 +511,9 @@ def _fetcher_class(is_local: Callable[[str], bool], check: Callable[[str], Any] 
     return GuardedFetcher
 
 
-def _guard_tuf(is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None) -> list[str]:
+def _guard_tuf(
+    is_local: Callable[[str], bool], check: Callable[[str], Any] | None = None, user_agent: str = "app"
+) -> list[str]:
     """sigstore's TrustUpdater builds tuf.ngclient.Updater, by the name its module imported, with no
     fetcher, so TUF's own follows any redirect: that name becomes an Updater that is given the guarded
     fetcher when none is. Raises Unguarded where sigstore's or TUF's internals aren't as expected."""
@@ -520,7 +549,7 @@ def _guard_tuf(is_local: Callable[[str], bool], check: Callable[[str], Any] | No
             "Sigstore's trust root can't be fetched with redirects held to https, so nothing is attested: "
             + "; ".join(problems)
         )
-    fetcher_class = _fetcher_class(is_local, check)
+    fetcher_class = _fetcher_class(is_local, check, user_agent)
 
     class GuardedUpdater(Updater):
         """tuf.ngclient.Updater, given the guarded fetcher when no fetcher is given, by name or in its

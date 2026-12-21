@@ -23,6 +23,11 @@ Three things every client here needs and none should have to remember:
   (`_Client`), a refusal's body and a redirect's (one followed included) to
   `ERROR_BODY_BYTES` (`read_redirect_start`). (The DA apps' standard, Nov 14
   2026.)
+- **A request says nothing of the software but the app's name.** Every one
+  goes with `USER_AGENT` ("SealedLore"), whatever headers it was given, and
+  none of the headers by which a library describes itself and this computer
+  (`says_only_its_name`): httpx's own User-Agent named itself and its version.
+  No telemetry of any kind (the author, Dec 21 2026).
 """
 
 from __future__ import annotations
@@ -270,6 +275,12 @@ def reply_json(response: httpx.Response) -> Any:
 # httpx asks for and decodes them whenever their packages are installed, which
 # a source install may well have.
 ACCEPT_ENCODING = "gzip, deflate"
+# What every request of the app's says of itself: its name alone, never the
+# library's, the runtime's or their versions (httpx's own is
+# python-httpx/<version>): no telemetry of any kind, the headers describing
+# the software included (the author, Dec 21 2026). Tinfoil's SDK and
+# Sigstore's fetches say the same (providers/sdk_guard.py).
+USER_AGENT = "SealedLore"
 # What httpx would decode: one of gzip or deflate, once, is read; brotli,
 # zstd, or any two stacked (each layer multiplies) are refused. A name httpx
 # doesn't know it passes through as it is, and so does this.
@@ -380,14 +391,31 @@ def _too_large(request: httpx.Request) -> str:
     return f"{request.url.host} sent more than {REPLY_MAX_BYTES // (1024 * 1024)} MB; not read"
 
 
+# The headers by which software describes itself and this computer, by prefix
+# (lowercase): an OpenAI-made client's X-Stainless-* (none of the app's sends
+# one; held all the same).
+DESCRIBING_HEADERS = ("x-stainless-",)
+
+
+def says_only_its_name(request: httpx.Request) -> None:
+    """A request hook: as each request goes, whatever headers it was given,
+    the app's own User-Agent and none of the describing headers."""
+    for name in [n for n in request.headers if n.lower().startswith(DESCRIBING_HEADERS)]:
+        del request.headers[name]
+    request.headers["User-Agent"] = USER_AGENT
+
+
 def make_client(base_url: str, **kwargs: Any) -> httpx.Client:
     """An httpx client for `base_url`: no proxies for a local endpoint, the
-    redirect guard, only gzip and deflate, and a reply read whole read to
-    REPLY_MAX_BYTES. `kwargs` go to `httpx.Client` as they are."""
+    redirect guard, only gzip and deflate, a reply read whole read to
+    REPLY_MAX_BYTES, and the app's own User-Agent (USER_AGENT, whatever
+    `headers` says). `kwargs` go to `httpx.Client` as they are."""
     kwargs.setdefault("trust_env", not is_local(base_url))
     headers = httpx.Headers(kwargs.pop("headers", None))
     headers.setdefault("Accept-Encoding", ACCEPT_ENCODING)
+    headers["User-Agent"] = USER_AGENT
     hooks = dict(kwargs.pop("event_hooks", None) or {})
+    hooks["request"] = [*hooks.get("request", ()), says_only_its_name]
     hooks["response"] = [
         *hooks.get("response", ()),
         refuse_insecure_redirect,

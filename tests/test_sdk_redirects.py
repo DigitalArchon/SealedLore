@@ -743,7 +743,9 @@ def fetched(fetcher, url: str = TUF_URL) -> bytes:
 
 
 def guarded_fetcher():
-    return sdk_guard._fetcher_class(is_local_host)(app_user_agent="sigstore-python/4.5.0")
+    return sdk_guard._fetcher_class(is_local_host, user_agent="SealedLore")(
+        app_user_agent="sigstore-python/4.5.0"
+    )
 
 
 def test_tufs_own_fetcher_follows_one_into_the_clear_and_the_guarded_one_does_not(wire):
@@ -776,8 +778,10 @@ def test_the_guarded_fetcher_follows_one_that_stays_on_https_and_a_relative_one_
     wire.answers[TUF_URL] = "/elsewhere/14.root.json"
     assert fetched(guarded_fetcher()) == b"fine"
     assert wire.sent == [TUF_URL, "https://tuf.example/elsewhere/14.root.json"]
-    # Sigstore's User-Agent, then TUF's, as TUF's own fetcher sends them.
-    assert set(wire.agents) == {f"sigstore-python/4.5.0 python-tuf/{tuf.__version__}"}
+    # The app's own User-Agent alone, never sigstore's and TUF's names and versions, which
+    # TUF's own fetcher sends (the author's rule: no telemetry, Dec 2026).
+    assert set(wire.agents) == {"SealedLore"}
+    assert all("python-tuf" not in agent and tuf.__version__ not in agent for agent in wire.agents)
 
 
 def test_the_guarded_fetcher_follows_only_a_few(wire):
@@ -1087,3 +1091,180 @@ def test_the_real_sdk_refreshes_sigstores_trust_root_over_https_only(tmp_path: P
     )
     assert in_a_process_of_its_own(script, SL_TUF_HOME=str(tmp_path)) == "guarded"
     assert (tmp_path / "cache" / "sigstore-python" / "tuf").is_dir()
+
+
+# --- what the guarded fetches say of themselves ------------------------------------------
+# The author's rule (Dec 21 2026): no telemetry of any kind, the headers that describe the
+# software included. Each fetch the guard governs sends the app's own User-Agent alone, and
+# none of the headers by which the SDK names itself. Seen on the wire: a server on this
+# computer reads the bytes each request arrives as, redirects included.
+
+
+class HeadServer:
+    """A server on this computer: each request's head as it arrived, answered with a 200, or
+    with a redirect to `redirects[path]`."""
+
+    def __init__(self) -> None:
+        import socket
+        import threading
+
+        self.heads: list[bytes] = []
+        self.redirects: dict[str, str] = {}
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    piece = conn.recv(65536)
+                    if not piece:
+                        break
+                    data += piece
+                head = data.split(b"\r\n\r\n", 1)[0]
+                self.heads.append(head)
+                path = head.split(b" ", 2)[1].decode() if b" " in head else "/"
+                if path in self.redirects:
+                    reply = (
+                        f"HTTP/1.1 302 Found\r\nLocation: {self.redirects[path]}\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                else:
+                    reply = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfine"
+                conn.sendall(reply.encode())
+
+    def url(self, path: str = "/") -> str:
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def headers(self) -> list[dict[str, str]]:
+        out = []
+        for head in self.heads:
+            lines = head.decode("latin-1").split("\r\n")[1:]
+            out.append(
+                {
+                    k.strip().lower(): v.strip()
+                    for k, _, v in (line.partition(":") for line in lines)
+                }
+            )
+        return out
+
+    def close(self) -> None:
+        self.listener.close()
+
+
+@pytest.fixture
+def server():
+    made = HeadServer()
+    yield made
+    made.close()
+
+
+def says_only_its_name(headers: dict[str, str]) -> None:
+    assert headers["user-agent"] == "SealedLore", headers
+    described = [name for name in headers if name.startswith(("tinfoil-sdk", "x-stainless"))]
+    assert not described, headers
+    assert not any(
+        word in value.lower()
+        for value in headers.values()
+        for word in ("python", "requests", "urllib3", "sigstore", "tuf/")
+    )
+
+
+def test_the_sdks_requests_say_only_the_apps_name_on_the_wire(server):
+    """requests' python-requests/<version>, and tinfoil's Tinfoil-SDK and Tinfoil-SDK-Version
+    (which it puts on its attestation requests), never leave."""
+    session_class = sdk_guard._session_class(is_local_host, user_agent="SealedLore")
+    with session_class() as session:
+        reply = session.post(
+            server.url("/attestation"),
+            json={},
+            headers={
+                "Tinfoil-SDK": "tinfoil-python",
+                "Tinfoil-SDK-Version": "0.15.0",
+                "X-Stainless-OS": "Linux",
+            },
+            timeout=10,
+        )
+    assert reply.text == "fine"
+    [headers] = server.headers()
+    says_only_its_name(headers)
+
+
+def test_a_redirects_request_says_only_the_apps_name_too(network):
+    assert sdk_guard.guard(is_local_host, user_agent="SealedLore")
+    network.answers[RELEASE] = "https://objects.example/release"
+    module("github").requests.get(RELEASE, headers={"Tinfoil-SDK-Version": "0.15.0"}, timeout=5)
+    assert network.sent == [RELEASE, "https://objects.example/release"]
+    for headers in network.headers:
+        says_only_its_name({k.lower(): v for k, v in headers.items()})
+
+
+def test_sigstores_trust_root_fetch_says_only_the_apps_name_on_the_wire(server):
+    """TUF's own fetcher sends sigstore-python/<version> python-tuf/<version>; the guarded
+    one, the app's name alone (its redirects are held to https: Wire's tests above)."""
+    assert fetched(guarded_fetcher(), server.url("/14.root.json")) == b"fine"
+    [headers] = server.headers()
+    says_only_its_name(headers)
+
+
+def test_the_real_sdk_and_sigstore_say_only_the_apps_name(tmp_path: Path):
+    """tinfoil and sigstore themselves, guarded as tinfoil_verify guards them, in a process of
+    their own: the SDK's bundle fetch (Tinfoil-SDK headers of its own) and sigstore's trust
+    root refresh, each as it reaches the connection pools."""
+    pytest.importorskip("tinfoil")
+    script = textwrap.dedent(
+        """
+        import io, os
+
+        import platformdirs
+        import urllib3
+
+        home = os.environ["SL_TUF_HOME"]
+        platformdirs.user_data_dir = lambda name=None, *a, **k: os.path.join(home, "data", name)
+        platformdirs.user_cache_dir = lambda name=None, *a, **k: os.path.join(home, "cache", name)
+        for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+            os.environ.pop(name, None)
+            os.environ.pop(name.upper(), None)
+        heads = []
+
+        def urlopen(pool, method, url, **kw):
+            whole = url if "://" in url else f"{pool.scheme}://{pool.host}{url}"
+            heads.append((whole, dict(kw.get("headers") or {})))
+            return urllib3.HTTPResponse(body=io.BytesIO(b"{}"), status=404, headers={},
+                                        preload_content=False, request_url=whole)
+
+        urllib3.connectionpool.HTTPConnectionPool.urlopen = urlopen
+
+        import tinfoil
+        from tinfoil.attestation.bundle import fetch_bundle_from
+        from sealedlore.models.config import is_local_host
+        from sealedlore.providers import sdk_guard
+
+        sdk_guard.guard(is_local_host, user_agent="SealedLore")
+        try:
+            fetch_bundle_from("https://atc.example", enclave="inference.example")
+        except Exception:
+            pass
+        from sigstore.verify import Verifier
+        try:
+            Verifier.production()
+        except Exception:
+            pass
+        assert len(heads) >= 2 and any("atc.example" in url for url, _ in heads), heads
+        for url, headers in heads:
+            agent = {k.lower(): v for k, v in headers.items()}.get("user-agent")
+            assert agent == "SealedLore", (url, headers)
+            named = [k for k in headers if k.lower().startswith(("tinfoil-sdk", "x-stainless"))]
+            assert not named, (url, headers)
+        print("named", len(heads))
+        """
+    )
+    said = in_a_process_of_its_own(script, SL_TUF_HOME=str(tmp_path))
+    assert said.startswith("named "), said

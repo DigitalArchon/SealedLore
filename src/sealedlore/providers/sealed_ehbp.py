@@ -77,7 +77,7 @@ from sealedlore.providers.base import (
     relay_said,
 )
 from sealedlore.providers.dcap import since_boot
-from sealedlore.providers.http import environment_proxy, make_client
+from sealedlore.providers.http import USER_AGENT, environment_proxy, make_client
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from sealedlore.providers.privacy import NANOGPT_PRIVATE
 from sealedlore.providers.tinfoil_v3 import X25519
@@ -214,7 +214,7 @@ def sdk_verify(
     # address (require_https) and raises Unguarded where Sigstore's or TUF's
     # internals aren't as it expects: the attestation is refused, saying why
     # (providers/sdk_guard.py).
-    sdk_guard.guard(is_local_host, check=require_https)
+    sdk_guard.guard(is_local_host, check=require_https, user_agent=USER_AGENT)
     windows_roots()
 
     # The secret is passed explicitly, or the SDK would create one in

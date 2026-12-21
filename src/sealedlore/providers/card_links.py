@@ -56,7 +56,6 @@ ASK_BYTES = 20 * 1024 * 1024
 # Of a site's refusal, only its message is read: from the start of the body.
 REFUSAL_BYTES = 20_000
 TIMEOUT = httpx.Timeout(60.0, connect=15.0)
-USER_AGENT = "SealedLore"
 CHUB_API = "https://api.chub.ai"
 RISU = "https://realm.risuai.net"
 CHUB_HOSTS = ("chub.ai", "characterhub.org")
@@ -210,7 +209,6 @@ def fetch_link(
     kwargs: dict[str, Any] = {
         "timeout": TIMEOUT,
         "follow_redirects": True,
-        "headers": {"User-Agent": USER_AGENT},
     }
     if transport is not None:
         kwargs["transport"] = transport
