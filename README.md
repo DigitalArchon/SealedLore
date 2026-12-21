@@ -509,7 +509,12 @@ Have fun!
 
 ## Your data and privacy
 
-There is no telemetry, no update check and no crash reporting. Every endpoint
+There is no telemetry, no update check and no crash reporting, and nothing on
+your computer can switch any on. Every request names only "SealedLore", with
+no library, operating system or version. SealedLore refuses to start with
+another program's tracing code loaded into it. Run
+`sealedlore check-telemetry` to see for yourself
+([No telemetry](docs/manual.md#no-telemetry)). Every endpoint
 must be `https://` (plain `http://` is accepted only for a server on this
 computer or your local network). Phone
 access, below, answers phones over `http://` on an onion address, which tor

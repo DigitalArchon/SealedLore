@@ -50,6 +50,7 @@ part of the window, and what each feature does. The README's
 - [The context budget and archiving](#the-context-budget-and-archiving)
 - [The terminal client](#the-terminal-client)
 - [Where your data goes](#where-your-data-goes)
+  - [No telemetry](#no-telemetry)
   - [On Windows](#on-windows)
 
 ## Features at a glance
@@ -4708,6 +4709,46 @@ afterwards); turning it off moves what is already in swap back into memory, so
 it needs enough free RAM. The app can't lock its own memory against swapping
 instead: an ordinary user may lock only a few megabytes (`ulimit -l`), far
 less than it uses.
+
+### No telemetry
+
+SealedLore sends nothing about itself, how you use it, your computer or its
+errors anywhere you didn't ask it to: no tracing or metrics, no crash or
+error reports, no usage pings, no update check. Nor can anything on the
+computer switch any of that on:
+
+- **Every request says only "SealedLore".** That is its User-Agent, naming
+  no library, Python, operating system or version, and the headers some
+  libraries add to describe your computer and themselves (an OpenAI-made
+  client's `X-Stainless-*`, Google's `X-Goog-Api-Client`) are taken off.
+  That holds for the Tinfoil and Sigstore checks of a `private/` model too:
+  the Tinfoil library's own `Tinfoil-SDK` headers are taken off its
+  requests, and Sigstore's updates of its trust records go as "SealedLore",
+  not by their libraries' names and versions.
+- **Switches are taken out at every start**, before anything but Python's
+  own library is loaded: every environment variable that can turn telemetry
+  on (OpenTelemetry's `OTEL_…`, Sentry's `SENTRY_…`, and the like). The
+  usual off switches are set in their place (`OTEL_SDK_DISABLED=true`,
+  `DO_NOT_TRACK=1`, `HF_HUB_DISABLE_TELEMETRY=1` and others), for SealedLore
+  and for the programs it starts (its tor, for phone access). Where
+  OpenTelemetry's library is installed, its tracing, metrics and logs are
+  fixed to do nothing, so nothing loaded later can turn them on.
+- **It won't start with telemetry code loaded into it.** Something on the
+  computer can load code into every Python program before the program's own
+  (a `sitecustomize` module, a `.pth` file, or `PYTHONPATH` naming one, as
+  `opentelemetry-instrument` does). If that code is OpenTelemetry's or
+  another tracer's, or sets Sentry up, SealedLore stops at once and says what
+  it found, on the terminal (the window doesn't open). Sentry's library
+  merely installed (some systems' own Python carries it) is no reason to
+  stop.
+- **On Windows**, ONNX Runtime, which runs the built-in embeddings model, is
+  told not to log usage events to Windows' own telemetry.
+- **The AppImage carries no package that exists to send telemetry**, and
+  its build stops if one would be in it.
+
+To check, run `sealedlore check-telemetry` (from the AppImage,
+`./SealedLore-*-x86_64.AppImage cli check-telemetry`). It says "SealedLore
+sends no telemetry", or lists what could, and ends with 1 if anything could.
 
 ### On Windows
 
