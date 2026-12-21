@@ -122,19 +122,34 @@ def test_the_lock_meets_every_floor_the_in_file_sets():
     (certifi's root; pyasn1's and dnspython's denials of service; cryptography's
     50.0.2, the other apps' version; urllib3 2.8.1's four fixes) is only as good
     as the relock after it."""
-    floors = re.findall(
-        r"^([A-Za-z0-9_.-]+)>=([0-9.]+)$",
-        (APPIMAGE / "requirements.in").read_text(encoding="utf-8"),
-        re.M,
-    )
-    named = dict(floors)
+    floors = _floors()
+    named = {name: floor for name, floor, _cap in floors}
     assert named["pyasn1"] == "0.6.5" and named["dnspython"] == "2.9.0"
     assert named["cryptography"] == "50.0.2" and named["certifi"] == "2026.11.20"
     assert named["urllib3"] == "2.8.1"
     locked = _locked()
-    for name, floor in floors:
+    for name, floor, cap in floors:
         version = locked[re.sub(r"[-_.]+", "-", name).lower()]
         assert _version(version) >= _version(floor), f"{name}=={version}, below {floor}"
+        if cap:
+            assert _version(version) < _version(cap), f"{name}=={version}, not below {cap}"
+
+
+def _floors() -> list[tuple[str, str, str]]:
+    """requirements.in's floors: (name, floor, the cap beside it or "")."""
+    return re.findall(
+        r"^([A-Za-z0-9_.-]+)>=([0-9.]+)(?:,<([0-9.]+))?$",
+        (APPIMAGE / "requirements.in").read_text(encoding="utf-8"),
+        re.M,
+    )
+
+
+def test_cryptography_stays_on_its_line():
+    """cryptography 51 hasn't been read here, nor in the author's other apps:
+    held below it in the lock and for a source install alike."""
+    named = {name: cap for name, _floor, cap in _floors()}
+    assert named["cryptography"] == "51"
+    assert _locked()["cryptography"].startswith("50.")
 
 
 def test_the_build_backend_is_past_its_advisory():
@@ -153,13 +168,9 @@ def test_a_source_install_has_the_same_floors():
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
         "dependencies"
     ]
-    floors = re.findall(
-        r"^([A-Za-z0-9_.-]+)>=([0-9.]+)$",
-        (APPIMAGE / "requirements.in").read_text(encoding="utf-8"),
-        re.M,
-    )
-    for name, floor in floors:
-        assert f"{name}>={floor}" in deps, f"pyproject.toml lacks {name}>={floor}"
+    for name, floor, cap in _floors():
+        wanted = f"{name}>={floor}" + (f",<{cap}" if cap else "")
+        assert wanted in deps, f"pyproject.toml lacks {wanted}"
 
 
 @needs_bash_and_git
