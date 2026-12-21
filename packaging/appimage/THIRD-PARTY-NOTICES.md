@@ -173,6 +173,14 @@ for a downloader SealedLore never calls, so it isn't included.
 
 @PYTHON_PACKAGES@
 
+## Tinfoil's V3 verifier
+
+`usr/lib/tinfoil-v3` holds tinfoil 0.16.1 alone (<https://github.com/tinfoilsh/tinfoil-python>),
+installed unmodified, under the Apache License 2.0
+(`usr/lib/tinfoil-v3/tinfoil-0.16.1.dist-info/licenses/LICENSE`). SealedLore
+runs its verifier in a process of its own, on the packages above (the
+tinfoil 0.15.0 among them is NanoGPT's relay's).
+
 ## Tokenizer data
 
 `usr/share/sealedlore/tiktoken` holds the `o200k_base` encoding file that

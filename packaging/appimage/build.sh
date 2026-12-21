@@ -48,6 +48,10 @@
 #     taken from Debian 11 (built for glibc <= 2.17) rather than from whatever
 #     machine runs this script — a host's copy can need a newer glibc than the
 #     systems the AppImage is for (Ubuntu 24.04's libxcb-cursor needs 2.38);
+#   - Tinfoil's V3 verifier: tinfoil 0.16.1 alone, by hash from
+#     tinfoil-v3.lock, in usr/lib/tinfoil-v3, run in a process of its own on
+#     the app's packages (providers/tinfoil_v3.py: it can't share one with the
+#     tinfoil 0.15.0 NanoGPT's relay needs);
 #   - tor, for phone access: the tor program of the Tor Project's own Ubuntu
 #     22.04 package and the Ubuntu 22.04 packages of exactly the libraries it
 #     loads, in usr/lib/tor, run only while phone access is on;
@@ -280,6 +284,37 @@ done
 find "$SITE" -path '*.dist-info/direct_url.json' -delete
 sed -i '/\/direct_url\.json,/d' "$SITE"/*.dist-info/RECORD
 
+log "Tinfoil's V3 verifier (tinfoil 0.16.1, a folder of its own)"
+# tinfoil 0.16.1 alone, by hash, where AppRun points the app (SEALEDLORE_TINFOIL_V3).
+# Its requirements are the app's own packages, which its process runs on: each
+# must be installed at a version it accepts, as for every shipped package.
+TINFOIL_V3="$APPDIR/usr/lib/tinfoil-v3"
+"${PIP[@]}" --require-hashes --target "$TINFOIL_V3" -r "$SRC/packaging/appimage/tinfoil-v3.lock"
+find "$TINFOIL_V3" -path '*.dist-info/direct_url.json' -delete
+sed -i '/\/direct_url\.json,/d' "$TINFOIL_V3"/*.dist-info/RECORD
+"$PYTHON" -s - "$TINFOIL_V3" "$SITE" <<'TINFOIL_V3'
+import importlib.metadata as md
+import sys
+from pathlib import Path
+
+from packaging.requirements import Requirement
+
+folder, site = Path(sys.argv[1]), sys.argv[2]
+held = sorted(p.name for p in folder.iterdir())
+if held != ["tinfoil", "tinfoil-0.16.1.dist-info"]:
+    sys.exit(f"the V3 verifier's folder holds {held}, not tinfoil 0.16.1 alone")
+have = {d.metadata["Name"].lower().replace("_", "-"): d.version for d in md.distributions(path=[site])}
+(dist,) = md.distributions(path=[str(folder)])
+for text in dist.requires or []:
+    wanted = Requirement(text)
+    if wanted.marker and not wanted.marker.evaluate({"extra": ""}):
+        continue
+    name = wanted.name.lower().replace("_", "-")
+    if name not in have or not wanted.specifier.contains(have[name], prereleases=True):
+        sys.exit(f"tinfoil 0.16.1 needs {wanted}; the app ships {name} {have.get(name)}")
+print("tinfoil 0.16.1 alone, its requirements the app's")
+TINFOIL_V3
+
 log "Trimming what the app never loads"
 QT="$SITE/PySide6"
 # Of the add-ons, only video playback (gui/video_view.py): QtMultimedia, its
@@ -366,7 +401,8 @@ find "$APPDIR" -name "__pycache__" -type d -prune -exec rm -rf {} +
 # this one process: marshal's output can depend on what the process compiled
 # before, so parallel workers (-j) would make it vary. compileall takes each
 # folder's files in sorted order.
-"$PYTHON" -s -m compileall -q --invalidation-mode checked-hash -s "$APPDIR" "$STDLIB" >/dev/null
+"$PYTHON" -s -m compileall -q --invalidation-mode checked-hash -s "$APPDIR" "$STDLIB" \
+    "$TINFOIL_V3" >/dev/null
 # None left out (a file that doesn't compile stops the build above), and none
 # without its source: Python runs the compiled file, so one with no source
 # beside it to be checked against is code nobody can read.
@@ -564,6 +600,34 @@ if ids != [[1, 2], [0]] or not numpy.array_equal(y, x * x):
 print(f"onnxruntime {onnxruntime.__version__} on {session.get_providers()}, its tokenizer read")
 EMBEDDINGS
 rm -rf "$EMBED"
+# Tinfoil's V3 verifier runs as the app runs it, from the AppImage's own folder
+# and Python, and verifies the recorded document as of when it was received;
+# its post-quantum key loads with the bundled cryptography; and the relay's
+# SDK is still tinfoil 0.15.0.
+"$PYTHON" -s - "$TINFOIL_V3" "$SRC/tests/data/tinfoil" <<'V3CHECK'
+import datetime as dt
+import importlib.metadata as md
+import json
+import sys
+from pathlib import Path
+
+from sealedlore.providers import tinfoil_v3
+
+folder, data = Path(sys.argv[1]), Path(sys.argv[2])
+record = json.loads((data / "v3_capture.json").read_text(encoding="utf-8"))
+facts = tinfoil_v3.verify(
+    (data / "v3_document.json").read_bytes(),
+    bytes.fromhex(record["nonce"]),
+    folder,
+    at=dt.datetime.fromisoformat(record["received_at"]),
+)
+key, suite = tinfoil_v3.sealing_key(facts)
+if suite != tinfoil_v3.MLKEM768_X25519:
+    sys.exit(f"the recorded document's key seals with {suite}, not post-quantum")
+if md.version("tinfoil") != "0.15.0":
+    sys.exit(f"the app's own tinfoil is {md.version('tinfoil')}, not the relay's 0.15.0")
+print(f"V3 verifier: {facts.code_tag} on {facts.hardware}, sealed {suite}")
+V3CHECK
 # Phone access: QtNetwork (in Essentials) and what it loads on first use; and
 # the bundled tor, run with the environment the app gives it (from one holding
 # AppRun's library path, which tor must not inherit), says it is the version

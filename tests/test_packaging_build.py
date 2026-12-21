@@ -228,6 +228,28 @@ def test_the_encryption_stack_moves_with_no_relock():
         assert f"{name}=={locked[name]}" in wanted
 
 
+def test_the_v3_verifier_ships_in_a_folder_of_its_own():
+    """tinfoil 0.16.1 alone, by hash, in usr/lib/tinfoil-v3 (it can't share a
+    process with the relay's 0.15.0); compiled with the rest; checked in the
+    build on the recorded document, by the AppImage's own Python; and always
+    the AppImage's own, whatever the environment says."""
+    assert (
+        '"${PIP[@]}" --require-hashes --target "$TINFOIL_V3" '
+        '-r "$SRC/packaging/appimage/tinfoil-v3.lock"'
+    ) in BUILD
+    assert 'TINFOIL_V3="$APPDIR/usr/lib/tinfoil-v3"' in BUILD
+    assert '"$STDLIB" \\\n    "$TINFOIL_V3" >/dev/null' in BUILD
+    check = block(BUILD, "<<'V3CHECK'\n", "\nV3CHECK\n")
+    assert "tinfoil_v3.verify(" in check and "sealing_key(facts)" in check
+    assert 'md.version("tinfoil") != "0.15.0"' in check
+    alone = block(BUILD, "<<'TINFOIL_V3'\n", "\nTINFOIL_V3\n")
+    assert '["tinfoil", "tinfoil-0.16.1.dist-info"]' in alone
+    run = (APPIMAGE / "AppRun").read_text(encoding="utf-8")
+    assert 'export SEALEDLORE_TINFOIL_V3="$HERE/usr/lib/tinfoil-v3"\n' in run
+    notices = (APPIMAGE / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+    assert "usr/lib/tinfoil-v3/tinfoil-0.16.1.dist-info/licenses/LICENSE" in notices
+
+
 NOT_SHIPPED = {"huggingface-hub", "hf-xet", "fsspec", "pyyaml", "tqdm", "click", "filelock"}
 
 

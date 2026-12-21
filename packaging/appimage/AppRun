@@ -21,6 +21,9 @@ export SEALEDLORE_SAMPLES="${SEALEDLORE_SAMPLES:-$HERE/usr/share/sealedlore/samp
 # libraries, in usr/lib/tor). The app gives it its own folder as its library
 # path and nothing else of this environment (phone/torrc.py tor_environment).
 export SEALEDLORE_TOR="${SEALEDLORE_TOR:-$HERE/usr/lib/tor/tor}"
+# Tinfoil's V3 verifier, tinfoil 0.16.1 alone in a folder of its own: always
+# the AppImage's own (providers/tinfoil_v3.py).
+export SEALEDLORE_TINFOIL_V3="$HERE/usr/lib/tinfoil-v3"
 # The host's Python settings must not leak into the bundled interpreter.
 unset PYTHONHOME PYTHONPATH
 # Certificate authorities for anything that asks OpenSSL for its defaults.
