@@ -4,7 +4,9 @@ The part of an end-to-end encrypted client that doesn't depend on who carries
 the ciphertext: NanoGPT's relay (providers/private_mode.py) or Tinfoil's own
 API (providers/tinfoil_direct.py). Both reach Tinfoil's router
 (`tinfoilsh/confidential-model-router`), attested with Tinfoil's own Python
-SDK, pinned by hash.
+SDK, pinned by hash: through the relay, tinfoil 0.15.0 on the older bundle
+the relay serves (below); directly, tinfoil 0.16.1 on Tinfoil's V3 document,
+in a process of its own (providers/tinfoil_v3.py, `tinfoil_direct.v3_verify`).
 
 1. **Attest** (`Enclave.current`, `sdk_verify`): the SDK's `SecureClient`
    fetches an attestation bundle and checks it against the hardware vendors'
@@ -189,8 +191,9 @@ def sdk_verify(
     enclave: str = "",
 ) -> Verified:
     """Attest Tinfoil's router from the attestation bundle `bundle_url`
-    serves (network; worker thread): NanoGPT's relay, or Tinfoil's own
-    `atc.tinfoil.sh`. Never a router looked up by the SDK (its
+    serves (network; worker thread): NanoGPT's relay (Tinfoil's own API is
+    attested with its V3 document instead: tinfoil_direct.v3_verify). Never a
+    router looked up by the SDK (its
     `get_router_address` fetches with plain urllib, outside the guard): a
     bundle names its enclave. `base_url`: the SDK client's own address,
     which it never uses here (it only verifies). `enclave`: the host whose

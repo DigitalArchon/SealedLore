@@ -148,6 +148,10 @@ HELD_OTHERWISE = {
     "storage/scenario.py": "nests_deeper beside it",
     "storage/repository.py": "nests_deeper beside it",
     "storage/picture_store.py": "a store's own records, read back from a checked backup",
+    # The V3 verifier's own process: its answer, json.dumps of a fixed shape and
+    # MAX_ANSWER_BYTES at most, a RecursionError no answer; and, in that process,
+    # the app's request. Copied line for line by the DA apps: no app's helper.
+    "providers/tinfoil_v3.py": "the verifier's process and the app, to each other",
     "storage/template_pictures.py": "the data folder's own list",
     "providers/dcap.py": "DA Toolkit's copy; refused by the TEE client",
     "providers/nras.py": "DA Toolkit's copy; refused by the TEE client",

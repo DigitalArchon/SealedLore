@@ -269,8 +269,10 @@ def _answer(out: bytes, err: bytes, status: int | None, repo: str, at: datetime 
     if len(out) > MAX_ANSWER_BYTES:
         raise RunnerFailed("its answer was too long to be one")
     try:
+        # The child's own json.dumps of a fixed shape, MAX_ANSWER_BYTES at most:
+        # one nested past the parser's depth is no answer either.
         said = json.loads(out)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise RunnerFailed("its answer wasn't JSON") from None
     if not isinstance(said, dict):
         raise RunnerFailed("its answer wasn't an object")

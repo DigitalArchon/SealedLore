@@ -633,19 +633,25 @@ def test_tor_is_the_only_program_sealedlore_starts():
     but SealedLore's own Python, isolated, to read and write a file on a
     network share that may have gone (storage/disk.py: a process can be
     ended where a thread waiting on a share can't, the DA apps' rule since
-    Nov 2026), and only ever with the standard library's code it is given."""
+    Nov 2026), and only ever with the standard library's code it is given;
+    and to run Tinfoil's V3 verifier (providers/tinfoil_v3.py), which can't
+    share a process with the relay's tinfoil: that file itself, isolated."""
     source = Path(__file__).resolve().parents[1] / "src" / "sealedlore"
     starts = ("QProcess", "subprocess", "os.system(", "os.exec", "os.spawn", "Popen(")
+    allowed = {source / "storage" / "disk.py", source / "providers" / "tinfoil_v3.py"}
     offenders = {
         str(path.relative_to(source)): [s for s in starts if s in path.read_text(encoding="utf-8")]
         for path in sorted(source.rglob("*.py"))
-        if path.name != "tor_service.py" and path != source / "storage" / "disk.py"
+        if path.name != "tor_service.py" and path not in allowed
     }
     assert {name: found for name, found in offenders.items() if found} == {}
     disk = (source / "storage" / "disk.py").read_text(encoding="utf-8")
     started = disk.count("subprocess.Popen(")
     assert started == disk.count('[sys.executable, "-I", "-S", "-c", _CHILD'), "only itself"
     assert "shell=True" not in disk and "os.system" not in disk
+    v3 = (source / "providers" / "tinfoil_v3.py").read_text(encoding="utf-8")
+    assert v3.count("subprocess.Popen(") == 1 and "shell=True" not in v3
+    assert '[executable, "-I", str(Path(__file__).resolve()), ' in v3, "only itself"
 
 
 def test_an_onion_address_is_no_exception_to_https_going_out():
