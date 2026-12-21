@@ -53,12 +53,13 @@ certifi>=2026.11.20
 # with: 0.6.5 fixes four denials of service in its decoders
 # (GHSA-2qm8-x737-gmw5, GHSA-fm9c-5rcf-2q5p, GHSA-mm57-4v3p-rchx,
 # GHSA-9m75-vc3g-4x39; Oct 2026). dnspython: 2.9.0 fixes one in its name
-# parser (GHSA-45c3-73f7-pv4m). cryptography: 50.0.2, as the author's other
+# parser (GHSA-45c3-73f7-pv4m), 2.9.2 another (GHSA-vvf4-9x63-8xvv, Dec
+# 2026). cryptography: 50.0.2, as the author's other
 # apps have it (1.0.0b1 to 3.1.0b5 shipped 50.0.1). As DA Assistant floors
 # them (9b1d6b8, Nov 2026). cryptography is held below 51 with the author's
 # other apps until a release reads it (pyOpenSSL 26.5 would take it).
 pyasn1>=0.6.5
-dnspython>=2.9.0
+dnspython>=2.9.2
 cryptography>=50.0.2,<51
 # urllib3, under requests (Tinfoil's attestation fetch) and Sigstore's TUF
 # update: 2.8.1 fixes proxy headers sent on through a tunnel's redirect,

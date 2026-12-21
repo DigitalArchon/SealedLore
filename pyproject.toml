@@ -68,7 +68,7 @@ dependencies = [
     "certifi>=2026.11.20",
     "cryptography>=50.0.2,<51",
     "pyasn1>=0.6.5",
-    "dnspython>=2.9.0",
+    "dnspython>=2.9.2",
     "urllib3>=2.8.1",
 ]
 
