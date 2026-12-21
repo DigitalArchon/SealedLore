@@ -596,6 +596,19 @@ def test_the_listing_is_fetched_without_the_key_and_read_as_the_apps_shape():
     assert listing_entries({"data": [{"id": 3, "type": "chat"}, "x"]}) == {}
 
 
+def test_fields_the_listing_adds_are_read_past():
+    """Tinfoil's listing grows (hugging_face_id and quantization, Dec 2026,
+    quantization sometimes null): the client reads the fields it knows and
+    nothing else, so a new one changes nothing and refuses nothing."""
+    grown = json.loads(json.dumps(MODELS))
+    for index, item in enumerate(grown["data"]):
+        item["hugging_face_id"] = f"org/{item.get('id')}"
+        item["quantization"] = None if index % 2 else "mxfp4"
+        item["a_field_from_tomorrow"] = {"nested": [1, 2]}
+    assert listing_entries(grown) == listing_entries(MODELS)
+    assert listing(data=grown).fetch() == listing().fetch()
+
+
 def test_tinfoils_usage_gives_its_cache_and_its_own_bill():
     """The usage of two live sealed replies (Nov 15 2026, DeepSeek V4.1 Flash,
     the same 3,840-token prefix twice): Tinfoil names a cache write
