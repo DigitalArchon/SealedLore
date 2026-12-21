@@ -137,6 +137,17 @@ def test_the_lock_meets_every_floor_the_in_file_sets():
         assert _version(version) >= _version(floor), f"{name}=={version}, below {floor}"
 
 
+def test_the_build_backend_is_past_its_advisory():
+    """setuptools builds SealedLore's own wheel (build-requirements.lock): 84.1.0
+    fixes GHSA-xmj3-9gf7-h52w, so nothing older is pinned there."""
+    lock = (APPIMAGE / "build-requirements.lock").read_text(encoding="utf-8")
+    found = re.search(r"^setuptools==(\S+) \\$", lock, re.M)
+    assert found, "build-requirements.lock pins no setuptools"
+    assert _version(found.group(1)) >= (84, 1, 0), found.group(1)
+    wanted = (APPIMAGE / "build-requirements.in").read_text(encoding="utf-8")
+    assert re.search(rf"^setuptools=={re.escape(found.group(1))}$", wanted, re.M)
+
+
 def test_a_source_install_has_the_same_floors():
     """pip install reads pyproject.toml, never the AppImage's lock."""
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][

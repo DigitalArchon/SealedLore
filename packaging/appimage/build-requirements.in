@@ -1,4 +1,6 @@
 # The build backend that turns SealedLore's source into a wheel (pyproject's
 # [build-system]). Pinned so the installed package's metadata can't change
 # under a rebuild. Run packaging/appimage/lock.sh after changing it.
-setuptools==84.0.0
+# 84.1.0 fixes GHSA-xmj3-9gf7-h52w (a path outside the target written by
+# Wheel.install_as_egg, on Windows; Dec 2026). 84.2.1 is that line's latest.
+setuptools==84.2.1
