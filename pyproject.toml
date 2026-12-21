@@ -64,12 +64,14 @@ dependencies = [
     # too: certifi without the eMudhra root (emSign ECC Root CA - G3, Oct 2026);
     # cryptography (the TEE checks use it), pyasn1, dnspython and urllib3 past
     # their advisories (packaging/appimage/requirements.in says which), and
-    # cryptography held below 51, which no release has read yet.
+    # cryptography held below 51, which no release has read yet. platformdirs
+    # too (Sigstore's trust root and tinfoil's caches are placed by it).
     "certifi>=2026.11.20",
     "cryptography>=50.0.2,<51",
     "pyasn1>=0.6.5",
     "dnspython>=2.9.2",
     "urllib3>=2.8.1",
+    "platformdirs>=4.14.8",
 ]
 
 [project.urls]

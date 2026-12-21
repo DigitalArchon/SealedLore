@@ -126,7 +126,7 @@ def test_the_lock_meets_every_floor_the_in_file_sets():
     named = {name: floor for name, floor, _cap in floors}
     assert named["pyasn1"] == "0.6.5" and named["dnspython"] == "2.9.2"
     assert named["cryptography"] == "50.0.2" and named["certifi"] == "2026.11.20"
-    assert named["urllib3"] == "2.8.1"
+    assert named["urllib3"] == "2.8.1" and named["platformdirs"] == "4.14.8"
     locked = _locked()
     for name, floor, cap in floors:
         version = locked[re.sub(r"[-_.]+", "-", name).lower()]
