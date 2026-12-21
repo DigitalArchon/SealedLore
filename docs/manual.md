@@ -4732,7 +4732,11 @@ computer switch any of that on:
   `DO_NOT_TRACK=1`, `HF_HUB_DISABLE_TELEMETRY=1` and others), for SealedLore
   and for the programs it starts (its tor, for phone access). Where
   OpenTelemetry's library is installed, its tracing, metrics and logs are
-  fixed to do nothing, so nothing loaded later can turn them on.
+  fixed to do nothing, so nothing loaded later can turn them on. pydantic,
+  which SealedLore builds its data with, loads no plugin (Logfire's is one).
+  A crash reporter the system's Python installs for every program (Ubuntu's
+  apport, Fedora's ABRT) is set aside for Python's own, so an error is never
+  handed to it.
 - **It won't start with telemetry code loaded into it.** Something on the
   computer can load code into every Python program before the program's own
   (a `sitecustomize` module, a `.pth` file, or `PYTHONPATH` naming one, as

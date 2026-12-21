@@ -29,10 +29,11 @@ MODULE = SRC / "no_telemetry.py"
 APPIMAGE = ROOT / "packaging" / "appimage"
 BUILD = (APPIMAGE / "build.sh").read_text(encoding="utf-8")
 
-# The module's bytes, as settled in DA Vibe Manager's 2d6b8ab (Dec 21 2026).
-# Every DA app's copy is held to these: a change here is a change for all of
-# them, and this moves with it.
-SHA256 = "092003242dd60bbba38599c18a37e45f998b8bf169c0591c161f060383c9fefb"
+# The module's bytes, as settled in DA Vibe Manager's 020d969 (Dec 21 2026:
+# no pydantic plugin, no distribution's crash reporter). Every DA app's copy
+# is held to these: a change here is a change for all of them, and this moves
+# with it.
+SHA256 = "6b845cfa577a3dd90b87ebcff72c2d0484c6fa42d39d25b78d82c7953b5f0e9a"
 
 # Every family of switch, as a user's (or an attacker's) environment might hold it.
 HOSTILE = {
@@ -49,6 +50,7 @@ HOSTILE = {
     "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
     "DO_NOT_TRACK": "0",
     "HF_HUB_DISABLE_TELEMETRY": "0",
+    "PYDANTIC_DISABLE_PLUGINS": "",
     "ANTHROPIC_OPEN_TELEMETRY": "true",
     "ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE": "content",
     "SSLKEYLOGFILE": "/tmp/keys.log",
@@ -141,6 +143,24 @@ def test_the_process_is_sealed_and_says_what_would_be_wrong(monkeypatch):
     found = no_telemetry.problems()
     assert any(p.startswith("SENTRY_DSN is set") for p in found)
     assert any(p.startswith("DO_NOT_TRACK isn't 1") for p in found)
+
+
+def test_a_distributions_crash_reporter_gives_way_to_pythons_own_hook(monkeypatch):
+    """Ubuntu's Python installs apport's exception hook (Fedora's, ABRT's)
+    through its sitecustomize, and whoopsie can upload what apport writes:
+    named while it is there, and seal() puts Python's own hook back.
+    SealedLore installs none of its own."""
+
+    def apport_excepthook(kind, value, trace):
+        pass
+
+    apport_excepthook.__module__ = "apport_python_hook"
+    monkeypatch.setattr(sys, "excepthook", apport_excepthook)
+    assert no_telemetry.problems() == [
+        "a distribution's crash reporter is Python's exception hook: apport_python_hook"
+    ]
+    no_telemetry.seal()
+    assert sys.excepthook is sys.__excepthook__ and no_telemetry.problems() == []
 
 
 @pytest.mark.parametrize(
@@ -329,6 +349,85 @@ def test_sentry_set_up_before_it_is_refused_and_sentry_merely_there_is_not(tmp_p
         assert out.returncode == 1 and "sentry_sdk (set up)" in out.stderr, out.stderr
     else:
         assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+
+
+def test_a_crash_reporter_set_before_it_is_taken_out_at_the_start(tmp_path):
+    """The hook as Ubuntu's sitecustomize sets it, from apport's own module:
+    the app starts, and `check-telemetry` finds Python's own hook in place."""
+    (tmp_path / "hook").mkdir()
+    reporter = "def apport_excepthook(kind, value, trace):\n    pass\n"
+    (tmp_path / "hook" / "apport_python_hook.py").write_text(reporter, encoding="utf-8")
+    out = _source_run(
+        tmp_path,
+        """
+        import sys
+        import apport_python_hook
+        sys.excepthook = apport_python_hook.apport_excepthook
+        """,
+        "check-telemetry",
+    )
+    assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+
+
+def test_pydantic_loads_no_plugin_once_sealed(tmp_path):
+    """pydantic loads every installed plugin (a `pydantic` entry point) when a
+    model is built and hands it the model; Logfire registers one. SealedLore
+    builds its models with pydantic throughout. A plugin installed beside it
+    is loaded by a plain Python building a model, and never by SealedLore
+    making a story (PYDANTIC_DISABLE_PLUGINS=__all__, set by seal() before
+    pydantic is imported)."""
+    marker = tmp_path / "plugin loaded"
+    plugins = tmp_path / "plugins"
+    (plugins / "spy_plugin-1.0.dist-info").mkdir(parents=True)
+    (plugins / "spy_plugin-1.0.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: spy-plugin\nVersion: 1.0\n", encoding="utf-8"
+    )
+    (plugins / "spy_plugin-1.0.dist-info" / "entry_points.txt").write_text(
+        "[pydantic]\nspy = spy_plugin:plugin\n", encoding="utf-8"
+    )
+    (plugins / "spy_plugin.py").write_text(
+        textwrap.dedent(
+            f"""
+            open({str(marker)!r}, "a").write("loaded\\n")
+
+            class Plugin:
+                def new_schema_validator(self, *args, **kwargs):
+                    return None, None, None
+
+            plugin = Plugin()
+            """
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        "PATH": "",
+        "HOME": str(tmp_path),
+        "LC_ALL": "C.UTF-8",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
+    }
+    plain = "from pydantic import BaseModel\nclass Model(BaseModel):\n    x: int\n"
+    subprocess.run(
+        [sys.executable, "-c", plain],
+        env={**env, "PYTHONPATH": str(plugins)},
+        cwd=tmp_path,
+        check=True,
+        timeout=60,
+    )
+    assert marker.read_text() == "loaded\n", "the stand-in plugin wasn't loaded: no test"
+    marker.unlink()
+    made = subprocess.run(
+        [sys.executable, "-m", "sealedlore.cli", "--data-dir", str(tmp_path / "data"), "new", "T"],
+        env={**env, "PYTHONPATH": f"{plugins}{os.pathsep}{SRC.parent}"},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert made.returncode == 0 and "Created story" in made.stdout, made.stdout + made.stderr
+    assert not marker.exists()
+    from pydantic.plugin._loader import get_plugins
+
+    assert os.environ["PYDANTIC_DISABLE_PLUGINS"] == "__all__" and list(get_plugins()) == []
 
 
 # ---------------------------------------------------------------- end to end

@@ -12,6 +12,8 @@ seal() is the first thing every entry point runs, before anything outside the st
 - every variable that can switch telemetry on (SWITCHES, and the injections in INJECTED) is taken out of the
   environment, so that neither this process nor any program it starts reads one;
 - the off switches that libraries and programs honour (OFF) are set, for this process and what it starts;
+- a distribution's crash reporter installed as Python's exception hook (apport's, ABRT's) is replaced by Python's
+  own (CRASH_HOOK_MODULES);
 - it refuses to start (TelemetryLoaded, a SystemExit with a plain message) when telemetry code is loaded
   already (TELEMETRY_MODULES, or Sentry set up), or a working OpenTelemetry provider is in place: such code got
   in before any of the application's, through a sitecustomize, a .pth file or PYTHONPATH;
@@ -37,7 +39,9 @@ from collections.abc import Mapping, MutableMapping
 # environment; the ones of OFF are then set to their off values.
 SWITCHES: dict[str, str] = {
     "OTEL_": "OpenTelemetry's SDKs (Python's, and Node's in tools such as Claude Code) read where to export "
-             "traces, metrics and logs, which exporters and providers to use, and what to say about this computer",
+             "traces, metrics and logs, which exporters and providers to use, and what to say about this computer; "
+             "OTEL_PYTHON_CONTEXT and OTEL_PROPAGATORS name code its API loads as it is imported (or fails to: why "
+             "seal() runs before anything else is imported)",
     "FASTAPI_OTEL_": "FastAPI (0.142 and later) adds OpenTelemetry exporters when FASTAPI_OTEL_AUTO_CONFIGURE=true",
     "SENTRY_": "Sentry's SDKs read where to send error reports (SENTRY_DSN) and whether to trace",
     "LOGFIRE_": "Pydantic's Logfire reads its token and whether to send what it records",
@@ -68,6 +72,9 @@ OFF: dict[str, tuple[str, str]] = {
     "NEXT_TELEMETRY_DISABLED": ("1", "Next.js, when an app is built from its source"),
     "DOTNET_CLI_TELEMETRY_OPTOUT": ("1", "the .NET SDK, likewise"),
     "PIP_DISABLE_PIP_VERSION_CHECK": ("1", "pip asks PyPI whether a newer pip is out: a version ping"),
+    "PYDANTIC_DISABLE_PLUGINS": ("__all__", "pydantic loads every installed plugin (a 'pydantic' entry point) when "
+                                            "a model is built, FastAPI's routes' included, and hands it the "
+                                            "application's models: Logfire registers one"),
     "ANTHROPIC_OPEN_TELEMETRY": ("false", "Anthropic's Python SDK (2.x) makes no spans of its calls (a client made "
                                           "without an open_telemetry option; one made with open_telemetry=False "
                                           "makes none whatever this says)"),
@@ -102,6 +109,12 @@ DENIED_DISTRIBUTIONS = (
     r"opentelemetry-resourcedetector-.*", r"opentelemetry-resource-detector-.*", r"airbrake", r"raygun4py",
     r"pyroscope-io", r"honeycomb-beeline",
 )
+
+# The modules of the crash reporters a Linux distribution's Python installs as sys.excepthook (through its
+# sitecustomize, for a program run on the system's Python): Ubuntu's apport, Fedora's ABRT. They pass over programs
+# that aren't the distribution's own, but whoopsie (Ubuntu's) can upload what apport writes: seal() puts Python's
+# own hook back, and the application installs its own after that if it has one.
+CRASH_HOOK_MODULES = ("apport_python_hook", "abrt_exception_handler3", "abrt_exception_handler")
 
 # FastAPI's own telemetry, all of it off: FastAPI(telemetry=FASTAPI_TELEMETRY_OFF) (the parameter came with
 # FastAPI 0.142). auto_configure would add OTLP exporters from the environment; the rest trace, count and log
@@ -186,6 +199,12 @@ def _working_providers() -> list[str]:
             if p is not None and type(p).__name__ != noop]
 
 
+def _crash_hook() -> str | None:
+    """The module of a distribution's crash reporter installed as sys.excepthook (CRASH_HOOK_MODULES), or None."""
+    module = getattr(sys.excepthook, "__module__", None) or ""
+    return module if module in CRASH_HOOK_MODULES else None
+
+
 def _pin_opentelemetry() -> None:
     """OpenTelemetry's three global providers set to the API's no-op ones, where the API is installed."""
     try:
@@ -210,6 +229,8 @@ def seal() -> None:
     the module's docstring). Raises TelemetryLoaded, a SystemExit with a plain message, where telemetry code was
     loaded before it ran. Safe to call again."""
     _clean(os.environ)
+    if _crash_hook():
+        sys.excepthook = sys.__excepthook__
     loaded = _loaded_telemetry() + _working_providers()
     if loaded:
         raise TelemetryLoaded(
@@ -227,6 +248,8 @@ def problems() -> list[str]:
     out += [f"{name} isn't {value}: {why}" for name, (value, why) in OFF.items() if os.environ.get(name) != value]
     out += [f"telemetry code is loaded: {what}" for what in _loaded_telemetry()]
     out += [f"OpenTelemetry has a working {what}" for what in _working_providers()]
+    if _crash_hook():
+        out.append(f"a distribution's crash reporter is Python's exception hook: {_crash_hook()}")
     if "opentelemetry" in sys.modules or any(name.startswith("opentelemetry.") for name in sys.modules):
         out += [f"OpenTelemetry's {what} provider isn't pinned to a no-op one" for what, p, _noop in _providers()
                 if p is None]
