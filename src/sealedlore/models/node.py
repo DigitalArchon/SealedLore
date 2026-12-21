@@ -151,6 +151,9 @@ class NodeMeta(BaseModel):
     # The first 8 characters of the instance an "encrypted" reply was sealed
     # to, where the service chooses one (Chutes): its tooltip names it.
     tee_instance: str | None = None
+    # The suite an "encrypted" message was sealed with, where EHBP sealed it:
+    # "x25519", or "mlkem768-x25519" (post-quantum); None before Dec 2026.
+    tee_sealing: str | None = None
     # The first message of a branch carries its name (engine/branches.py).
     # A branch is made only by rewriting an earlier message; takes are not.
     branch_name: str | None = None

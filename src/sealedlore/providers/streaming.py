@@ -436,6 +436,11 @@ class StreamingHttpProvider(ChatProvider):
             words = f"End-to-end encrypted ({name})"
             if completed is not None and completed.sealed:
                 words += ", the reply opened with the attested key"
+                if completed.sealing:
+                    from sealedlore.providers.tinfoil_v3 import SUITE_WORDS
+
+                    suite = SUITE_WORDS.get(completed.sealing, completed.sealing)
+                    words += f"; sealed with {suite}"
             return words
         if privacy.private:
             return f"TEE ({name}): over HTTPS to an enclave it attests separately"

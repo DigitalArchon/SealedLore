@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pin everything the AppImage installs, by version and hash:
 #   requirements.in        -> requirements.lock        (what ships)
+#   tinfoil-v3.in          -> tinfoil-v3.lock          (Tinfoil's V3 verifier, alone)
 #   build-requirements.in  -> build-requirements.lock  (the build backend)
 #
 # Uses the same pinned uv as build.sh (fetched into build/appimage/cache).
@@ -49,7 +50,10 @@ for package in "${NOT_SHIPPED[@]}"; do
     left_out+=(--no-emit-package "$package")
 done
 compile requirements.in requirements.lock "${left_out[@]}"
+# tinfoil 0.16.1 alone, for its folder of its own: what it needs is the app's
+# (requirements.lock), which its process runs on.
+compile tinfoil-v3.in tinfoil-v3.lock --no-deps
 # setuptools is only published as a wheel for every Python; the backend's own
 # build needs nothing else.
 compile build-requirements.in build-requirements.lock
-echo "Locked: $(grep -c '==' requirements.lock) packages to ship, $(grep -c '==' build-requirements.lock) to build"
+echo "Locked: $(grep -c '==' requirements.lock) packages to ship, $(grep -c '==' tinfoil-v3.lock) for the V3 verifier, $(grep -c '==' build-requirements.lock) to build"

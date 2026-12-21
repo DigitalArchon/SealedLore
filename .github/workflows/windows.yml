@@ -43,6 +43,14 @@ jobs:
           python tools/fetch_tokenizer.py "$RUNNER_TEMP/tiktoken"
           echo "TIKTOKEN_CACHE_DIR=$RUNNER_TEMP/tiktoken" >> "$GITHUB_ENV"
 
+      # Tinfoil's V3 verifier, tinfoil 0.16.1 in a folder of its own, as a source
+      # install makes it: the tests that verify a recorded document run on it.
+      - name: Tinfoil's V3 verifier
+        shell: bash
+        run: |
+          python tools/install_tinfoil_v3.py --folder "$RUNNER_TEMP/tinfoil-v3"
+          echo "SEALEDLORE_TINFOIL_V3=$RUNNER_TEMP/tinfoil-v3" >> "$GITHUB_ENV"
+
       - name: Tests
         run: python -m pytest -q -rs
 

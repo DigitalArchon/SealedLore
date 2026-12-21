@@ -85,6 +85,9 @@ class Attestation(BaseModel):
     latest_release: str = ""
     latest_checked: bool = False
     hpke_key_sha256: str = ""
+    # The suite the key seals with: "x25519", or "mlkem768-x25519"
+    # (post-quantum, Tinfoil's V3 hpke-pq key); "" before Dec 2026.
+    sealing: str = ""
 
 
 class PrivacyRecord(BaseModel):

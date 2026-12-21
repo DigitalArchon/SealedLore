@@ -26,8 +26,8 @@ from sealedlore.models.config import (  # noqa: E402
     ProviderConfig,
 )
 from sealedlore.providers.privacy import TINFOIL, privacy_at, privacy_of  # noqa: E402
-from sealedlore.providers.sealed_ehbp import attestation_record  # noqa: E402
-from sealedlore.providers.tinfoil_direct import TinfoilDirect  # noqa: E402
+from sealedlore.providers.tinfoil_direct import TinfoilDirect, v3_record  # noqa: E402
+from sealedlore.providers.tinfoil_v3 import MLKEM768_X25519, X25519  # noqa: E402
 
 NANO = "https://nano-gpt.com/api/v1"
 
@@ -37,18 +37,11 @@ def app() -> QApplication:
     return QApplication.instance() or QApplication([])
 
 
-def tinfoil_record():
-    return attestation_record(
-        enclave="inference.tinfoil.sh",
-        hardware="AMD SEV-SNP",
-        measurement="07c3b78a",
-        release_digest="cb88bff7" * 8,
-        release_tag="v0.0.176",
-        latest_release="",
-        latest_checked=True,
-        hpke_public_key="aa",
-        service=TINFOIL,
-    )
+def tinfoil_record(sealing: str = MLKEM768_X25519):
+    """What Tinfoil's V3 attestation proved (providers/tinfoil_direct.py)."""
+    from tests.test_tinfoil_direct import facts
+
+    return v3_record("inference.tinfoil.sh", facts(), sealing, "aa")
 
 
 def config(**changes) -> Config:
@@ -142,6 +135,22 @@ def test_an_encrypted_passages_tooltip_names_who_sealed_it():
     assert tee_tip("verified", None, "tinfoil") == tee_tip("verified", None)
 
 
+def test_an_encrypted_message_says_which_sealing_it_went_with():
+    """Post-quantum on the mark itself; the suite, either way, in its tooltip;
+    nothing claimed for a message from before it was recorded."""
+    from sealedlore.gui.transcript import sealed_with
+
+    tip = tee_tip("encrypted", None, "tinfoil", None, MLKEM768_X25519)
+    assert tip.endswith("Sealed with ML-KEM-768 with X25519 (post-quantum).")
+    assert "Sealed with X25519 (not post-quantum)." in tee_tip(
+        "encrypted", None, "tinfoil", None, X25519
+    )
+    assert "Sealed with X25519" in tee_tip("encrypted", None, None, None, X25519), "NanoGPT's too"
+    assert "Sealed with" not in tee_tip("encrypted", None, "tinfoil")
+    assert sealed_with("encrypted", MLKEM768_X25519) == ", post-quantum"
+    assert sealed_with("encrypted", X25519) == "" and sealed_with("verified", MLKEM768_X25519) == ""
+
+
 def test_test_attestation_attests_tinfoil_without_the_key(monkeypatch):
     seen: list = []
 
@@ -162,7 +171,11 @@ def test_test_attestation_attests_tinfoil_without_the_key(monkeypatch):
     )
     check = check_attestation(settings)
     assert check.outcome == "encrypted" and "Tinfoil's router attested" in check.headline
+    assert "sealed post-quantum (ML-KEM-768 with X25519)" in check.headline
     assert "Tinfoil's router enclave at inference.tinfoil.sh" in check.detail
+    assert "V3 attestation" in check.detail and "v0.0.193" in check.detail
+    monkeypatch.setattr(TinfoilDirect, "attest", lambda self: tinfoil_record(X25519))
+    assert "sealed with X25519 (not post-quantum)" in check_attestation(settings).headline
     monkeypatch.setattr(TinfoilDirect, "still_offered", lambda self, model: False)
     assert check_attestation(settings).outcome == "retired"
 
@@ -194,7 +207,7 @@ def test_a_chat_on_tinfoil_is_sealed_attested_and_says_so(app, window, monkeypat
 
     window._chat_model_changed("private/glm-5-3")  # no message yet: nothing to note under
     window._on_attested(None, None, [tinfoil_record()], [])
-    assert "🔐 E2EE · Tinfoil" in window._private_model_text()
+    assert "🔐 E2EE · Tinfoil · post-quantum" in window._private_model_text()
     assert "TEE" not in window._private_model_text()
     window._refresh_model_button()
     assert "Tinfoil's router enclave" in window.model_button.toolTip()

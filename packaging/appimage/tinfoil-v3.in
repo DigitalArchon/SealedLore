@@ -1,0 +1,7 @@
+# Tinfoil's V3 attestation verifier, in a folder of its own (usr/lib/tinfoil-v3
+# in the AppImage; a source install's in the data folder, by
+# tools/install_tinfoil_v3.py): tinfoil 0.16.1 can't share a process with the
+# 0.15.0 that NanoGPT's relay still needs (providers/tinfoil_v3.py). Locked
+# without its requirements (lock.sh's --no-deps): the verifier runs on the
+# app's own site-packages, whose lock meets them (tests/test_tinfoil_v3.py).
+tinfoil==0.16.1

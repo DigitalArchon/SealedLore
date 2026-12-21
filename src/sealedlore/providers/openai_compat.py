@@ -159,6 +159,10 @@ class OpenAICompatibleProvider(StreamingHttpProvider):
         request, so two at once never share what one of them found."""
         return self._trace
 
+    def _sealing(self) -> str | None:
+        """The suite an end-to-end encrypted client sealed the request with."""
+        return None
+
     def _accept(self, response: httpx.Response) -> None:
         """Called on a successful response before its body is read."""
 
@@ -293,6 +297,7 @@ class OpenAICompatibleProvider(StreamingHttpProvider):
             sent_at=sent_at,
             stop=self._wake,
             sealed=self.sealed_replies,
+            sealing=self._sealing() if self.sealed_replies else None,
             reasoning_tokens=max(_reasoning_tokens(usage_raw), reasoning_chars // 4),
             # Neither said: the connection closed partway (a gateway's
             # timeout reads as a clean end). Either is enough for a whole one.

@@ -1,0 +1,8 @@
+{
+ "note": "GET https://inference.tinfoil.sh/.well-known/tinfoil-attestation?nonce=<nonce>, keyless, Dec 21 2026: Tinfoil's V3 document, kept byte for byte (v3_document.json) and verified offline as of received_at (tinfoil 0.16.1's verify_v3_at).",
+ "url": "https://inference.tinfoil.sh/.well-known/tinfoil-attestation",
+ "nonce": "88adf76e5e8f6c22f7b9e65d78105694f6ad696a2e8aaab986d66be8477b407c",
+ "received_at": "2026-12-21T20:20:53Z",
+ "sha256": "903c44c118d61fd69e2014e0367b649814f663b6aa4afc40b1004efc49000733",
+ "bytes": 88656
+}

@@ -3281,6 +3281,7 @@ class StorySession(
             if not (node.meta.tee == "encrypted" and self.story_sealed(model)):
                 node.meta.tee = None
                 node.meta.tee_service = None
+                node.meta.tee_sealing = None
                 self._unmark_sent(node)
         elif node.meta.tee is not None:
             sealed = node.meta.tee == "encrypted" and self.privacy(model).sealed
@@ -3763,6 +3764,7 @@ class StorySession(
             node.meta.tee_upstream = None
             node.meta.tee_service = None
             node.meta.tee_instance = None
+            node.meta.tee_sealing = None
         node.content = content
         if ooc is not None:
             node.ooc = ooc.strip() or None

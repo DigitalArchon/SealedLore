@@ -428,6 +428,40 @@ def test_a_chat_on_a_sealed_endpoint_is_kept_to_sealed_models(tmp_path):
     session.check_chat_model("private/glm-5-3")  # sealed to sealed, any service (D8)
 
 
+def test_a_tinfoil_message_keeps_the_suite_it_was_sealed_with(tmp_path):
+    """Each reply, and the author's message it answers, says which sealing it
+    went with (post-quantum or not): a passage continued under a weaker suite
+    says the weaker, and an edit takes the mark off with its suite."""
+    from sealedlore.providers.base import StreamCompleted
+    from sealedlore.providers.tinfoil_v3 import MLKEM768_X25519, X25519
+    from tests.conftest import make_exchange
+
+    cfg = endpoints(tinfoil())
+    story = Story(title="Sealed", mode="chat", chat_keep="memory")
+    story.defaults.main_model = "Tinfoil::glm-5-3"
+    nodes = make_exchange(1)
+    story.active_leaf_id = nodes[-1].id
+    session = StorySession(
+        StoryBundle(story=story, nodes=nodes), cfg, MockChatProvider(), root=tmp_path
+    )
+    reply, sent = nodes[-1], nodes[-2]
+    reply.meta.model = "Tinfoil::glm-5-3"
+    session._last_sealed = True
+    session._last_completed = StreamCompleted(sealed=True, sealing=MLKEM768_X25519)
+    session._check_tee(reply)
+    assert (reply.meta.tee, reply.meta.tee_service, reply.meta.tee_sealing) == (
+        "encrypted",
+        "tinfoil",
+        MLKEM768_X25519,
+    )
+    assert (sent.meta.tee, sent.meta.tee_sealing) == ("encrypted", MLKEM768_X25519)
+    session._last_completed = StreamCompleted(sealed=True, sealing=X25519)
+    session._check_tee(reply)
+    assert reply.meta.tee_sealing == X25519, "continued under X25519: the weaker"
+    session.edit_node(reply.id, "Changed by hand.")
+    assert reply.meta.tee is None and reply.meta.tee_sealing is None
+
+
 def test_a_private_scene_is_judged_on_its_own_endpoint(tmp_path):
     """The scene's model is on Settings → Private's endpoint, not on the
     endpoint its bare id would name among the chat endpoints."""

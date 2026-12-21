@@ -83,6 +83,7 @@ from sealedlore.providers.privacy import (
     rank,
     record_of,
 )
+from sealedlore.providers.tinfoil_v3 import X25519
 from sealedlore.threads import BackgroundThread
 
 # Fewer than this many recent messages left in a private prompt, and the
@@ -1231,8 +1232,17 @@ class PrivateRuntime:
         if node is not None and getattr(self, "_last_sealed", False):
             node.meta.tee = self._with_carried(node, "encrypted")
             node.meta.tee_service = self._tee_service(node.meta.model or "")
-            sealed_to = getattr(getattr(self, "_last_completed", None), "sealed_to", None)
+            completed = getattr(self, "_last_completed", None)
+            sealed_to = getattr(completed, "sealed_to", None)
             node.meta.tee_instance = sealed_to[:8] if isinstance(sealed_to, str) else None
+            # Which suite sealed it (post-quantum or not), where EHBP did; a
+            # passage continued under another suite says the weaker.
+            sealing = getattr(completed, "sealing", None)
+            sealing = sealing if isinstance(sealing, str) else None
+            before = node.meta.tee_sealing
+            if before and sealing and before != sealing:
+                sealing = X25519
+            node.meta.tee_sealing = sealing
             if node.meta.tee == "encrypted":
                 # Only with a passage wholly sealed: one carried on from a
                 # part with no mark was sent with its turn in the clear once.
@@ -1290,6 +1300,7 @@ class PrivateRuntime:
         if parent is not None and parent.kind == "user":
             parent.meta.tee = None
             parent.meta.tee_service = None
+            parent.meta.tee_sealing = None
 
     def _mark_sent(self, reply: Node, how: str, *, keep_received: bool = False) -> None:
         """Mark the author's message a reply answers with how it was sent."""
@@ -1300,6 +1311,7 @@ class PrivateRuntime:
             return
         parent.meta.tee = how
         parent.meta.tee_service = reply.meta.tee_service if how == "encrypted" else None
+        parent.meta.tee_sealing = reply.meta.tee_sealing if how == "encrypted" else None
 
     def _log_turn(self, kind: str, body: dict[str, Any], span: PrivateSpan | None) -> str:
         """The API log for a turn: as usual, but a memory-only scene's calls

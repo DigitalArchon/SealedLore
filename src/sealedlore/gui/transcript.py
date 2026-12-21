@@ -52,6 +52,7 @@ from sealedlore.models.node import (
 )
 from sealedlore.models.private import TeeUpstream
 from sealedlore.providers.tee import upstream_label, upstream_words
+from sealedlore.providers.tinfoil_v3 import MLKEM768_X25519, SUITE_WORDS
 
 # How far from the bottom still counts as "reading the newest text".
 FOLLOW_TOLERANCE_PX = 48
@@ -1732,18 +1733,32 @@ SEALED_BY_TIPS = {
 }
 
 
+def sealed_with(tee: str | None, sealing: str | None) -> str:
+    """Beside an encrypted message's mark: post-quantum, where it was sealed so."""
+    return ", post-quantum" if tee == "encrypted" and sealing == MLKEM768_X25519 else ""
+
+
 def tee_tip(
     tee: str,
     upstream: TeeUpstream | None,
     service: str | None = None,
     instance: str | None = None,
+    sealing: str | None = None,
 ) -> str:
     """A TEE mark's tooltip, with who ran the model where that was looked up,
     and who sealed an encrypted message when that wasn't NanoGPT (and to
-    which instance, where the service chooses one)."""
+    which instance, where the service chooses one), and with which suite,
+    where that was recorded."""
+    suite = (
+        f"\n\nSealed with {SUITE_WORDS.get(sealing, sealing)}."
+        if tee == "encrypted" and sealing
+        else ""
+    )
     if tee == "encrypted" and service in SEALED_BY_TIPS:
         sealed_to = f" Sealed to instance {instance}…." if instance else ""
-        return SEALED_BY_TIPS[service] + sealed_to
+        return SEALED_BY_TIPS[service] + sealed_to + suite
+    if tee == "encrypted":
+        return TEE_MARK_TIPS[tee] + suite
     tip = TEE_MARK_TIPS[tee]
     if tee in ("verified", "signed") and upstream is not None:
         tip += "\n\n" + upstream_words(upstream)
@@ -2328,7 +2343,8 @@ class TranscriptView(QScrollArea):
                 label += "  ·  private"
             # How the reply's check went (TEE_MARKS), or how the message went,
             # and who ran the model, where that was looked up.
-            label += TEE_MARKS.get(tee or "", "") + run_by(tee, node.meta.tee_upstream)
+            label += TEE_MARKS.get(tee or "", "") + sealed_with(tee, node.meta.tee_sealing)
+            label += run_by(tee, node.meta.tee_upstream)
         widget = self.add_message(
             label,
             node.content,
@@ -2358,7 +2374,13 @@ class TranscriptView(QScrollArea):
             widget.setToolTip("Written in a private scene: only the private model ever saw it.")
         if tee in TEE_MARK_TIPS:
             widget.setToolTip(
-                tee_tip(tee, node.meta.tee_upstream, node.meta.tee_service, node.meta.tee_instance)
+                tee_tip(
+                    tee,
+                    node.meta.tee_upstream,
+                    node.meta.tee_service,
+                    node.meta.tee_instance,
+                    node.meta.tee_sealing,
+                )
             )
         if node.meta.private_summary_of:
             widget.setProperty("privatesummary", "true")

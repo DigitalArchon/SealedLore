@@ -1,0 +1,2 @@
+# Kept byte for byte: a recorded attestation document whose bytes are checked.
+tests/data/tinfoil/v3_document.json -text

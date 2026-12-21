@@ -1,23 +1,25 @@
 {
- "reviewed_on": "2026-11-15",
+ "reviewed_on": "2026-12-21",
  "sdk": {
   "package": "tinfoil",
   "version": "0.15.0",
-  "ehbp_version": "0.8.0"
+  "ehbp_version": "0.8.0",
+  "note": "NanoGPT's relay's (providers/private_mode.py): tinfoil 0.15.0 attests the older bundle the relay serves, beside tinfoil-ehbp 0.8.0."
  },
  "router_repo": "tinfoilsh/confidential-model-router",
- "router_release": "v0.0.176",
- "atc": "https://atc.tinfoil.sh",
+ "router_release": "v0.0.193",
  "base_url": "https://inference.tinfoil.sh/v1",
  "paths": {
-  "attestation": "/attestation",
+  "attestation": "/.well-known/tinfoil-attestation",
   "chat": "/v1/chat/completions",
   "models": "/v1/models"
  },
- "attestation_asks_for": {
-  "method": "POST",
-  "field": "enclaveUrl",
-  "note": "ATC's plain GET of /attestation served either router's bundle (router-0.tinfoil.sh or inference.tinfoil.sh, each with its own TLS key; live Nov 15 2026); asked for the endpoint's host, it serves that one's."
+ "attestation_from": {
+  "host": "inference.tinfoil.sh",
+  "note": "Dec 21 2026, keyless: inference.tinfoil.sh served its own V3 document (88 KB) at one address with one TLS key on 40 handshakes out of 40, its document binding that key on 8 fetches out of 8 (the same hpke and hpke-pq keys each time); atc.tinfoil.sh/router-attestation named it or router-0.tinfoil.sh, another router with another key. The document is fetched from the endpoint's own host, the key goes only there, pinned.",
+  "format": "https://tinfoil.sh/predicate/attestation/v3",
+  "pin": "repo",
+  "pin_note": "The document carries GitHub repository collateral: Pin(repo=tinfoilsh/confidential-model-router) verifies it, Pin(project=...) alone is refused at provenance."
  },
  "chat_type": "chat",
  "listing_fields": [
@@ -73,10 +75,24 @@
  ],
  "cache_secret_field": "user_cache_secret",
  "verification_steps": [
-  "verifyCode",
-  "verifyEnclave",
-  "compareMeasurements"
+  "envelope",
+  "provenance",
+  "quote",
+  "policy"
  ],
- "tls_key_field": "tlsPublicKey",
- "reply_nonce_header": "Ehbp-Response-Nonce"
+ "reply_nonce_header": "Ehbp-Response-Nonce",
+ "v3_sdk": {
+  "package": "tinfoil",
+  "version": "0.16.1",
+  "wheel_sha256": "182d89b41f2e7ef722ee42850f068010e34470c88a512d4fc0bcdc68d97ccef3",
+  "requires_dist": [
+   "cryptography>=48",
+   "httpx>=0.28",
+   "rfc3161-client>=1.0.7",
+   "sigstore-models>=0.0.6",
+   "tinfoil-ehbp>=0.8.0",
+   "openai>=3.26.0; extra == 'openai'"
+  ],
+  "note": "Read Dec 21 2026: the verifier (tinfoil.verifier) opens no connections; importing it loads cryptography, rfc3161-client and sigstore-models (with pydantic), never httpx or tinfoil-ehbp, which the client classes it isn't run for need."
+ }
 }

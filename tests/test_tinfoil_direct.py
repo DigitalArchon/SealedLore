@@ -1,15 +1,15 @@
 """Tinfoil's own API, end-to-end encrypted (providers/tinfoil_direct.py).
 
 Offline. The fake enclave of tests/test_private_mode.py holds a real X25519
-key and speaks EHBP, so sealed round trips seal and open real ciphertext. The
-attestation runs Tinfoil's real SDK over a capture of Tinfoil's public bundle
-(tests/data/tinfoil/bundle.json: GET https://atc.tinfoil.sh/attestation, Nov
-14 2026, keyless): the SEV-SNP report verified against AMD's chain with the
-bundle's VCEK and the enclave certificate's binding, at the capture's moment;
-only Sigstore's check of the release (it needs Sigstore's TUF root, online) is
-stood in for. tests/data/tinfoil/models.json is GET
-https://inference.tinfoil.sh/v1/models the same day; router_release.json and
-hardware_release.json are the two releases the SDK reads, trimmed. The TLS
+key and speaks EHBP, so sealed round trips seal and open real ciphertext; its
+post-quantum twin here holds a real ML-KEM-768 + X25519 key. The attestation
+is Tinfoil's V3 document: its fetch is tested against a stand-in server, and
+the document itself, a real one from inference.tinfoil.sh (Dec 21 2026,
+tests/data/tinfoil/v3_document.json), is verified by the real tinfoil 0.16.1
+where it is installed (tests/test_tinfoil_v3.py has the runner itself).
+tests/data/tinfoil/models.json is GET https://inference.tinfoil.sh/v1/models
+(Nov 14 2026). The older bundle (bundle.json, Nov 14 2026: what NanoGPT's
+relay still serves) is verified by tinfoil 0.15.0, the relay's SDK. The TLS
 pin is checked against a real TLS server on this computer, direct and through
 a CONNECT proxy.
 """
@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import os
 import select
 import socket
 import ssl
@@ -26,6 +27,7 @@ import struct
 import sys
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -43,42 +45,54 @@ from sealedlore.models.config import (  # noqa: E402
     ModelReasoning,
     ProviderConfig,
 )
-from sealedlore.providers import make_chat_provider  # noqa: E402
+from sealedlore.providers import make_chat_provider, tinfoil_v3  # noqa: E402
 from sealedlore.providers.base import ProviderError, StreamCompleted, TextDelta  # noqa: E402
 from sealedlore.providers.privacy import TINFOIL, privacy_of  # noqa: E402
 from sealedlore.providers.sealed_ehbp import (  # noqa: E402
     CACHE_SECRET_FIELD,
+    MAX_AGE_SECONDS,
     ROUTER_REPO,
     Enclave,
     ModelRetired,
     Verified,
     _NonEmptyBodyTransport,
-    attestation_record,
 )
+from sealedlore.providers.tee import what_was_attested  # noqa: E402
 from sealedlore.providers.tinfoil_direct import (  # noqa: E402
-    ATC_URL,
     DIRECT_FIELDS,
+    FOLDER_VARIABLE,
     PIN_MISMATCH,
     Listing,
     TinfoilDirect,
     TlsPin,
     TlsPinMismatch,
     chosen_effort,
-    direct_verify,
+    fetch_document,
     listing_entries,
     spki_sha256,
-    within,
+    v3_record,
+    v3_verify,
+    verifier_folder,
 )
 from tests.test_private_mode import SECRET_WORDS, FakeEnclave, request, sse  # noqa: E402
+from tests.test_tinfoil_v3 import (  # noqa: E402
+    CAPTURE,
+    DOCUMENT,
+    NONCE,
+    RECEIVED,
+    RECORDED_TLS,
+    installed,
+    real,
+)
 
 DATA = Path(__file__).resolve().parent / "data"
 BUNDLE = json.loads((DATA / "tinfoil" / "bundle.json").read_text(encoding="utf-8"))
 MODELS = json.loads((DATA / "tinfoil" / "models.json").read_text(encoding="utf-8"))
-RELEASE = json.loads((DATA / "tinfoil" / "router_release.json").read_text(encoding="utf-8"))
 CONTRACT = json.loads((DATA / "tinfoil_direct_contract.json").read_text(encoding="utf-8"))
-# What the capture's report binds (verified below): the router's TLS key.
-ATTESTED_TLS_KEY = "e5db636af31d94d74871ab63d5e62ac2d34beab02032629dac2685149b7d99d7"
+# What the older bundle's report binds (verified below): the router's TLS key then.
+BUNDLE_TLS_KEY = "e5db636af31d94d74871ab63d5e62ac2d34beab02032629dac2685149b7d99d7"
 HOST = "inference.tinfoil.sh"
+ORIGIN = f"https://{HOST}"
 
 
 def listing(seen: list[httpx.Request] | None = None, data=MODELS) -> Listing:
@@ -90,22 +104,43 @@ def listing(seen: list[httpx.Request] | None = None, data=MODELS) -> Listing:
     return Listing(TINFOIL_BASE_URL, client=httpx.Client(transport=httpx.MockTransport(handler)))
 
 
-def record(fake: FakeEnclave, *, enclave: str = HOST, tls: str = ATTESTED_TLS_KEY) -> Verified:
+def facts(
+    hpke: str = "12" * 32, pq: str = "", *, tls: str = RECORDED_TLS, expires: str = "2999-01-01"
+) -> tinfoil_v3.Facts:
+    """What a V3 document proved, as the runner reports it (its shape is held
+    by tests/test_tinfoil_v3.py)."""
+    return tinfoil_v3.Facts(
+        tls_public_key_fp=tls,
+        hpke_public_key=hpke,
+        hpke_public_key_format=tinfoil_v3.X25519_FORMAT,
+        hpke_pq_public_key=pq,
+        code_digest="6b25ed9c" * 8,
+        code_tag="v0.0.193",
+        config_repo=ROUTER_REPO,
+        platform="sev-snp",
+        measurement={"launch": "3f06cc93" * 12},
+        freshness_expires_at=dt.datetime.fromisoformat(expires).replace(tzinfo=dt.UTC),
+        verified_at=dt.datetime(2026, 12, 21, tzinfo=dt.UTC),
+        steps=tuple((layer, "passed") for layer in tinfoil_v3.LAYERS),
+    )
+
+
+def record(
+    fake: FakeEnclave,
+    *,
+    enclave: str = HOST,
+    tls: str = RECORDED_TLS,
+    sealing: str = tinfoil_v3.X25519,
+    expires_at: dt.datetime | None = None,
+) -> Verified:
+    proved = facts(fake.public_hex, tls=tls)
     return Verified(
         hpke_public_key=fake.public_hex,
         enclave=enclave,
         tls_public_key=tls,
-        attestation=attestation_record(
-            enclave=enclave,
-            hardware="AMD SEV-SNP",
-            measurement="07c3b78a",
-            release_digest="cb88bff7" * 8,
-            release_tag="v0.0.176",
-            latest_release="",
-            latest_checked=True,
-            hpke_public_key=fake.public_hex,
-            service=TINFOIL,
-        ),
+        sealing=sealing,
+        expires_at=expires_at,
+        attestation=v3_record(enclave, proved, sealing, fake.public_hex),
     )
 
 
@@ -120,13 +155,13 @@ def fake() -> FakeEnclave:
 def direct(fake):
     attested: list[str] = []
 
-    def verifier(bundle_url: str, secret: str) -> Verified:
-        attested.append(bundle_url)
+    def verifier(origin: str, secret: str) -> Verified:
+        attested.append(origin)
         return record(fake)
 
     provider = TinfoilDirect(
         ProviderConfig(name="Tinfoil", base_url=TINFOIL_BASE_URL, api_key="tk-test", api="tinfoil"),
-        enclave=Enclave(ATC_URL, verifier=verifier),
+        enclave=Enclave(ORIGIN, verifier=verifier),
         transport_factory=lambda key, route=None: EHBPTransport.from_public_key_hex(
             key, inner=httpx.MockTransport(fake.handler)
         ),
@@ -141,7 +176,7 @@ def text_of(events) -> str:
     return "".join(e.text for e in events if isinstance(e, TextDelta))
 
 
-# --- the attestation ------------------------------------------------------------------
+# --- the older bundle, NanoGPT's relay's -----------------------------------------------
 
 
 def verify_report():
@@ -153,134 +188,276 @@ def verify_report():
     return document, document.verify(vcek_der=base64.b64decode(BUNDLE["vcek"]))
 
 
-def test_the_captured_bundle_binds_the_tls_key_the_pin_checks():
-    """Offline, at the capture's moment: AMD's chain signs the report, the
-    report binds the TLS key and the HPKE key, and the enclave certificate
-    (the one inference.tinfoil.sh served) is for the domain, carries the HPKE
-    key and the report's hash, and its key is the attested TLS key: what the
-    pin compares, in the form the pin computes it."""
+def test_the_relays_sdk_still_verifies_the_older_bundle():
+    """Offline, at the capture's moment, with tinfoil 0.15.0 (NanoGPT's relay
+    serves only this format): AMD's chain signs the report, the report binds
+    the TLS key and the HPKE key, and the enclave certificate is for the
+    domain, carries the HPKE key and the report's hash, and its key is the
+    attested TLS key, in the form the pin computes it."""
     from cryptography import x509
     from cryptography.hazmat.primitives.serialization import Encoding
     from tinfoil.attestation.bundle import verify_certificate
 
     document, verification = verify_report()
-    assert verification.public_key_fp == ATTESTED_TLS_KEY
+    assert verification.public_key_fp == BUNDLE_TLS_KEY
     assert verify_certificate(
         BUNDLE["enclaveCert"], HOST, document, verification.hpke_public_key
     ) == (verification.hpke_public_key)
     certificate = x509.load_pem_x509_certificate(BUNDLE["enclaveCert"].encode())
-    assert spki_sha256(certificate.public_bytes(Encoding.DER)) == ATTESTED_TLS_KEY
+    assert spki_sha256(certificate.public_bytes(Encoding.DER)) == BUNDLE_TLS_KEY
 
 
-@pytest.fixture
-def sdk(monkeypatch):
-    """Tinfoil's real SDK on the captured bundle: nothing but Sigstore's
-    release check stood in for, and every way to the network shut."""
-    import socket as sockets
-    import types
+# --- the V3 attestation -----------------------------------------------------------------
 
-    import tinfoil.attestation.bundle
-    import tinfoil.client
-    import tinfoil.github
 
-    from sealedlore.providers import sdk_guard
+def serving(document: bytes = DOCUMENT, status: int = 200, seen: list | None = None, **headers):
+    """A client whose server answers every request with `document`."""
 
-    _document, verification = verify_report()
-    fetched: list[str] = []
-    bundle = dict(BUNDLE)
+    def handler(req: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(req)
+        return httpx.Response(status, content=document, headers=headers)
 
-    class Reply:
-        status_code = 200
+    from sealedlore.providers.http import make_client
 
-        def raise_for_status(self) -> None:
-            return None
+    return make_client(ORIGIN, transport=httpx.MockTransport(handler), follow_redirects=False)
 
-        def json(self):
-            return bundle
 
-    def get(url, **_kwargs):
-        fetched.append(url)
-        return Reply()
+def test_the_document_comes_from_the_endpoints_own_host_for_a_fresh_nonce(fake, tmp_path):
+    """The host the key and the requests go to, never Tinfoil's ATC nor a
+    router named elsewhere; without the key; a new nonce each time, the one
+    the verifier is given; nothing from GitHub, AMD or Intel."""
+    seen: list[httpx.Request] = []
+    given: list[tuple[bytes, bytes, Path]] = []
 
-    def post(url, json=None, **_kwargs):
-        # ATC's bundle for one named enclave (the SDK's POST): as live, the
-        # bundle of the router asked for.
-        fetched.append(("POST", url, json))
-        return Reply()
+    def verify(document, nonce, folder, **_kwargs):
+        given.append((document, nonce, folder))
+        return facts(fake.public_hex)
 
-    def nowhere(*_args, **_kwargs):
-        raise AssertionError("a router lookup, or plain urllib: never reached")
+    folder = tmp_path / "v3"
+    make_folder(folder)
+    client = serving(seen=seen)
+    for _ in range(2):
+        verified = v3_verify(HOST, ORIGIN, "s" * 64, folder=folder, client=client, verify=verify)
+    assert [r.url.host for r in seen] == [HOST, HOST]
+    nonces = [r.url.params["nonce"] for r in seen]
+    assert all(r.url.path == "/.well-known/tinfoil-attestation" for r in seen)
+    assert nonces[0] != nonces[1] and [n.hex() for _d, n, _f in given] == nonces
+    assert all(len(bytes.fromhex(n)) == 32 for n in nonces)
+    assert not [r for r in seen if "authorization" in r.headers]
+    assert seen[0].headers["accept-encoding"] == "gzip, deflate"
+    assert given[0][0] == DOCUMENT and given[0][2] == folder
+    assert verified.enclave == HOST and verified.tls_public_key == RECORDED_TLS
+    assert verified.sealing == tinfoil_v3.X25519 and verified.hpke_public_key == fake.public_hex
+    assert verified.expires_at == dt.datetime(2999, 1, 1, tzinfo=dt.UTC)
 
-    class Release:
-        tag, digest = RELEASE["tag_name"], BUNDLE["digest"]
 
-    # The name the SDK's bundle fetch reads at call time (once the guard has run
-    # in this process it is the guard's stand-in for requests, not requests).
-    monkeypatch.setattr(
-        tinfoil.attestation.bundle, "requests", types.SimpleNamespace(get=get, post=post)
+def make_folder(folder: Path) -> None:
+    (folder / "tinfoil" / "verifier").mkdir(parents=True)
+    (folder / "tinfoil" / "verifier" / "__init__.py").write_text("", encoding="utf-8")
+    info = folder / f"tinfoil-{tinfoil_v3.TINFOIL_VERSION}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: tinfoil\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("status", [302, 404, 500])
+def test_a_document_that_isnt_one_sends_nothing(tmp_path, status):
+    seen: list = []
+    client = serving(status=status, seen=seen, location="https://evil.example/doc")
+    with pytest.raises(ProviderError, match=f"answered HTTP {status}; nothing was sent"):
+        fetch_document(f"{ORIGIN}/.well-known/tinfoil-attestation?nonce=00", client=client)
+    assert len(seen) == 1, "no redirect followed"
+
+
+def test_a_document_too_large_or_coded_otherwise_is_not_read():
+    big = serving(document=b" " * (tinfoil_v3.MAX_DOCUMENT_BYTES + 1))
+    with pytest.raises(ProviderError, match="larger than"):
+        fetch_document(f"{ORIGIN}/x", client=big)
+    brotli = serving(document=b"\x00" * 10, **{"content-encoding": "br"})
+    with pytest.raises(ProviderError, match="couldn't be fetched"):
+        fetch_document(f"{ORIGIN}/x", client=brotli)
+    with pytest.raises(ProviderError, match="nothing was sent"):
+        fetch_document("http://inference.tinfoil.sh/x")
+
+
+def test_without_the_verifier_nothing_is_fetched_nor_sent(fake, tmp_path, monkeypatch):
+    """No fall back to the older attestation: the request is refused, saying
+    how to install it."""
+    monkeypatch.setenv(FOLDER_VARIABLE, str(tmp_path / "missing"))
+    assert verifier_folder() == tmp_path / "missing"
+    seen: list = []
+    with pytest.raises(ProviderError) as refused:
+        v3_verify(HOST, ORIGIN, "s", client=serving(seen=seen))
+    assert "isn't installed" in str(refused.value) and "tools/install_tinfoil_v3.py" in str(
+        refused.value
     )
-    # And nothing else gets out: no socket connects during the test.
-    monkeypatch.setattr(sockets.socket, "connect", nowhere)
-    monkeypatch.setattr(sockets, "create_connection", nowhere)
-    monkeypatch.setattr(tinfoil.client, "get_router_address", nowhere)
-    monkeypatch.setattr("urllib.request.urlopen", nowhere)
-    monkeypatch.setattr(
-        tinfoil.client, "verify_attestation", lambda *a, **k: verification.measurement
+    assert "Nothing was sent" in str(refused.value) and seen == []
+    provider = TinfoilDirect(
+        ProviderConfig(name="Tinfoil", base_url=TINFOIL_BASE_URL, api_key="tk", api="tinfoil"),
+        transport_factory=lambda key, route=None: EHBPTransport.from_public_key_hex(
+            key, inner=httpx.MockTransport(fake.handler)
+        ),
+        listing=listing(),
     )
-    monkeypatch.setattr(tinfoil.github, "fetch_latest_release", lambda repo: Release())
-    monkeypatch.setattr(sdk_guard, "guard", lambda *a, **k: [])
-    return bundle, fetched
+    with pytest.raises(ProviderError, match="isn't installed"):
+        list(provider.stream(request("glm-5-3")))
+    assert fake.wire == []
 
 
-def test_direct_attestation_takes_atcs_bundle_and_never_looks_a_router_up(sdk):
-    """ATC's bundle is asked for by the endpoint's own host: a plain GET
-    served either of Tinfoil's two routers' bundles (live, Nov 15 2026,
-    router-0.tinfoil.sh one time in four, a TLS key of its own), and the
-    attestation was then refused as another host's."""
-    bundle, fetched = sdk
-    verified = direct_verify(HOST, ATC_URL, "s" * 64)
-    assert fetched == [("POST", ATC_URL + "/attestation", {"enclaveUrl": f"https://{HOST}"})]
-    assert verified.enclave == HOST and verified.tls_public_key == ATTESTED_TLS_KEY
+def test_the_source_installs_folder_is_in_the_data_folder(monkeypatch, tmp_path):
+    monkeypatch.delenv(FOLDER_VARIABLE, raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    if sys.platform != "win32":
+        assert verifier_folder() == tmp_path / "sealedlore" / "tinfoil-v3"
+
+
+@pytest.mark.parametrize(
+    ("raised", "words"),
+    [
+        (tinfoil_v3.Rejected("provenance: a stale witness", "provenance"), "was refused"),
+        (tinfoil_v3.RunnerFailed("didn't finish within 30 s"), "couldn't be checked"),
+        (tinfoil_v3.NotInstalled("holds no tinfoil 0.16.1"), "isn't installed"),
+    ],
+)
+def test_a_refused_or_unchecked_attestation_sends_nothing(tmp_path, raised, words):
+    make_folder(tmp_path / "v3")
+
+    def verify(*_args, **_kwargs):
+        raise raised
+
+    with pytest.raises(ProviderError, match=words) as refused:
+        v3_verify(HOST, ORIGIN, "s", folder=tmp_path / "v3", client=serving(), verify=verify)
+    assert "nothing was sent" in str(refused.value).lower()
+
+
+@real
+def test_the_recorded_document_attests_the_router_sealed_post_quantum(monkeypatch):
+    """The real verifier on the real document, through v3_verify as a request
+    attests (its nonce the recorded one, its moment when it was received)."""
+    monkeypatch.setattr(tinfoil_v3, "new_nonce", lambda: NONCE)
+    verified = v3_verify(
+        HOST,
+        ORIGIN,
+        "s" * 64,
+        folder=installed(),
+        client=serving(),
+        verify=partial(tinfoil_v3.verify, at=RECEIVED),
+    )
+    assert verified.enclave == HOST and verified.tls_public_key == RECORDED_TLS
+    assert verified.sealing == tinfoil_v3.MLKEM768_X25519
+    assert len(verified.hpke_public_key) == 2 * 1216
+    assert verified.expires_at == dt.datetime(2026, 12, 26, 20, 19, 30, tzinfo=dt.UTC)
     attestation = verified.attestation
     assert attestation.service == TINFOIL and attestation.attested == "router"
-    assert attestation.encrypted and attestation.release_tag == "v0.0.176"
-    assert attestation.latest_release == "" and attestation.hardware == "AMD SEV-SNP"
+    assert attestation.encrypted and attestation.release_tag == "v0.0.193"
+    assert attestation.hardware == "AMD SEV-SNP" and attestation.measurement.startswith(
+        "launch 3f06cc93"
+    )
+    assert attestation.sealing == tinfoil_v3.MLKEM768_X25519
+    assert attestation.latest_release == "" and not attestation.latest_checked
+    said = what_was_attested(attestation)
+    assert "ML-KEM-768 with X25519 (post-quantum)" in said and "V3 attestation" in said
+    assert "v0.0.193" in said and "AMD SEV-SNP" in said and HOST in said
+    assert "2026-12-26 20:19 UTC" in attestation.detail and CAPTURE["nonce"] not in said
 
 
-def test_a_bundle_for_another_host_is_refused(sdk):
-    bundle, _fetched = sdk
-    # This endpoint's address isn't the enclave the bundle attests.
-    with pytest.raises(ProviderError, match="attestation is for inference.tinfoil.sh, not router"):
-        direct_verify("router-0.tinfoil.sh", ATC_URL, "s" * 64)
-    # A bundle naming another domain: its certificate isn't for it (the SDK's step 4).
-    bundle["domain"] = "evil.example"
-    with pytest.raises(ValueError, match="not valid for domain"):
-        direct_verify("evil.example", ATC_URL, "s" * 64)
-    with pytest.raises(ProviderError, match="couldn't be attested: certificate not valid"):
-        Enclave(ATC_URL, verifier=lambda url, secret: direct_verify(HOST, url, secret)).current()
+def test_an_attestation_is_reused_no_later_than_its_own_deadline(fake):
+    """Tinfoil's V3 freshness deadline, beside the five minutes every
+    attestation has: whichever comes first."""
+    now = [dt.datetime(2026, 12, 21, 12, tzinfo=dt.UTC)]
+    ticks = [0.0]
+    made: list[Verified] = []
 
+    def verifier(origin, secret):
+        made.append(record(fake, expires_at=now[0] + dt.timedelta(minutes=2)))
+        return made[-1]
 
-def test_an_attestation_naming_no_tls_key_is_refused(fake):
-    with pytest.raises(ProviderError, match="no TLS key"):
-        direct_verify(HOST, ATC_URL, "s", verify=lambda *a, **k: record(fake, tls=""))
-
-
-def test_the_whole_attempt_has_its_time():
-    release = threading.Event()
-
-    def slow():
-        release.wait(5)
-        raise AssertionError("never used")
-
-    with pytest.raises(ProviderError, match="wasn't attested within"):
-        within(0.05, slow)
-    release.set()
-    assert within(1, lambda: "done") == "done"
-    with pytest.raises(KeyError):
-        within(1, lambda: {}["x"])
+    enclave = Enclave(ORIGIN, verifier=verifier, clock=lambda: ticks[0], wall=lambda: now[0])
+    first = enclave.current()
+    now[0] += dt.timedelta(minutes=1)
+    assert enclave.current() is first, "still within its deadline and five minutes"
+    now[0] += dt.timedelta(minutes=1, seconds=1)
+    ticks[0] += 60
+    assert enclave.current() is not first and len(made) == 2, "its deadline passed"
+    ticks[0] += MAX_AGE_SECONDS
+    enclave.current()
+    assert len(made) == 3, "five minutes passed, its deadline not"
 
 
 # --- one request ----------------------------------------------------------------------
+
+
+class PostQuantumEnclave(FakeEnclave):
+    """The fake enclave with an ML-KEM-768 + X25519 (X-Wing) key: opens what
+    was sealed to it with that suite, and seals its reply."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        from ehbp.xwing import XWingPrivateKey
+
+        self.private_header = False
+        self.seed = os.urandom(32)
+        self.public_hex = XWingPrivateKey(self.seed).to_public_bytes().hex()
+        self.encs: list[int] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        from ehbp.derive import derive_response_keys, encrypt_chunk, frame_chunk
+        from ehbp.protocol import (
+            ENCAPSULATED_KEY_HEADER,
+            EXPORT_LABEL,
+            EXPORT_LENGTH,
+            HPKE_REQUEST_INFO,
+            RESPONSE_NONCE_HEADER,
+        )
+        from ehbp.xwing import XWing
+        from pyhpke import CipherSuite
+        from pyhpke.aead import AEAD, AEADId
+        from pyhpke.kdf import KDF, KDFId
+
+        body = request.read()
+        self.wire.append(body)
+        self.headers.append(request.headers)
+        enc = bytes.fromhex(request.headers[ENCAPSULATED_KEY_HEADER])
+        self.encs.append(len(enc))
+        suite = CipherSuite(XWing(), KDF(KDFId.HKDF_SHA256, b""), AEAD(AEADId.AES256_GCM))
+        context = suite.create_recipient_context(
+            enc, XWing().deserialize_private_key(self.seed), info=HPKE_REQUEST_INFO
+        )
+        (length,) = struct.unpack(">I", body[:4])
+        self.requests.append(json.loads(context.open(body[4 : 4 + length], b"")))
+        nonce = os.urandom(32)
+        keys = derive_response_keys(context.export(EXPORT_LABEL, EXPORT_LENGTH), enc, nonce)
+        headers = {"content-type": "text/event-stream", RESPONSE_NONCE_HEADER: nonce.hex()}
+        return httpx.Response(
+            200, headers=headers, content=frame_chunk(encrypt_chunk(keys, 0, self.reply))
+        )
+
+
+def test_a_post_quantum_key_seals_the_request_and_each_reply_says_so():
+    """Sealed with ML-KEM-768 + X25519 (its encapsulation 1,120 bytes, not
+    X25519's 32), the reply opened, and the reply's suite kept for its mark
+    and the call log."""
+    from sealedlore.call_log import CALLS
+
+    pq = PostQuantumEnclave()
+    provider = TinfoilDirect(
+        ProviderConfig(name="Tinfoil", base_url=TINFOIL_BASE_URL, api_key="tk", api="tinfoil"),
+        enclave=Enclave(
+            ORIGIN, verifier=lambda origin, secret: record(pq, sealing=tinfoil_v3.MLKEM768_X25519)
+        ),
+        transport_factory=lambda key, route=None: EHBPTransport.from_public_key_hex(
+            key, inner=httpx.MockTransport(pq.handler)
+        ),
+        listing=listing(),
+    )
+    events = list(provider.stream(request("glm-5-3")))
+    assert text_of(events) == "Hello there."
+    completed = events[-1]
+    assert completed.sealed and completed.sealing == tinfoil_v3.MLKEM768_X25519
+    assert pq.encs == [1120] and SECRET_WORDS.encode() not in pq.wire[0]
+    assert pq.requests[0]["messages"][1]["content"] == SECRET_WORDS
+    call = CALLS.calls()[-1]
+    assert "sealed with ML-KEM-768 with X25519 (post-quantum)" in call.protection
 
 
 def test_the_prompt_goes_sealed_to_tinfoils_own_api_with_nothing_of_nanogpts(fake, direct):
@@ -289,7 +466,8 @@ def test_the_prompt_goes_sealed_to_tinfoils_own_api_with_nothing_of_nanogpts(fak
     assert text_of(events) == "Hello there."
     completed = events[-1]
     assert isinstance(completed, StreamCompleted) and completed.sealed
-    assert attested == [ATC_URL]
+    assert completed.sealing == tinfoil_v3.X25519
+    assert attested == [ORIGIN]
     assert SECRET_WORDS.encode() not in fake.wire[0]
     body = fake.requests[0]
     assert body["model"] == "glm-5-3" and body["temperature"] == 0.6
@@ -308,7 +486,7 @@ def test_a_key_mismatch_is_attested_again_and_sent_once_more(fake, direct):
     provider, attested = direct
     fake.refuse_key = 1
     assert text_of(provider.stream(request("glm-5-3"))) == "Hello there."
-    assert attested == [ATC_URL, ATC_URL] and len(fake.wire) == 2
+    assert attested == [ORIGIN, ORIGIN] and len(fake.wire) == 2
     fake.refuse_key = 2
     with pytest.raises(ProviderError, match="refused our key twice"):
         list(provider.stream(request("glm-5-3")))
@@ -461,33 +639,25 @@ def test_the_client_reaches_tinfoil_whatever_the_plain_clients_refuse(fake, dire
 
 def test_the_client_stays_within_the_reviewed_contract():
     """tests/data/tinfoil_direct_contract.json records what was read of
-    Tinfoil's side on Nov 14 2026: the SDK's version on PyPI, the router's
-    repository and release on GitHub, the paths, and the field names of the
-    live model listing. The maintainer's own checker (outside this repo)
-    compares those with the record again before a release."""
+    Tinfoil's side: the SDKs (the relay's tinfoil 0.15.0, the V3 verifier's
+    0.16.1), the router's repository and release, where its V3 document is
+    served and how it is pinned, the paths, and the field names of the live
+    model listing. The maintainer's own checker (outside this repo) compares
+    those with the record again before a release."""
     import importlib.metadata
-
-    from tinfoil.attestation.bundle import ATTESTATION_BUNDLE_ENDPOINT
-
-    from sealedlore.providers.sealed_ehbp import REQUIRED_STEPS
 
     assert importlib.metadata.version("tinfoil") == CONTRACT["sdk"]["version"]
     assert importlib.metadata.version("tinfoil-ehbp") == CONTRACT["sdk"]["ehbp_version"]
-    assert ROUTER_REPO == CONTRACT["router_repo"]
-    assert ATC_URL == CONTRACT["atc"] and TINFOIL_BASE_URL == CONTRACT["base_url"]
-    assert ATTESTATION_BUNDLE_ENDPOINT == CONTRACT["paths"]["attestation"]
-    # The pinned SDK asks ATC for one enclave's bundle as ATC took it live.
-    import inspect
-
-    from tinfoil.attestation.bundle import fetch_bundle_from
-
-    asks = CONTRACT["attestation_asks_for"]
-    source = inspect.getsource(fetch_bundle_from)
-    assert f'"{asks["field"]}"' in source and f"requests.{asks['method'].lower()}(" in source
-    assert TINFOIL_BASE_URL.endswith("/v1")
+    assert tinfoil_v3.TINFOIL_VERSION == CONTRACT["v3_sdk"]["version"]
+    assert ROUTER_REPO == tinfoil_v3.ROUTER_REPO == CONTRACT["router_repo"]
+    assert TINFOIL_BASE_URL == CONTRACT["base_url"] and TINFOIL_BASE_URL.endswith("/v1")
+    assert f"https://{CONTRACT['attestation_from']['host']}/v1" == TINFOIL_BASE_URL
+    assert tinfoil_v3.ATTESTATION_PATH == CONTRACT["paths"]["attestation"]
+    assert list(tinfoil_v3.LAYERS) == CONTRACT["verification_steps"]
+    assert CONTRACT["attestation_from"]["pin"] == "repo"
+    assert json.loads(DOCUMENT)["format"] == CONTRACT["attestation_from"]["format"]
     assert DIRECT_FIELDS <= set(CONTRACT["body_fields"])
     assert CACHE_SECRET_FIELD == CONTRACT["cache_secret_field"]
-    assert list(REQUIRED_STEPS) == CONTRACT["verification_steps"]
     chat = [m for m in MODELS["data"] if m.get("type") == CONTRACT["chat_type"]]
     assert {k for m in chat for k in m} <= set(CONTRACT["listing_fields"])
     read = {"id", "name", "description", "type", "supported_efforts", "reasoning"}
@@ -660,7 +830,7 @@ def pinned(fake: FakeEnclave, server, trusted, tls_key: str, proxy: str | None =
     base = f"https://localhost:{server.port}/v1"
     provider = TinfoilDirect(
         ProviderConfig(name="Tinfoil", base_url=base, api_key="tk-test", api="tinfoil"),
-        enclave=Enclave(ATC_URL, verifier=verifier),
+        enclave=Enclave(ORIGIN, verifier=verifier),
         transport_factory=lambda key, route=None: EHBPTransport.from_public_key_hex(
             key,
             inner=_NonEmptyBodyTransport(
@@ -745,7 +915,7 @@ def test_a_tunnel_reset_by_either_end_ends_quietly(tls, monkeypatch):
 
 
 def test_no_request_goes_on_a_connection_whose_key_wasnt_checked():
-    pin = TlsPin(HOST, ATTESTED_TLS_KEY)
+    pin = TlsPin(HOST, RECORDED_TLS)
 
     class Connect:
         method = b"CONNECT"
@@ -828,7 +998,7 @@ def test_two_requests_at_once_never_go_on_each_others_pin(fake, tmp_path):
 
     provider = TinfoilDirect(
         ProviderConfig(name="Tinfoil", base_url=TINFOIL_BASE_URL, api_key="tk", api="tinfoil"),
-        enclave=Enclave(ATC_URL, verifier=lambda url, secret: record(fake, tls=fingerprint)),
+        enclave=Enclave(ORIGIN, verifier=lambda url, secret: record(fake, tls=fingerprint)),
         transport_factory=lambda key, route=None: EHBPTransport.from_public_key_hex(
             key, inner=httpx.MockTransport(handler)
         ),

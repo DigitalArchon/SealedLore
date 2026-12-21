@@ -51,6 +51,7 @@ from sealedlore.providers.tee import (
     failure_words,
     what_was_attested,
 )
+from sealedlore.providers.tinfoil_v3 import MLKEM768_X25519, X25519
 from sealedlore.storage.repository import save_config
 from sealedlore.threads import BackgroundThread
 
@@ -62,6 +63,9 @@ REEMBED_PAUSED = (
 )
 # On the model button while a TEE/ model runs unchecked (Settings → Private).
 UNCHECKED_TEE = "⚠ not checked (Check TEE models is off)"
+# On the model button: the sealing Tinfoil's attested key takes
+# (providers/tinfoil_v3.py), post-quantum or not.
+SUITE_LABELS = {MLKEM768_X25519: " · post-quantum", X25519: " · X25519 only"}
 # What a partial attestation's shortfalls mean (providers/tee.py), in the
 # model button's tooltip: the button names them, this says what they cost.
 SHORTFALL_TIPS = {
@@ -993,7 +997,9 @@ class PrivateWindow:
                     "the model, timing, sizes and cost; the instance's operator, ciphertext."
                 )
             elif attestation.service == TINFOIL:
-                self._tee_state = f"🔐 E2EE · Tinfoil{older}"
+                # Which sealing the key takes, on the button itself.
+                suite = SUITE_LABELS.get(attestation.sealing, "")
+                self._tee_state = f"🔐 E2EE · Tinfoil{suite}{older}"
                 said = (
                     "Highest privacy. End-to-end encrypted through Tinfoil: "
                     f"{attestation.detail}. Tinfoil sees the account, the model, timing, "

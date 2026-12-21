@@ -86,6 +86,9 @@ class StreamCompleted:
     # The instance a reply was sealed to, where the provider chooses one
     # (Chutes' E2EE: providers/chutes_provider.py), for its mark's tooltip.
     sealed_to: str | None = None
+    # The suite a sealed request went with, where EHBP sealed it
+    # (providers/tinfoil_v3.py: "x25519" or "mlkem768-x25519").
+    sealing: str | None = None
 
 
 StreamEvent = TextDelta | ReasoningDelta | StreamCompleted

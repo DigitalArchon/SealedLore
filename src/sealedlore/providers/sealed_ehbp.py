@@ -34,8 +34,9 @@ the body: ours, random per provider and never written (`Enclave.cache_secret`),
 so no one in between can time our cache. The attestation is redone before a
 request once it is `MAX_AGE_SECONDS` old (laptop sleep, a key rotated
 underneath us), on a clock that runs on while the machine sleeps
-(`dcap.since_boot`), and once more when the enclave says the key has changed
-(a 422).
+(`dcap.since_boot`), or sooner once the deadline the attestation names has
+passed (Tinfoil V3's freshness, `Verified.expires_at`), and once more when the
+enclave says the key has changed (a 422).
 
 An attestation runs on a thread of its own and is given ATTEMPT_SECONDS in
 all, as every attestation of the app's is; whoever needs the key waits for
@@ -58,6 +59,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -76,6 +78,7 @@ from sealedlore.providers.dcap import since_boot
 from sealedlore.providers.http import environment_proxy, make_client
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from sealedlore.providers.privacy import NANOGPT_PRIVATE
+from sealedlore.providers.tinfoil_v3 import X25519
 from sealedlore.threads import BackgroundThread
 
 ROUTER_REPO = "tinfoilsh/confidential-model-router"
@@ -129,6 +132,12 @@ class Verified:
     # The sha256 of the enclave's TLS key (its SubjectPublicKeyInfo, DER, in
     # hex), as the attestation binds it: what a direct connection pins to.
     tls_public_key: str = ""
+    # The suite the key seals with (providers/tinfoil_v3.py: "x25519", or
+    # "mlkem768-x25519", post-quantum): NanoGPT's relay's key is X25519.
+    sealing: str = X25519
+    # When the attestation stops vouching for the key, where it says (Tinfoil
+    # V3's freshness deadline): reused no later, however recent.
+    expires_at: datetime | None = None
 
 
 def origin_of(base_url: str) -> str:
@@ -267,6 +276,7 @@ def attestation_record(
     latest_checked: bool,
     hpke_public_key: str,
     service: str = NANOGPT_PRIVATE,
+    sealing: str = X25519,
 ) -> Attestation:
     release = release_tag or f"release {release_digest[:12]}"
     if latest_release:
@@ -290,6 +300,7 @@ def attestation_record(
         latest_release=latest_release,
         latest_checked=latest_checked,
         hpke_key_sha256=hashlib.sha256(hpke_public_key.encode()).hexdigest(),
+        sealing=sealing,
         detail=detail,
     )
 
@@ -376,6 +387,9 @@ class Enclave:
         # A clock that runs on while the machine sleeps (time.monotonic stops):
         # after a night's suspend the attestation is hours old, not minutes.
         clock: Callable[[], float] = since_boot,
+        # The time of day, for a deadline the attestation itself names
+        # (`Verified.expires_at`).
+        wall: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.relay = relay
         # Ours, not the relay's: see the module docstring. One per provider,
@@ -383,6 +397,7 @@ class Enclave:
         self.cache_secret = secrets.token_hex(32)
         self._verifier = verifier
         self._clock = clock
+        self._wall = wall
         self._lock = threading.Lock()
         self._verified: Verified | None = None
         self._at = 0.0
@@ -399,6 +414,8 @@ class Enclave:
         within its time)."""
         with self._lock:
             fresh = self._verified is not None and 0 <= self._clock() - self._at < MAX_AGE_SECONDS
+            if fresh and self._verified.expires_at is not None:
+                fresh = self._wall() < self._verified.expires_at
             if fresh:
                 return self._verified
             self._verified = None
@@ -563,6 +580,10 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
             self._client_key = wanted
         self._verified = verified
         return self._client
+
+    def _sealing(self) -> str | None:
+        """The suite this request's body was sealed with: the attested key's."""
+        return self._verified.sealing if self._verified is not None else None
 
     def _accept(self, response: httpx.Response) -> None:
         from ehbp.protocol import RESPONSE_NONCE_HEADER

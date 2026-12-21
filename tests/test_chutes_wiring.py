@@ -269,6 +269,7 @@ def test_a_chutes_passage_names_its_service_and_instance(tmp_path):
     session._check_tee(nodes[-1])
     meta = nodes[-1].meta
     assert (meta.tee, meta.tee_service, meta.tee_instance) == ("encrypted", "chutes", "0f1e2d3c")
+    assert meta.tee_sealing is None, "Chutes' own sealing isn't EHBP's: no suite is claimed"
     said = session.note_model_move("TEE/glm-5.3", f"Chutes::{MODEL}")
     assert said and "Chutes, end-to-end encrypted: partial privacy" in said
 

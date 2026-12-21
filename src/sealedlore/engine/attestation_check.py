@@ -161,8 +161,8 @@ def _check(settings: ProviderConfig) -> AttestationCheck:
 
 def _check_tinfoil(settings: ProviderConfig, model: str) -> AttestationCheck:
     """Tinfoil's own API (providers/tinfoil_direct.py): its router attested
-    from Tinfoil's bundle service, for the endpoint's own host, and the
-    model still listed. Nothing is sent with the key."""
+    from its own V3 document, and the model still listed. Nothing is sent
+    with the key."""
     from sealedlore.providers.tinfoil_direct import TinfoilDirect
 
     provider = TinfoilDirect(settings)
@@ -176,11 +176,16 @@ def _check_tinfoil(settings: ProviderConfig, model: str) -> AttestationCheck:
         return _refused(exc)
     finally:
         provider.close()
-    older = attestation.latest_release
+    from sealedlore.providers.tinfoil_v3 import MLKEM768_X25519
+
+    sealed = (
+        ", sealed post-quantum (ML-KEM-768 with X25519)"
+        if attestation.sealing == MLKEM768_X25519
+        else ", sealed with X25519 (not post-quantum)"
+    )
     return AttestationCheck(
         "encrypted",
-        "✓ End-to-end encrypted, Tinfoil's router attested"
-        + (f" (⚠ an older enclave release than the latest, {older})" if older else ""),
+        "✓ End-to-end encrypted, Tinfoil's router attested" + sealed,
         "\n\n".join(p for p in (what_was_attested(attestation), attestation.detail) if p),
     )
 

@@ -340,6 +340,23 @@ def what_was_attested(attestation: Attestation) -> str:
             if attestation.latest_release
             else ""
         )
+        if attestation.sealing:
+            # Tinfoil's V3 attestation (providers/tinfoil_direct.py).
+            from sealedlore.providers.tinfoil_v3 import SUITE_WORDS
+
+            sealed = SUITE_WORDS.get(attestation.sealing, attestation.sealing)
+            when = attestation.checked_at.replace("T", " ")[:16]
+            return (
+                f"Attested: Tinfoil's router enclave at {attestation.enclave}, running "
+                f"tinfoilsh/confidential-model-router {release}, built from its public "
+                f"source by its release workflow (the build's Sigstore record), measured by "
+                f"{measured}: Tinfoil's V3 attestation, checked on this computer ({when} "
+                f"UTC). Your text is sealed on this computer to that enclave's key, "
+                f"{sealed}, over a connection pinned to its attested TLS key. Tinfoil sees "
+                "your account, the model, timing, sizes and cost, never the text. That the "
+                "router hands your request only to attested model enclaves is the router's "
+                "published code, not checked by this app."
+            )
         return (
             f"Attested: Tinfoil's router enclave at {attestation.enclave}, running "
             f"tinfoilsh/confidential-model-router {release}{older}, a Sigstore-attested "

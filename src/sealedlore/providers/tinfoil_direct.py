@@ -1,23 +1,35 @@
 """Tinfoil's own API, end-to-end encrypted, with no relay in between.
 
 Preliminary: built and tested offline against captures of Tinfoil's public
-listing and attestation bundle (Nov 14 2026), then run with the author's
-account on Nov 15 2026: attested from an empty home, every chat model and
-every effort it lists sealed and answered, a reply not streamed, the prompt
-cache read, the app's cost estimate equal to Tinfoil's own, a story turn and
-a private scene. ATC had to be asked for the endpoint's own router's bundle
-(`direct_verify`).
+listing and attestation, then run with the author's account (Nov 15 2026:
+every chat model and effort sealed and answered, the prompt cache read, the
+app's cost estimate equal to Tinfoil's own, a story turn and a private scene;
+Dec 21 2026: Tinfoil's V3 attestation and post-quantum sealing).
 
 The same router as NanoGPT's `private/` models (providers/private_mode.py),
 reached directly: `https://inference.tinfoil.sh/v1`. What differs from the
 relay (design: SealedLoreDocs design/e2ee-providers.md §1):
 
-- **Attestation** from Tinfoil's own bundle service, `https://atc.tinfoil.sh`
-  (`direct_verify`): the SDK's bundle path, under the same guard, never its
-  router lookup (`get_router_address`, plain urllib). The bundle names the
-  enclave; it must be this endpoint's host, or nothing is attested: the key
-  and the headers go only where the key was bound. The whole attempt has
-  `ATTEMPT_SECONDS`, as every attestation has.
+- **Attestation is Tinfoil's V3 format** (`v3_verify`), which its routers
+  alone accept from Jan 16 2027. The document is fetched from the endpoint's
+  own host (`/.well-known/tinfoil-attestation`, bound to a fresh nonce), with
+  the app's own client and no key, and verified on this computer by tinfoil
+  0.16.1 in a process of its own (providers/tinfoil_v3.py), pinned to the
+  router's repository. The document carries its own collateral (AMD's or
+  Intel's certificates, the release's Sigstore record): nothing else is
+  fetched, from GitHub, AMD, Intel or Tinfoil's ATC. tinfoil 0.16.1 sits in a
+  folder of its own (`verifier_folder`: the AppImage's, or a source install's
+  in the data folder, made by tools/install_tinfoil_v3.py); without it
+  nothing is sent, and nothing falls back to the older attestation.
+- **Only the endpoint's own host.** The document comes from the host the key
+  and the requests go to, and binds that host's TLS key. Live (Dec 21 2026),
+  inference.tinfoil.sh answered at one address with one TLS key on every
+  connection, its document binding that key; ATC's discovery
+  (`atc.tinfoil.sh/router-attestation`) named it or router-0.tinfoil.sh, a
+  router of its own with another key. Discovery would add a host to contact
+  and a host to send the key to, for nothing this needs: should the endpoint
+  ever answer with another key, the pin refuses, nothing is sent, and the
+  enclave is attested again.
 - **The TLS key is pinned** (`TlsPin`): the router terminates TLS inside the
   enclave, and the attestation binds its key. As the handshake with the host
   completes, before a byte of the request leaves, the certificate's key must
@@ -25,16 +37,21 @@ relay (design: SealedLoreDocs design/e2ee-providers.md §1):
   go out on a connection whose key wasn't checked. A mismatch sends nothing
   and attests again next time. Each request has a pin of its own, in its own
   trace (`_request_trace`): what one handshake found is never another's.
+- **Sealed post-quantum** where the document offers it: to its `hpke-pq` key
+  (ML-KEM-768 with X25519) by EHBP, else to its X25519 `hpke` key
+  (`tinfoil_v3.sealing_key`); the record and each reply say which.
+- **Freshness**: an attestation is reused no longer than the document's own
+  deadline, nor `MAX_AGE_SECONDS` (sealed_ehbp.py).
 - **Requests**: `POST {base}/chat/completions`, sealed by EHBP, with the key
   and nothing else of ours in the clear; no preflight, no relay's headers. A
   reply counts only as a 2xx EHBP opened, a stream only with its finish
   reason and `[DONE]`.
 - **The listing** (`GET {base}/models`) is the one unsealed request to the
-  host, and goes without the key. Its chat models only, their prices per
-  million tokens (a reply's cost is estimated from them: Tinfoil reports none
-  in a stream), context windows and reasoning efforts. `reasoning_effort` is
-  sent only as one the model lists (anything else is a 400). A model gone
-  from it is `ModelRetired`.
+  host but the document, and goes without the key. Its chat models only,
+  their prices per million tokens (a reply's cost is estimated from them:
+  Tinfoil reports none in a stream), context windows and reasoning efforts.
+  `reasoning_effort` is sent only as one the model lists (anything else is a
+  400). A model gone from it is `ModelRetired`.
 
 What isn't proved here: that the router hands a request only to attested
 model enclaves (that is its published code, whose build the attestation
@@ -45,10 +62,13 @@ account, the model, timing, sizes and cost, never the text.
 from __future__ import annotations
 
 import hashlib
+import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from functools import partial
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -56,6 +76,8 @@ import httpx
 
 from sealedlore.models.config import ProviderConfig, require_https, shown
 from sealedlore.models.generation import EFFORT_SCALE
+from sealedlore.models.private import Attestation
+from sealedlore.providers import tinfoil_v3
 from sealedlore.providers.base import ChatRequest, ProviderError, StreamEvent
 from sealedlore.providers.http import make_client, reply_json
 from sealedlore.providers.privacy import TINFOIL
@@ -67,17 +89,19 @@ from sealedlore.providers.sealed_ehbp import (
     SealingTransport,
     Verified,
     _sealing_transport,
-    sdk_verify,
+    origin_of,
 )
 from sealedlore.providers.wire import to_wire_messages
-from sealedlore.threads import BackgroundThread
+from sealedlore.storage.paths import data_home
 
-# Tinfoil's attestation bundle service: one GET of /attestation is the whole
-# trust root, checked by the SDK (design §1.1).
-ATC_URL = "https://atc.tinfoil.sh"
 SERVICE_NAME = "Tinfoil"
-# A whole attestation, the SDK's every fetch in it, as the standard gives one.
-ATTEMPT_SECONDS = 180.0
+# Where tinfoil 0.16.1 is, when the environment names it: the AppImage's
+# AppRun does, to its own folder.
+FOLDER_VARIABLE = "SEALEDLORE_TINFOIL_V3"
+# A source install's, in the data folder (tools/install_tinfoil_v3.py).
+FOLDER_NAME = "tinfoil-v3"
+# Each step of the document's fetch (the whole of it: tinfoil_v3.FETCH_SECONDS).
+DOCUMENT_TIMEOUT_SECONDS = 30.0
 LISTING_TIMEOUT_SECONDS = 30.0
 # The listing is read again after this long (a model retired meanwhile).
 LISTING_MAX_AGE_SECONDS = 10 * 60
@@ -122,66 +146,138 @@ def _host(url: str) -> str:
 # --- the attestation -------------------------------------------------------------------
 
 
-def within(seconds: float, work: Callable[[], Verified]) -> Verified:
-    """`work` on a thread of its own, given `seconds`: what it returns, or
-    what it raised, or a refusal once the time is up (the thread is left to
-    finish on its own; nothing it brings is used)."""
-    done = threading.Event()
-    result: list[Verified] = []
-    failure: list[BaseException] = []
-
-    def run() -> None:
-        try:
-            result.append(work())
-        except BaseException as exc:  # noqa: BLE001 - handed back to the caller
-            failure.append(exc)
-        finally:
-            done.set()
-
-    BackgroundThread(target=run, name="tinfoil-attest").start()
-    if not done.wait(seconds):
-        raise ProviderError(
-            f"Tinfoil's router wasn't attested within {seconds / 60:g} minutes; nothing was sent"
-        )
-    if failure:
-        raise failure[0]
-    return result[0]
+def verifier_folder() -> Path:
+    """Where tinfoil 0.16.1 is: the folder the environment names (the
+    AppImage's AppRun names its own), else a source install's, in the data
+    folder, where tools/install_tinfoil_v3.py puts it."""
+    named = os.environ.get(FOLDER_VARIABLE, "").strip()
+    return Path(named) if named else data_home() / FOLDER_NAME
 
 
-def direct_verify(
-    host: str,
-    bundle_url: str,
-    cache_secret: str,
-    *,
-    seconds: float = ATTEMPT_SECONDS,
-    verify: Callable[..., Verified] = sdk_verify,
-) -> Verified:
-    """Attest Tinfoil's router from its own bundle service (network; worker
-    thread), for the endpoint at `host`, the bundle asked for by that host
-    (ATC serves either router's to a plain request, and each has a TLS key
-    of its own): refused unless the bundle's enclave,
-    as the SDK verified it (its certificate's names included), is `host`,
-    and the attestation names a TLS key to pin."""
-    verified = within(
-        seconds,
-        lambda: verify(
-            bundle_url, cache_secret, base_url=f"https://{host}", service=TINFOIL, enclave=host
-        ),
+def not_installed(folder: Path, problem: str) -> str:
+    return (
+        f"Tinfoil's attestation can't be checked: its V3 verifier (tinfoil "
+        f"{tinfoil_v3.TINFOIL_VERSION}) isn't installed ({problem}). From source, run "
+        "`python tools/install_tinfoil_v3.py` in SealedLore's folder with the Python that "
+        "runs it; the AppImage carries its own. Nothing was sent, and nothing falls back to "
+        "the older attestation."
     )
-    attested = _host(f"https://{verified.enclave}")
-    if attested != host:
-        raise ProviderError(
-            f"Tinfoil's attestation is for {attested or 'no host'}, not {host}, this "
-            "endpoint's address: its key goes only where it was saved for, so nothing was "
-            f"sent. Set the endpoint's address to https://{attested}/v1 if that is Tinfoil's."
+
+
+def _runner_environment() -> dict[str, str]:
+    """The verifier's process gets nothing of the app's environment but what
+    Windows needs to start a Python at all (as storage/disk.py's children)."""
+    if sys.platform != "win32":
+        return {}
+    return {name: os.environ[name] for name in ("SYSTEMROOT", "SystemRoot") if name in os.environ}
+
+
+def fetch_document(url: str, *, client: httpx.Client | None = None) -> bytes:
+    """The V3 document at `url`, fetched without the key through the app's
+    own client: https only (the address and any redirect, which isn't
+    followed), gzip or deflate at most, each step DOCUMENT_TIMEOUT_SECONDS,
+    the body within tinfoil_v3.MAX_DOCUMENT_BYTES and FETCH_SECONDS."""
+    try:
+        require_https(url)
+    except ValueError as exc:
+        raise ProviderError(f"{exc}; nothing was sent") from exc
+    own = client is None
+    if client is None:
+        client = make_client(
+            url, follow_redirects=False, timeout=httpx.Timeout(DOCUMENT_TIMEOUT_SECONDS)
         )
-    key = verified.tls_public_key
-    if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+    deadline = time.monotonic() + tinfoil_v3.FETCH_SECONDS
+    try:
+        with client.stream("GET", url, headers=tinfoil_v3.FETCH_HEADERS) as response:
+            if response.status_code != 200:
+                raise ProviderError(
+                    f"Tinfoil's attestation document answered HTTP {response.status_code}; "
+                    "nothing was sent",
+                    status_code=response.status_code,
+                )
+            return tinfoil_v3.read_capped(response.iter_bytes(), deadline=deadline)
+    except httpx.HTTPError as exc:
         raise ProviderError(
-            "Tinfoil's attestation names no TLS key to check the connection against, so "
-            "nothing was sent"
-        )
-    return verified
+            f"Tinfoil's attestation document couldn't be fetched: {exc}; nothing was sent"
+        ) from exc
+    except tinfoil_v3.V3Error as exc:
+        raise ProviderError(f"{exc}; nothing was sent") from exc
+    finally:
+        if own:
+            client.close()
+
+
+def v3_verify(
+    host: str,
+    origin: str,
+    cache_secret: str = "",
+    *,
+    folder: Path | None = None,
+    client: httpx.Client | None = None,
+    verify: Callable[..., tinfoil_v3.Facts] = tinfoil_v3.verify,
+) -> Verified:
+    """Attest Tinfoil's router at `host` from its own V3 document (network;
+    a worker thread, within the attempt's ATTEMPT_SECONDS): fetched from
+    `origin` (the endpoint's scheme, host and port) for a fresh nonce,
+    verified by tinfoil 0.16.1 in a process of its own, the key to seal to
+    chosen (post-quantum where offered). The cache secret is the Enclave's
+    and isn't the attestation's: nothing is sent with it here."""
+    folder = folder if folder is not None else verifier_folder()
+    problem = tinfoil_v3.folder_problem(folder)
+    if problem:
+        raise ProviderError(not_installed(folder, problem))
+    nonce = tinfoil_v3.new_nonce()
+    document = fetch_document(tinfoil_v3.document_url(origin, nonce), client=client)
+    try:
+        facts = verify(document, nonce, folder, environment=_runner_environment())
+        key, suite = tinfoil_v3.sealing_key(facts)
+    except tinfoil_v3.NotInstalled as exc:
+        raise ProviderError(not_installed(folder, str(exc))) from exc
+    except tinfoil_v3.Rejected as exc:
+        raise ProviderError(f"Tinfoil's attestation was refused ({exc}); nothing was sent") from exc
+    except tinfoil_v3.V3Error as exc:
+        raise ProviderError(
+            f"Tinfoil's attestation couldn't be checked: its verifier {exc}; nothing was sent"
+        ) from exc
+    return Verified(
+        hpke_public_key=key,
+        enclave=host,
+        tls_public_key=facts.tls_public_key_fp,
+        sealing=suite,
+        expires_at=facts.freshness_expires_at,
+        attestation=v3_record(host, facts, suite, key),
+    )
+
+
+def measurement_words(facts: tinfoil_v3.Facts) -> str:
+    """The registers the hardware measured, each as its name and value."""
+    return ", ".join(f"{name} {value}" for name, value in sorted(facts.measurement.items()))
+
+
+def v3_record(host: str, facts: tinfoil_v3.Facts, suite: str, key: str) -> Attestation:
+    """What a V3 attestation proved, as the window shows and a story keeps it."""
+    release = facts.code_tag or f"release {facts.code_digest[:12]}"
+    expires = facts.freshness_expires_at.strftime("%Y-%m-%d %H:%M UTC")
+    detail = (
+        f"{host} runs {tinfoil_v3.ROUTER_REPO} {release} (digest {facts.code_digest[:12]}…), "
+        f"measured by {facts.hardware}; Tinfoil's V3 attestation, checked on this computer "
+        f"by tinfoil {tinfoil_v3.TINFOIL_VERSION}, holds until {expires}; sealed with "
+        f"{tinfoil_v3.SUITE_WORDS[suite]}"
+    )
+    return Attestation(
+        verified=True,
+        encrypted=True,
+        attested="router",
+        service=TINFOIL,
+        enclave=host,
+        hardware=facts.hardware,
+        measurement=measurement_words(facts),
+        release_digest=facts.code_digest,
+        release_tag=facts.code_tag,
+        hpke_key_sha256=hashlib.sha256(key.encode()).hexdigest(),
+        sealing=suite,
+        detail=detail,
+    )
 
 
 # --- the TLS pin -----------------------------------------------------------------------
@@ -424,7 +520,7 @@ class TinfoilDirect(SealedEhbpProvider):
         self.host = _host(base)
         super().__init__(
             config,
-            enclave=enclave or Enclave(ATC_URL, verifier=partial(direct_verify, self.host)),
+            enclave=enclave or Enclave(origin_of(base), verifier=partial(v3_verify, self.host)),
             transport_factory=transport_factory,
         )
         self.listing = listing or Listing(base)
