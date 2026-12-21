@@ -1,8 +1,8 @@
 {
   "_about": "NanoGPT's own Private Mode client (@nanogpt/private-mode, npm) is the reference for the relay's contract. This records the release last read against this app's private-mode client, taken from that release's published source (the npm tarball); the maintainer's own checker, outside this repo, compares it with npm's latest, and the tests hold the client to it.",
   "package": "@nanogpt/private-mode",
-  "reviewed_version": "0.2.34",
-  "reviewed_on": "2026-12-19",
+  "reviewed_version": "0.2.35",
+  "reviewed_on": "2026-12-21",
   "tinfoil_js": "1.4.0",
   "ehbp_js": "0.5.0",
   "body_fields": [
@@ -64,6 +64,7 @@
   "cache_scope_header_is": "sha256 hex of the preflight's cacheScope (lib/cacheScope.js)",
   "models": [
     "private/deepseek-v4-1-flash",
+    "private/deepseek-v4-1-flash-1214",
     "private/kimi-k3-1-pro",
     "private/gpt-oss-120b",
     "private/llama3-3-70b",

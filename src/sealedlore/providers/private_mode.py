@@ -322,6 +322,11 @@ def _missing_seal(error: ProviderError) -> bool:
 # The efforts Inkling's template takes (the proxy's inklingReasoning.js).
 _INKLING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"})
 
+# The DeepSeek models whose template takes "high" and "max" as given, compared
+# on the upstream id exactly, as the proxy does (0.2.35,
+# normalizeDeepSeekV4ReasoningEffort).
+_DEEPSEEK_AS_GIVEN = frozenset({"deepseek-v4-1-flash-1214"})
+
 _GLM_EFFORT = {
     "none": "low",
     "minimal": "low",
@@ -354,12 +359,18 @@ def shape_body(payload: dict[str, Any], request: ChatRequest, upstream: str) -> 
             body["reasoning_effort"] = _GLM_EFFORT.get(str(effort).lower(), "high")
     elif upstream.startswith("deepseek-v4"):
         kwargs["thinking"] = enabled or thinking_suffix
-        if kwargs["thinking"] and effort:
-            kwargs["reasoning_effort"] = (
-                "low"
-                if str(effort).lower() in ("low", "minimal")
-                else ("high" if str(effort).lower() == "medium" else "xhigh")
-            )
+        level = str(effort).lower() if effort else ""
+        if kwargs["thinking"] and level:
+            if upstream in _DEEPSEEK_AS_GIVEN and level in ("high", "max"):
+                # DeepSeek V4.1 Flash 1214 takes high and max as they are
+                # (proxy 0.2.35); the others think at xhigh for either.
+                kwargs["reasoning_effort"] = level
+            else:
+                kwargs["reasoning_effort"] = (
+                    "low"
+                    if level in ("low", "minimal")
+                    else ("high" if level == "medium" else "xhigh")
+                )
     elif upstream.startswith("gemma"):
         # Low effort (a TEE model's "as low as possible", engine/reasoning.py) means
         # as little as the model allows: for Gemma, none unless it's the

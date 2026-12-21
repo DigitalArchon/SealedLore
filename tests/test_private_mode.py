@@ -461,6 +461,33 @@ def test_each_model_family_is_shaped_as_the_router_takes_it():
     assert "temperature" not in kimi and "top_p" not in kimi
     deepseek = shaped("private/deepseek-v4-1-flash", "deepseek-v4-1-flash")
     assert deepseek["chat_template_kwargs"] == {"thinking": False}
+
+    # DeepSeek V4.1's template effort; Flash 1214 takes high and max as they
+    # are (proxy 0.2.35), the others think at xhigh for either.
+    def deepseek_effort(model, effort):
+        body = shaped(f"private/{model}", model, reasoning={"enabled": True, "effort": effort})
+        assert "reasoning_effort" not in body and body["chat_template_kwargs"]["thinking"]
+        return body["chat_template_kwargs"]["reasoning_effort"]
+
+    efforts = ("minimal", "low", "medium", "high", "xhigh", "max")
+    assert [deepseek_effort("deepseek-v4-1-flash", e) for e in efforts] == [
+        "low",
+        "low",
+        "high",
+        "xhigh",
+        "xhigh",
+        "xhigh",
+    ]
+    assert [deepseek_effort("deepseek-v4-1-flash-1214", e) for e in efforts] == [
+        "low",
+        "low",
+        "high",
+        "high",
+        "xhigh",
+        "max",
+    ]
+    off = shaped("private/deepseek-v4-1-flash-1214", "deepseek-v4-1-flash-1214")
+    assert off["chat_template_kwargs"] == {"thinking": False}
     # Kimi K3.1 Pro is shaped as Kimi K3 (proxy 0.2.29).
     pro = shaped("private/kimi-k3-1-pro", "kimi-k3-1-pro", temperature=0.9, reasoning=light)
     assert "temperature" not in pro and pro["reasoning_effort"] == "low"
