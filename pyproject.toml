@@ -28,7 +28,8 @@ classifiers = [
     "Topic :: Games/Entertainment :: Role-Playing",
 ]
 dependencies = [
-    "pydantic>=2",
+    # 2.14.2: four advisories (packaging/appimage/requirements.in says which).
+    "pydantic>=2.14.2",
     "httpx>=0.27",
     "tiktoken>=0.7",
     "numpy>=1.26",

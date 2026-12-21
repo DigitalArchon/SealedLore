@@ -1,7 +1,10 @@
 # What the AppImage ships, at the versions the test suite runs against. Bump
 # deliberately, then run packaging/appimage/lock.sh to pin everything they
 # pull in, by hash, into requirements.lock.
-pydantic==2.13.5
+# pydantic 2.14.2 fixes four advisories on its repository (GHSA-955g-x97g-8mcp,
+# GHSA-gj4f-r7mf-jjxh, GHSA-qpmf-fgh3-ff25, GHSA-3r8g-cqwr-jr29; Oct 2026);
+# 2.14.4 is that line's latest.
+pydantic==2.14.4
 httpx==0.28.1
 tiktoken==0.14.0
 numpy==2.5.5
