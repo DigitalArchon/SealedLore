@@ -7,9 +7,10 @@ both are the package `tinfoil`. So 0.16.1 lives in a folder of its own that
 holds nothing else, installed from a hashed lock of its own, and its verifier
 runs in a short-lived child process, this file run as a script by the app's
 own Python, with that folder first on its path and the app's site-packages
-after it:
+after it (and before them any folders of the app's own packages it names,
+for an app that keeps them outside site-packages):
 
-    python -I tinfoil_v3.py <folder>
+    python -I tinfoil_v3.py <folder> [<packages folder> ...]
 
 - **In**, on stdin, one JSON object: `document` (the document's bytes in
   base64), `nonce` (64 hex), `repo` (the GitHub repository the release must
@@ -54,7 +55,7 @@ import secrets
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -206,12 +207,14 @@ def verify(
     seconds: float = RUNNER_SECONDS,
     python: str | None = None,
     environment: Mapping[str, str] | None = None,
+    paths: Sequence[str | Path] = (),
     at: datetime | None = None,
 ) -> Facts:
     """`document`, fetched for `nonce`, verified by tinfoil 0.16.1 from
     `folder` in a process of its own (`python`, by default this one, with
-    `environment`, by default none of this one's) and checked again here.
-    Raises NotInstalled, Rejected or RunnerFailed."""
+    `environment`, by default none of this one's, and `paths`, folders of the
+    app's packages outside its site-packages, after `folder`) and checked
+    again here. Raises NotInstalled, Rejected or RunnerFailed."""
     problem = folder_problem(folder)
     if problem:
         raise NotInstalled(problem)
@@ -227,6 +230,7 @@ def verify(
         }
     ).encode("ascii")
     command = [executable, "-I", str(Path(__file__).resolve()), str(Path(folder).resolve())]
+    command += [str(Path(path).resolve()) for path in paths]
     try:
         child = subprocess.Popen(
             command,
@@ -417,7 +421,7 @@ def _keys_problem(facts: Any, verifier: Any) -> str | None:
 
 def _run(argv: list[str]) -> int:
     """The child: verify the document on stdin, answer on stdout."""
-    folder = Path(argv[1]).resolve() if len(argv) == 2 else None
+    folder = Path(argv[1]).resolve() if len(argv) >= 2 else None
 
     def say(answer: dict[str, Any]) -> int:
         sys.stdout.write(json.dumps(answer))
@@ -426,7 +430,7 @@ def _run(argv: list[str]) -> int:
 
     if folder is None:
         return say({"verified": False, "kind": "usage", "message": "no folder named"})
-    sys.path.insert(0, str(folder))
+    sys.path[:0] = [str(folder), *argv[2:]]
     try:
         import importlib.metadata
 

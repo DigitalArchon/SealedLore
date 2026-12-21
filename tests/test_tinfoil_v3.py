@@ -212,6 +212,26 @@ def test_the_verifier_runs_in_a_process_of_its_own_and_answers(stand_in):
     assert run(stand_in, "pq").hpke_pq_public_key == "34" * 1216
 
 
+def test_folders_of_the_apps_own_packages_come_after_the_verifiers(stand_in, tmp_path):
+    """An app whose packages aren't in its site-packages names their folder:
+    it is on the child's path after the verifier's folder, so a tinfoil
+    there (the relay's 0.15) never stands in for 0.16.1."""
+    packages = tmp_path / "packages"
+    (packages / "tinfoil" / "verifier").mkdir(parents=True)
+    (packages / "tinfoil" / "__init__.py").write_text("", encoding="utf-8")
+    (packages / "tinfoil" / "verifier" / "__init__.py").write_text(
+        "raise SystemExit('the wrong tinfoil')", encoding="utf-8"
+    )
+    (packages / "only_here.py").write_text("SEEN = True\n", encoding="utf-8")
+    verifier = stand_in / "tinfoil" / "verifier" / "__init__.py"
+    verifier.write_text(
+        "import only_here\n" + verifier.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    assert run(stand_in, paths=[packages]).code_tag == "v9.9.9"
+    with pytest.raises(NotInstalled, match="couldn't be loaded"):
+        run(stand_in)
+
+
 def test_a_recorded_document_is_checked_as_of_when_it_was_received(stand_in):
     facts = run(stand_in, at=RECEIVED)
     assert facts.verified_at == RECEIVED
