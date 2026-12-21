@@ -1,2 +1,4 @@
 # Kept byte for byte: a recorded attestation document whose bytes are checked.
 tests/data/tinfoil/v3_document.json -text
+# tiktoken's vocabulary, shipped with the source: tiktoken checks its sha256.
+src/sealedlore/engine/vocabulary/* -text

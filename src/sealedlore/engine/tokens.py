@@ -22,6 +22,14 @@ counts approximately while it is still under way or has failed (tried again
 after RETRY_SECONDS). A correction learned from a count made approximately
 is the process's alone (`rough_factors`), never the config's: a factor
 learned against the character count, saved, skewed every exact count after.
+
+**The vocabulary ships with the source** (`SHIPPED`), so a run from source
+reads it there and fetches nothing: tiktoken's own cache is a temporary
+folder by default, and every time that was emptied (most often by a restart)
+the next start downloaded the vocabulary again, a contact nobody asked for.
+Where the environment names tiktoken's cache already (the AppImage's AppRun
+names the copy it bundles, as SHIPPED isn't in the wheel), that is used; and
+only where neither has it (an install from a built wheel) is it fetched.
 """
 
 from __future__ import annotations
@@ -32,7 +40,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -57,6 +65,12 @@ VOCABULARIES = {
         "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d",
     ),
 }
+# The vocabularies above, kept in the source under the names tiktoken caches
+# them by (the sha1 of their address), so tiktoken reads them where they are
+# (`_read_shipped`): the same bytes the AppImage bundles. Not in the wheel
+# (pyproject's package-data): the AppImage carries its own copy.
+SHIPPED = Path(__file__).with_name("vocabulary")
+
 # The whole fetch of a vocabulary (3.6 MB), and each read in it.
 FETCH_SECONDS = 30.0
 FETCH_READ_SECONDS = 10.0
@@ -84,7 +98,27 @@ def cache_path(url: str) -> Path | None:
         folder = os.path.join(tempfile.gettempdir(), "data-gym-cache")
     if folder == "":
         return None
-    return Path(folder) / hashlib.sha1(url.encode()).hexdigest()
+    return Path(folder) / cache_name(url)
+
+
+def cache_name(url: str) -> str:
+    """The name tiktoken caches `url`'s vocabulary under."""
+    return hashlib.sha1(url.encode()).hexdigest()
+
+
+def _read_shipped(environ: MutableMapping[str, str] = os.environ) -> None:
+    """Point tiktoken at the vocabularies shipped with the source, unless
+    the environment names its cache already or they aren't there. Run as
+    this module is imported, on the thread that imports it: tiktoken reads
+    the variable at each load, and setting one while other threads run can
+    crash a C library reading the environment."""
+    if "TIKTOKEN_CACHE_DIR" in environ or "DATA_GYM_CACHE_DIR" in environ:
+        return
+    if all((SHIPPED / cache_name(url)).is_file() for url, _sha in VOCABULARIES.values()):
+        environ["TIKTOKEN_CACHE_DIR"] = str(SHIPPED)
+
+
+_read_shipped()
 
 
 def _cached(path: Path, sha256: str) -> bool:
@@ -204,6 +238,10 @@ def _load_encoding(name: str) -> Any:
     if path is None:
         raise LookupError("tiktoken keeps no cache here")
     if not _cached(path, sha256):
+        if path.parent == SHIPPED:
+            # Never fetched into the source (nor left to tiktoken, which
+            # would delete it): counted approximately, said here.
+            raise OSError(f"{path} isn't the vocabulary SealedLore ships (its sha256 differs)")
         fetch_vocabulary(url, sha256, path)
     import tiktoken
 

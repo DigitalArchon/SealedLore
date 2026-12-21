@@ -632,7 +632,10 @@ all of them compatible with the AGPL. Qt for Python (PySide6) is under the
 LGPL-3.0; httpx, pydantic, tiktoken, numpy, tinfoil, sigstore, tuf,
 cryptography, keyring, onnxruntime, tokenizers and the packages they use are
 under permissive licences (MIT, BSD, Apache-2.0 and the like, and MPL-2.0 for
-certifi and part of tqdm). The AppImage lists everything it bundles, with
+certifi and part of tqdm). The source carries one file that isn't SealedLore's:
+`src/sealedlore/engine/vocabulary/`, tiktoken's `o200k_base` vocabulary as
+OpenAI publishes it for tiktoken (MIT), so that a run from source never
+downloads it. The AppImage lists everything it bundles, with
 versions, sources and licence texts, in
 `usr/share/licenses/sealedlore/THIRD-PARTY-NOTICES.md`
 (template: [packaging/appimage/THIRD-PARTY-NOTICES.md](packaging/appimage/THIRD-PARTY-NOTICES.md)).

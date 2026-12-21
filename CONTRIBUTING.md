@@ -16,10 +16,9 @@ ruff check . && ruff format --check .
 
 The tests never use the network: `tests/conftest.py` refuses every
 connection and name lookup off this computer, and a test that tries one
-fails. tiktoken's vocabulary is read only from its cache, so where it has
-never been downloaded the token counts are the estimator's approximate ones,
-as in the app offline; `python tools/fetch_tokenizer.py DIR` and
-`TIKTOKEN_CACHE_DIR=DIR` give the tests the AppImage's file, as CI does.
+fails. tiktoken's vocabulary ships with the source
+(`src/sealedlore/engine/vocabulary`), so the tests count tokens as the app
+does without downloading it.
 
 The tests run the Qt parts offscreen; on a machine without a display set
 `QT_QPA_PLATFORM=offscreen`. On X11 the GUI itself also needs Qt's X11

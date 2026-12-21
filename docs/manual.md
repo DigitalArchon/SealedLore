@@ -4618,10 +4618,13 @@ model and cost alone, like the rest.
   redirect is followed only over https or within that network, never from
   the internet into your network, nor from any other machine into this
   computer.
-- **On first run from a source or pip install**, `tiktoken` downloads its
-  token vocabulary from OpenAI's public file store; the AppImage bundles it.
-  No data about you is sent. The download is given half a minute; until it
-  is in (or if it fails) token counts are approximate.
+- **Token counting** uses `tiktoken`'s vocabulary, which ships with
+  SealedLore, in the AppImage and in the source, so it is never downloaded.
+  Only an install from a built package (`pip install .` without `-e`, which
+  leaves it out) fetches it from OpenAI's public file store, into tiktoken's
+  cache in the temporary folder, whenever that folder no longer has it. No
+  data about you is sent. The download is given half a minute; until it is
+  in (or if it fails) token counts are approximate.
 
 On disk: settings are in `config.json` in the data folder (Help → About
 SealedLore shows where). API keys are kept in the system keychain (GNOME
@@ -4753,6 +4756,42 @@ computer switch any of that on:
 To check, run `sealedlore check-telemetry` (from the AppImage,
 `./SealedLore-*-x86_64.AppImage cli check-telemetry`). It says "SealedLore
 sends no telemetry", or lists what could, and ends with 1 if anything could.
+
+**What SealedLore contacts without being asked each time.** None of it is
+telemetry: each fetches or checks something a feature you use needs, and
+tells the service no more than your address, the time, and, where said,
+your key.
+
+- **At start**: nothing, unless phone access is set to start with
+  SealedLore (its tor then joins the Tor network).
+- **Opening a story or a chat**:
+  - for a model routed to one NanoGPT host, that host's prices, from
+    NanoGPT without your key;
+  - a chat on a TEE or end-to-end encrypted model, or a story left in a
+    private scene kept on disk, is attested: its attestation, with your key
+    where the service asks for it, and what it is checked against (Intel's
+    certificates and NVIDIA's attestation service for a TEE model; for a
+    NanoGPT `private/` model, Tinfoil's latest release and AMD's or Intel's
+    keys through Tinfoil's proxies, and Sigstore's public records);
+  - a video still being made is asked after until it is done;
+  - cards too large for the cast's room are condensed by the authoring
+    model, and with embeddings on, the lore's vectors are made: both send
+    story text, to your own endpoints.
+- **While you play**:
+  - each chat endpoint's model list, at most once a session, when a
+    model's facts or a reply's price are needed (NanoGPT's public list
+    without your key);
+  - the side calls made from each passage (scene and plot reads, the lore
+    picker, chapters, merges, character scans), to your own endpoints;
+  - after each reply from a TEE model, its signed record; and the model is
+    attested again: a TEE model once its attestation is 15 minutes old, a
+    `private/` model once it is 5 minutes old, Tinfoil's own API every 5
+    minutes (its model list every 10), and Chutes is asked which instances
+    serve the model before requests (its lists hourly).
+- **Following something you did**: a picture or video is downloaded from the
+  link its service gives, and WaveSpeed is asked how one is coming along;
+  opening Settings, or a picture or video dialog, fetches the model lists
+  it shows.
 
 ### On Windows
 
