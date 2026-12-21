@@ -42,6 +42,15 @@ everything to the newest versions. A version with an advisory moves only
 when `requirements.in` floors it past the fix (as it does pyasn1, dnspython
 and cryptography) or the lock is re-resolved.
 
+Tinfoil's attestation verifier (tinfoil 0.16.1) has a lock of its own,
+`packaging/appimage/tinfoil-v3.lock` from `tinfoil-v3.in`, made by the same
+`lock.sh` with tinfoil alone in it: it goes in a folder of its own,
+`usr/lib/tinfoil-v3`, because the tinfoil 0.15.0 among the app's packages,
+which NanoGPT's relay needs, is the same package. Its verifier runs in a
+process of its own, on the app's packages, and the build checks it there on
+a recorded attestation. From source, `python tools/install_tinfoil_v3.py`
+installs it from that lock into the data folder.
+
 ## Tor, for phone access
 
 Phone access runs tor, and the AppImage brings its own: the `tor` program of

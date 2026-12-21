@@ -165,7 +165,10 @@ passed, and refuses the TEE models it can't attest at all.
 Two more services work the same way (preliminary, first run with an account
 in November 2026). **Tinfoil's own API** (Settings → Endpoints → Add
 Tinfoil) seals every message on your computer to Tinfoil's attested router,
-as NanoGPT's `private/` models do, with no relay in between. **Chutes**
+as NanoGPT's `private/` models do, with no relay in between: attested with
+Tinfoil's newer (V3) attestation, checked on your computer, and sealed
+post-quantum (ML-KEM-768 with X25519) where the router offers it, as it does
+now; the model button and each reply say which. **Chutes**
 (Add Chutes) is an endpoint like NanoGPT for all its models, and its `-TEE`
 models are always end-to-end encrypted to one Chutes instance the app has
 attested; their replies stream, each piece checked to come in its place.
@@ -385,10 +388,13 @@ git clone --branch v3.6.0rc1 https://github.com/DigitalArchon/SealedLore && cd S
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
+python tools/install_tinfoil_v3.py
 sealedlore-gui
 ```
 
-If an X11 library is still missing, `sealedlore-gui` says which and how to
+The fourth line installs Tinfoil's attestation verifier beside the app (the
+AppImage carries its own); only Tinfoil's own API needs it. If an X11 library
+is still missing, `sealedlore-gui` says which and how to
 install it ([System packages](docs/manual.md#system-packages)). To add it to
 your desktop's menu, see [Desktop entry](docs/manual.md#desktop-entry-optional).
 
@@ -408,6 +414,7 @@ git clone --branch v3.6.0rc1 https://github.com/DigitalArchon/SealedLore
 cd SealedLore
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -e .
+.venv\Scripts\python tools\install_tinfoil_v3.py
 .venv\Scripts\pythonw -m sealedlore.gui.app
 ```
 
@@ -530,11 +537,13 @@ encrypts the whole way.
   directly, which sees your address; only the session's id is sent. A
   `private/` model is end-to-end encrypted, so NanoGPT relays only
   ciphertext. **Tinfoil's own API** and **Chutes' `-TEE` models** are
-  attested the same way before anything is sent (Tinfoil's attestation from
-  `atc.tinfoil.sh`; each Chutes instance's evidence from `api.chutes.ai`,
-  checked with Intel and NVIDIA), and they see your account, the model, when,
-  and how large the request and reply are, never the text. Chutes' ordinary
-  models are read by Chutes, as any provider's are.
+  attested before anything is sent (Tinfoil's V3 attestation from
+  `inference.tinfoil.sh` itself, which carries what it is checked against, so
+  nothing is fetched from GitHub, AMD or Intel for it; each Chutes instance's
+  evidence from `api.chutes.ai`, checked with Intel and NVIDIA), and they see
+  your account, the model, when, and how large the request and reply are,
+  never the text. Chutes' ordinary models are read by Chutes, as any
+  provider's are.
 - **Phone access**, off unless you turn it on, runs SealedLore's own tor,
   which publishes your computer's onion address on the Tor network. Only
   phones you paired get anything, and only from the stories you share. What a

@@ -198,13 +198,16 @@ git clone --branch v3.6.0rc1 https://github.com/DigitalArchon/SealedLore && cd S
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
+python tools/install_tinfoil_v3.py
 sealedlore-gui
 ```
 
 That is this release, as the AppImage is (master is where the next one is
-made). To update to a newer release, run `git fetch --tags`, then `git
-checkout` its tag (the releases page lists them: `git checkout v3.7.0`, say)
-and `pip install -e .` again in that folder. Your stories are kept in the data
+made). The fourth line installs Tinfoil's attestation verifier into the data
+folder (only Tinfoil's own API needs it; see "Tinfoil's own API"). To update
+to a newer release, run `git fetch --tags`, then `git checkout` its tag (the
+releases page lists them: `git checkout v3.7.0`, say), and `pip install -e .`
+and `python tools/install_tinfoil_v3.py` again in that folder. Your stories are kept in the data
 folder, not here, so updating never touches them.
 
 #### System packages
@@ -347,14 +350,16 @@ with files called `README` and `pyproject` in it. Then in PowerShell, type
 `cd` and a space (don't press Enter yet), **drag that folder from File
 Explorer onto the PowerShell window**, and press **Enter**.
 
-**Then, either way**, paste these two lines. The second one downloads what
+**Then, either way**, paste these three lines. The second one downloads what
 SealedLore needs and takes a few minutes; a lot of text scrolls past, and
 it is finished when the blinking cursor comes back. A note that "a new
-release of pip is available" is harmless.
+release of pip is available" is harmless. The third installs Tinfoil's
+attestation verifier, which only Tinfoil's own API needs.
 
 ```powershell
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -e .
+.venv\Scripts\python tools\install_tinfoil_v3.py
 ```
 
 #### Step 3: Start it, and make a desktop shortcut
@@ -394,6 +399,7 @@ Your stories are not kept in the SealedLore folder (they are in
   git fetch --tags
   git checkout v3.7.0
   .venv\Scripts\python -m pip install -e .
+  .venv\Scripts\python tools\install_tinfoil_v3.py
   ```
 
 - **Without Git:** download and extract the new ZIP as in the manual way,
@@ -4013,23 +4019,42 @@ keeps Sigstore's public trust root in `~/.cache/sigstore-python` and
 Nothing else of it is written: the library would cache what it fetches
 (the release's record, the processor's certificate, which names the chip,
 and Intel's collateral) in `~/.cache/tinfoil`, and the app keeps it from
-writing there.
+writing there. NanoGPT's relay serves Tinfoil's older attestation format,
+which this library (tinfoil 0.15) checks; Tinfoil's own API below uses the
+newer one, and NanoGPT's `private/` models will move to it when NanoGPT's
+relay does.
 
 **Tinfoil's own API (preliminary; first run with an account in November
 2026).** An
 endpoint on `https://inference.tinfoil.sh/v1` that speaks **Tinfoil** (see
 "Running the app") reaches the same router with nothing in between:
-- the attestation comes from Tinfoil's own bundle service
-  (`https://atc.tinfoil.sh`), asked for the endpoint's own host (Tinfoil runs
-  more than one router, each with its own keys), checked by the same verifier
-  under the same rules, and must be for that host, or nothing is sent;
+- the attestation is Tinfoil's newer format (V3), which its routers alone
+  accept from January 16, 2027. The app asks the endpoint's own host
+  (`/.well-known/tinfoil-attestation`) for it, bound to a new random number
+  each time, without your key, and checks it on your computer with Tinfoil's
+  verifier (tinfoil 0.16.1, run in a process of its own): AMD's or Intel's
+  signature over the router's measurement, that measurement against the
+  release of `tinfoilsh/confidential-model-router` its build's Sigstore
+  record names, and the keys it binds. The document carries all it is
+  checked against, so nothing is fetched from GitHub, AMD or Intel for it,
+  nor from any other Tinfoil address. An attestation is used until the
+  deadline it names, five minutes at most, then the router is attested
+  again. A source install needs the verifier installed once
+  (`python tools/install_tinfoil_v3.py`, see "Linux: from source"); without
+  it nothing is sent, and nothing falls back to the older attestation;
 - the connection is **pinned** to the router's attested TLS key: as the
   handshake completes, before a byte of the request leaves, the
   certificate's key must be the one the attestation binds, behind a proxy
   too. If it isn't, nothing is sent ("Tinfoil's TLS key isn't the attested
   one") and the router is attested again before the next try. So your key
   and the request's headers reach only the attested enclave;
-- the request carries your key, sealed text and nothing else of yours;
+- the request carries your key, sealed text and nothing else of yours. The
+  text is sealed **post-quantum**, with ML-KEM-768 and X25519 together, to
+  the router's `hpke-pq` key where its attestation offers one (it does now),
+  else with X25519 alone (a Python whose `cryptography` lacks ML-KEM can't
+  seal post-quantum, and says so); the model button reads "🔐 E2EE ·
+  Tinfoil · post-quantum" or "· X25519 only", each reply's mark adds
+  "post-quantum", and its tooltip names the suite;
 - the model list (`/v1/models`) is read without your key, the one request
   that isn't sealed, and gives each model's prices, context and the
   reasoning efforts it takes. Only an effort the model lists is sent;
@@ -4042,7 +4067,8 @@ service with its own address and key) and for a simple chat on a Tinfoil
 model, as NanoGPT's `private/` models do: attested when the scene or chat
 begins, and an end-to-end encrypted chat may move to any end-to-end
 encrypted model, NanoGPT's or Tinfoil's. The model button reads "🔐 E2EE ·
-Tinfoil" and its tooltip says what was attested; the model list's Privacy
+Tinfoil · post-quantum" and its tooltip says what was attested (the router's
+release, its hardware, when it was checked, and the sealing); the model list's Privacy
 column reads "🔐 Encrypted (Tinfoil)"; replies are marked "end-to-end
 encrypted", their tooltip naming Tinfoil; Test attestation checks a Tinfoil
 model without your key (its attestation and model list are public). What
@@ -4554,12 +4580,14 @@ model and cost alone, like the rest.
   memory" keeps the scene's messages off the disk; its calls are logged
   without content, so the cost still adds up.
 - **Tinfoil's own API** (preliminary: an endpoint that speaks Tinfoil, or
-  Settings → Private's Tinfoil service): the attestation bundle from
-  `atc.tinfoil.sh`, checked against Sigstore's public records and Tinfoil's
-  latest release on GitHub (through `github-proxy.tinfoil.sh`), and the model
-  list from `inference.tinfoil.sh`, all without your key. The messages are
-  sealed first, and your key goes in a header to `inference.tinfoil.sh`
-  alone, over a connection pinned to the attested enclave's TLS key.
+  Settings → Private's Tinfoil service): `inference.tinfoil.sh` alone. Its
+  V3 attestation and its model list, without your key; the attestation
+  carries what it is checked against, so nothing else is fetched for it.
+  The messages are sealed first (post-quantum where the router offers it),
+  and your key goes in a header to `inference.tinfoil.sh` alone, over a
+  connection pinned to the attested enclave's TLS key. NanoGPT's `private/`
+  models are attested as before (above) until NanoGPT's relay serves the
+  newer format.
 - **Chutes** (preliminary: an endpoint on one of Chutes' addresses, or
   Settings → Private's Chutes service): its public model list
   (`llm.chutes.ai`), without your key. An ordinary model's messages go with

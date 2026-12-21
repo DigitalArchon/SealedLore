@@ -93,7 +93,9 @@ came from a failure in real use.
   `test_nothing_from_a_private_scene_reaches_another_model` checks every side
   call.
 - **Dependencies stay as they are** (`PySide6`, `httpx`, `tiktoken`, `numpy`,
-  `pydantic`, `tinfoil` with `tinfoil-ehbp` and `pyhpke` pinned beside it,
+  `pydantic`, `tinfoil` with `tinfoil-ehbp` and `pyhpke` pinned beside it
+  (and tinfoil 0.16.1 in a folder of its own for Tinfoil's V3 attestation,
+  `tools/install_tinfoil_v3.py`),
   `sigstore` and `tuf` held to the versions the attestation's guard reads,
   `keyring`, `onnxruntime` and `tokenizers` for embeddings made on this
   computer, `cryptography` for the TEE checks, floors on `certifi`, `pyasn1`
