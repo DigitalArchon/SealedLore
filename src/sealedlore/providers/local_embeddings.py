@@ -292,6 +292,11 @@ def _model(folder: Path) -> tuple[Any, Any]:
                 from tokenizers import Tokenizer
             except ImportError as exc:
                 raise ProviderError(runtime_problem(exc)) from exc
+            if sys.platform == "win32":
+                # ONNX Runtime's Windows builds log usage events to Windows'
+                # own telemetry (ETW, collected by Microsoft) unless told not
+                # to: no telemetry of any kind (no_telemetry.py).
+                onnxruntime.disable_telemetry_events()
 
             tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
             tokenizer.enable_truncation(MAX_TOKENS)

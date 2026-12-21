@@ -383,6 +383,25 @@ find "$QT" "$SITE/shiboken6" -type d -empty -delete
 # importing onnxruntime loads none of them.
 rm -rf "$SITE"/onnxruntime/{transformers,quantization,tools}
 "$PYTHON" -s -m pip uninstall --quiet --yes pip setuptools wheel 2>/dev/null || true
+# No package that exists to send telemetry ships, in the app's Python or the
+# V3 verifier's folder (no_telemetry.DENIED_DISTRIBUTIONS, the same list
+# tests/test_no_telemetry.py holds every lock to), checked with the module as
+# this commit installed it: the build stops, naming them.
+"$PYTHON" -I - "$SITE/sealedlore/no_telemetry.py" "$TINFOIL_V3" <<'TELEMETRY'
+import importlib.metadata
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("no_telemetry", sys.argv[1])
+no_telemetry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(no_telemetry)
+names = [d.metadata["Name"] for d in importlib.metadata.distributions()]
+names += [d.metadata["Name"] for d in importlib.metadata.distributions(path=sys.argv[2:])]
+found = no_telemetry.denied(names)
+if found:
+    sys.exit("The AppImage would carry packages that send telemetry: " + ", ".join(found))
+print(f"no package that sends telemetry among the {len(names)} shipped")
+TELEMETRY
 # Parts of the Python base the app never imports, with the libraries only they
 # use: readline and gdbm are GPL, crypt's libxcrypt is LGPL, and Tk is the
 # toolkit the app doesn't use. Fewer licences to carry, and ~8 MB less.

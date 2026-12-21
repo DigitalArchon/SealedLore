@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
+from sealedlore.no_telemetry import child_environment
 from sealedlore.threads import BackgroundThread
 
 # A share that hasn't answered in this long counts as gone.
@@ -258,10 +259,12 @@ def remote(path: str | os.PathLike[str], mountinfo: str | None = None) -> bool:
 
 def _environment() -> dict[str, str]:
     """The child's environment: nothing of the app's (it is isolated), but
-    what Windows needs to start a Python at all."""
+    what Windows needs to start a Python at all, with telemetry's off
+    switches beside it (no_telemetry; empty stays empty)."""
     if sys.platform != "win32":
         return {}
-    return {name: os.environ[name] for name in ("SYSTEMROOT", "SystemRoot") if name in os.environ}
+    kept = {name: os.environ[name] for name in ("SYSTEMROOT", "SystemRoot") if name in os.environ}
+    return child_environment(kept)
 
 
 def _end(proc: subprocess.Popen) -> None:

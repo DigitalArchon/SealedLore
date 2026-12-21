@@ -5,7 +5,9 @@ and their module docstring (which names the paths of the app they are in);
 anything else is drift, which fails here rather than waiting for a review.
 Skipped where DA Toolkit's repository isn't beside this one, as on CI.
 (sdk_guard.py and tinfoil_v3.py are SealedLore's own canonical copies: the
-DA apps' tests hold theirs to them.)"""
+DA apps' tests hold theirs to them. So is no_telemetry.py, from DA Vibe
+Manager's 2d6b8ab on, byte for byte: tests/test_no_telemetry.py holds its
+sha256.)"""
 
 from __future__ import annotations
 

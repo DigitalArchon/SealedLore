@@ -77,6 +77,7 @@ import httpx
 from sealedlore.models.config import ProviderConfig, require_https, shown
 from sealedlore.models.generation import EFFORT_SCALE
 from sealedlore.models.private import Attestation
+from sealedlore.no_telemetry import child_environment
 from sealedlore.providers import tinfoil_v3
 from sealedlore.providers.base import ChatRequest, ProviderError, StreamEvent
 from sealedlore.providers.http import make_client, reply_json
@@ -166,10 +167,12 @@ def not_installed(folder: Path, problem: str) -> str:
 
 def _runner_environment() -> dict[str, str]:
     """The verifier's process gets nothing of the app's environment but what
-    Windows needs to start a Python at all (as storage/disk.py's children)."""
+    Windows needs to start a Python at all (as storage/disk.py's children),
+    with telemetry's off switches beside it (no_telemetry; {} stays {})."""
     if sys.platform != "win32":
         return {}
-    return {name: os.environ[name] for name in ("SYSTEMROOT", "SystemRoot") if name in os.environ}
+    kept = {name: os.environ[name] for name in ("SYSTEMROOT", "SystemRoot") if name in os.environ}
+    return child_environment(kept)
 
 
 def fetch_document(url: str, *, client: httpx.Client | None = None) -> bytes:

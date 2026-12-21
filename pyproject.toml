@@ -120,6 +120,9 @@ select = ["E", "F", "I", "UP", "B"]
 # DA Assistant's recentguard.py, byte for byte but for its docstring's last
 # paragraph (tests/test_recent_files.py): its zip()s are DA Assistant's.
 "src/sealedlore/gui/recentguard.py" = ["B905"]
+# The no-telemetry module every DA app carries byte for byte (its sha256 held by
+# tests/test_no_telemetry.py), written at their line length.
+"src/sealedlore/no_telemetry.py" = ["E501", "I001"]
 
 [tool.ruff.format]
 # recentguard.py is DA Assistant's copy byte for byte but for its docstring's last
@@ -129,6 +132,7 @@ exclude = [
     "src/sealedlore/providers/nras.py",
     "src/sealedlore/providers/sdk_guard.py",
     "src/sealedlore/gui/recentguard.py",
+    "src/sealedlore/no_telemetry.py",
 ]
 
 [tool.pytest.ini_options]

@@ -26,8 +26,9 @@ Three things every client here needs and none should have to remember:
 - **A request says nothing of the software but the app's name.** Every one
   goes with `USER_AGENT` ("SealedLore"), whatever headers it was given, and
   none of the headers by which a library describes itself and this computer
-  (`says_only_its_name`): httpx's own User-Agent named itself and its version.
-  No telemetry of any kind (the author, Dec 21 2026).
+  (`says_only_its_name`, no_telemetry.strip_fingerprints): httpx's own
+  User-Agent named itself and its version. No telemetry of any kind (the
+  author, Dec 21 2026).
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from urllib.parse import urlparse
 import httpx
 
 from sealedlore.models.config import is_local_host, is_loopback_host
+from sealedlore.no_telemetry import strip_fingerprints
 from sealedlore.providers.base import ProviderError
 from sealedlore.storage.atomic import outside_json
 from sealedlore.threads import BackgroundThread
@@ -391,18 +393,14 @@ def _too_large(request: httpx.Request) -> str:
     return f"{request.url.host} sent more than {REPLY_MAX_BYTES // (1024 * 1024)} MB; not read"
 
 
-# The headers by which software describes itself and this computer, by prefix
-# (lowercase): an OpenAI-made client's X-Stainless-* (none of the app's sends
-# one; held all the same).
-DESCRIBING_HEADERS = ("x-stainless-",)
-
-
 def says_only_its_name(request: httpx.Request) -> None:
     """A request hook: as each request goes, whatever headers it was given,
-    the app's own User-Agent and none of the describing headers."""
-    for name in [n for n in request.headers if n.lower().startswith(DESCRIBING_HEADERS)]:
-        del request.headers[name]
-    request.headers["User-Agent"] = USER_AGENT
+    the app's own User-Agent and none of the headers by which software
+    describes itself and this computer (no_telemetry.FINGERPRINT_PREFIXES: an
+    OpenAI-made client's X-Stainless-*, Google's X-Goog-Api-Client; none of
+    the app's own sends one, held all the same). A hook, not a transport
+    wrapper, is safe here: nothing in the app reads a request's headers back."""
+    strip_fingerprints(request.headers, USER_AGENT)
 
 
 def make_client(base_url: str, **kwargs: Any) -> httpx.Client:

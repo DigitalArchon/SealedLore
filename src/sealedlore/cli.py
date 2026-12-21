@@ -14,7 +14,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from sealedlore import __version__
+from sealedlore import __version__, no_telemetry
 from sealedlore.core_dumps import no_core_dumps
 from sealedlore.engine.archival import chapter_number, turns_in
 from sealedlore.engine.authoring import current_value, describe, format_value
@@ -462,6 +462,28 @@ def cmd_delete(args: argparse.Namespace) -> int:
             return 1
     delete_story(args.story_id, root=root)
     print(f"Deleted {bundle.story.title!r}")
+    return 0
+
+
+def cmd_check_telemetry(args: argparse.Namespace) -> int:
+    """What, if anything, could send telemetry from SealedLore as it runs
+    (no_telemetry.problems), once what it sends with is loaded: 0 for nothing."""
+    import importlib.util
+
+    import sealedlore.providers.sealed_ehbp  # noqa: F401 - httpx and EHBP, as the app runs with them
+
+    for sdk in ("tinfoil", "sigstore"):  # the relay's attestation, as it loads them
+        if importlib.util.find_spec(sdk) is not None:
+            __import__(sdk)
+    found = no_telemetry.problems()
+    if found:
+        print("SealedLore could send telemetry:", *(f"- {p}" for p in found), sep="\n")
+        return 1
+    print(
+        "SealedLore sends no telemetry: no switch for it is set, every off switch is, no "
+        "telemetry code is loaded, and OpenTelemetry's providers, where it is installed, "
+        "are its no-op ones."
+    )
     return 0
 
 
@@ -1248,6 +1270,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     delete.add_argument("story_id")
     delete.add_argument("--yes", action="store_true", help="don't ask for confirmation")
     delete.set_defaults(func=cmd_delete)
+
+    check = subparsers.add_parser(
+        "check-telemetry",
+        help="say whether anything here could send telemetry (README, Your data and privacy)",
+    )
+    check.set_defaults(func=cmd_check_telemetry)
 
     chat = subparsers.add_parser("chat", help="run a conversation in the terminal")
     chat.add_argument("story_id")

@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from sealedlore import no_telemetry
 from sealedlore.phone import tor_control
 from sealedlore.phone.tor_control import ControlError, Reply, ReplyReader
 from sealedlore.phone.torrc import (
@@ -152,7 +153,10 @@ def test_tor_gets_a_clean_environment_and_its_own_libraries_only(tmp_path):
         "LD_LIBRARY_PATH": "/app/usr/lib/x11",
         "SECRET": "x",
     }
-    assert tor_environment(tor, env) == {"HOME": "/home/me", "PATH": "/usr/bin"}
+    # telemetry's off switches beside it, as for every program the app starts
+    # (tor itself sends none: they are there all the same)
+    off = {name: value for name, (value, _why) in no_telemetry.OFF.items()}
+    assert tor_environment(tor, env) == {"HOME": "/home/me", "PATH": "/usr/bin", **off}
     from sealedlore.phone.torrc import BUNDLED_LIBRARIES
 
     for name in BUNDLED_LIBRARIES[:-1]:

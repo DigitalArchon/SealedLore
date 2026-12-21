@@ -18,6 +18,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from sealedlore.no_telemetry import child_environment
 from sealedlore.phone.tor_control import quoted
 
 SOCKET_PATH_MOST = 100  # under the 107 a unix socket allows, with room
@@ -141,10 +142,11 @@ def bundled(tor: Path) -> bool:
 def tor_environment(tor: Path, environ: dict[str, str] | None = None) -> dict[str, str]:
     """A clean environment for tor: nothing of SealedLore's own (AppRun's
     LD_LIBRARY_PATH is the X11 helpers'), and the bundle's folder as its
-    library path only when the bundle's libraries are there."""
+    library path only when the bundle's libraries are there; telemetry's off
+    switches beside them, as every program the app starts has (no_telemetry)."""
     env = os.environ if environ is None else environ
     out = {key: env[key] for key in ("HOME", "LANG", "PATH") if key in env}
     out.setdefault("PATH", "/usr/bin:/bin")
     if all((tor.parent / name).exists() for name in BUNDLED_LIBRARIES):
         out["LD_LIBRARY_PATH"] = str(tor.parent)
-    return out
+    return child_environment(out)
