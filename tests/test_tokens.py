@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 import sys
@@ -127,20 +128,19 @@ def test_the_wheel_leaves_it_out_for_the_appimage_carries_its_own():
 
 
 @pytest.mark.parametrize(
-    "environ, kept",
+    "environ",
     [
-        ({"PATH": "/usr/bin"}, False),
-        ({"TIKTOKEN_CACHE_DIR": "/opt/app/tiktoken"}, True),  # the AppImage's AppRun
-        ({"DATA_GYM_CACHE_DIR": "/srv/cache"}, True),
+        {"PATH": "/usr/bin"},
+        {"TIKTOKEN_CACHE_DIR": "/home/me/.cache/tiktoken"},
+        {"DATA_GYM_CACHE_DIR": "/srv/cache"},
     ],
 )
-def test_tiktoken_reads_it_where_it_ships_unless_told_another_folder(environ, kept):
+def test_the_shipped_copy_wins_over_any_folder_the_environment_names(environ):
+    """A cache folder named in the environment may not hold the vocabulary:
+    the copy that ships is read wherever it is there."""
     before = dict(environ)
     tokens._read_shipped(environ)
-    if kept:
-        assert environ == before
-    else:
-        assert environ == {**before, "TIKTOKEN_CACHE_DIR": str(tokens.SHIPPED)}
+    assert environ == {**before, "TIKTOKEN_CACHE_DIR": str(tokens.SHIPPED)}
 
 
 def test_without_the_shipped_copy_nothing_is_pointed_at_it(tmp_path, monkeypatch):
@@ -152,10 +152,13 @@ def test_without_the_shipped_copy_nothing_is_pointed_at_it(tmp_path, monkeypatch
     assert environ == {}
 
 
-def test_a_run_from_source_counts_exactly_and_fetches_nothing(tmp_path):
+@pytest.mark.parametrize("named", [None, "TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"])
+def test_a_run_from_source_counts_exactly_and_fetches_nothing(tmp_path, named):
     """As the app runs from a checkout, with an emptied temporary folder (a
-    restart's): tiktoken's cache is the shipped folder, the vocabulary loads
-    from it, and neither the app's fetch nor tiktoken's own is reached."""
+    restart's), or with a cache folder of the user's named that doesn't hold
+    the vocabulary: tiktoken's cache is the shipped folder, the vocabulary
+    loads from it, and neither the app's fetch nor tiktoken's own is
+    reached."""
     code = (
         "import tiktoken.load\n"
         "from sealedlore.engine import tokens\n"
@@ -177,6 +180,10 @@ def test_a_run_from_source_counts_exactly_and_fetches_nothing(tmp_path):
         "LC_ALL": "C.UTF-8",
         "PYTHONPATH": str(ROOT / "src"),
     }
+    theirs = tmp_path / "their-cache"
+    theirs.mkdir()
+    if named:
+        env[named] = str(theirs)
     out = subprocess.run(
         [sys.executable, "-c", code],
         env=env,
@@ -188,7 +195,7 @@ def test_a_run_from_source_counts_exactly_and_fetches_nothing(tmp_path):
     assert out.returncode == 0, out.stdout + out.stderr
     folder, count = out.stdout.split()
     assert folder == str(tokens.SHIPPED) and int(count) == 8
-    assert list(temporary.iterdir()) == []
+    assert list(temporary.iterdir()) == [] and list(theirs.iterdir()) == []
     sha256 = tokens.VOCABULARIES["o200k_base"][1]
     shipped = tokens.SHIPPED / tokens.cache_name(tokens.VOCABULARIES["o200k_base"][0])
     assert hashlib.sha256(shipped.read_bytes()).hexdigest() == sha256  # left as it was
@@ -209,3 +216,19 @@ def test_a_damaged_shipped_copy_is_neither_fetched_over_nor_handed_to_tiktoken(
     with pytest.raises(OSError, match="isn't the vocabulary SealedLore ships"):
         tokens._load_encoding("o200k_base")
     assert fetched == [] and damaged.read_bytes() == b"not a vocabulary\r\n"
+
+
+def test_the_appimages_own_copy_wins_over_a_folder_the_environment_names():
+    """AppRun points tiktoken at the copy the AppImage bundles whatever the
+    environment named: a folder of the user's without it would have had it
+    fetched."""
+    apprun = (ROOT / "packaging" / "appimage" / "AppRun").read_text(encoding="utf-8")
+    [line] = [ln for ln in apprun.splitlines() if ln.startswith("export TIKTOKEN_CACHE_DIR=")]
+    out = subprocess.run(
+        ["sh", "-c", f'{line}; printf %s "$TIKTOKEN_CACHE_DIR"'],
+        env={"PATH": os.environ.get("PATH", ""), "HERE": "/app", "TIKTOKEN_CACHE_DIR": "/mine"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert out.stdout == "/app/usr/share/sealedlore/tiktoken"

@@ -13,8 +13,9 @@ PYTHON="$HERE/opt/python3.12/bin/python3.12"
 # base's own libraries in usr/lib are found through its RUNPATH, and must not
 # stand in for the system's copies of the same libraries.
 export LD_LIBRARY_PATH="$HERE/usr/lib/x11${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-# The tokenizer's data file, bundled so a first run needn't download it.
-export TIKTOKEN_CACHE_DIR="${TIKTOKEN_CACHE_DIR:-$HERE/usr/share/sealedlore/tiktoken}"
+# The tokenizer's data file, bundled so no run downloads it: this copy, whatever
+# folder the environment named (one without it would have had it fetched).
+export TIKTOKEN_CACHE_DIR="$HERE/usr/share/sealedlore/tiktoken"
 # The sample plot files and the format guide, for Help → About and the Plot tab.
 export SEALEDLORE_SAMPLES="${SEALEDLORE_SAMPLES:-$HERE/usr/share/sealedlore/samples}"
 # The tor phone access runs (the Tor Project's Ubuntu 22.04 package, with its

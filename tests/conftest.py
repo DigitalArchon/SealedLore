@@ -427,8 +427,8 @@ def _tokenizer_never_fetched() -> None:
     """tiktoken downloads its vocabulary the first time it is used where it
     has none cached, and the window warms it for any test that shows one: the
     guard above then failed every such test. Tests read it only from a cache
-    (the copy shipped with the source, engine/tokens.py's SHIPPED, unless
-    TIKTOKEN_CACHE_DIR names another); with none, the estimator falls back to
+    (the copy shipped with the source, engine/tokens.py's SHIPPED, whatever
+    folder the environment names); with none, the estimator falls back to
     its approximate count, as the app does offline."""
     try:
         import tiktoken.load

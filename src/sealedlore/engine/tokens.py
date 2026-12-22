@@ -27,9 +27,10 @@ learned against the character count, saved, skewed every exact count after.
 reads it there and fetches nothing: tiktoken's own cache is a temporary
 folder by default, and every time that was emptied (most often by a restart)
 the next start downloaded the vocabulary again, a contact nobody asked for.
-Where the environment names tiktoken's cache already (the AppImage's AppRun
-names the copy it bundles, as SHIPPED isn't in the wheel), that is used; and
-only where neither has it (an install from a built wheel) is it fetched.
+The shipped copy wins over any cache folder the environment names (one of
+the user's may not hold it); the AppImage's AppRun points tiktoken at the
+copy it bundles in the same way, as SHIPPED isn't in the wheel. Only where
+no copy ships (an install from a built wheel) is it fetched.
 """
 
 from __future__ import annotations
@@ -107,13 +108,13 @@ def cache_name(url: str) -> str:
 
 
 def _read_shipped(environ: MutableMapping[str, str] = os.environ) -> None:
-    """Point tiktoken at the vocabularies shipped with the source, unless
-    the environment names its cache already or they aren't there. Run as
-    this module is imported, on the thread that imports it: tiktoken reads
-    the variable at each load, and setting one while other threads run can
-    crash a C library reading the environment."""
-    if "TIKTOKEN_CACHE_DIR" in environ or "DATA_GYM_CACHE_DIR" in environ:
-        return
+    """Point tiktoken at the vocabularies shipped with the source wherever
+    they are there, over any cache folder the environment names (tiktoken
+    reads TIKTOKEN_CACHE_DIR before DATA_GYM_CACHE_DIR). Run as this module
+    is imported, on the thread that imports it: tiktoken reads the variable
+    at each load, and setting one while other threads run can crash a C
+    library reading the environment. The user's own value is kept for what
+    the app opens for them (no_telemetry.user_environment)."""
     if all((SHIPPED / cache_name(url)).is_file() for url, _sha in VOCABULARIES.values()):
         environ["TIKTOKEN_CACHE_DIR"] = str(SHIPPED)
 
