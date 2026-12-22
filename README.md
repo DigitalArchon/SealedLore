@@ -101,9 +101,11 @@ game once they are fun to play; this app stays focused on text based roleplay.
   API is checked with Tinfoil's V3 attestation, on your computer, and its
   messages are sealed post-quantum (ML-KEM-768 with X25519) where Tinfoil
   offers it; NanoGPT's `private/` models are checked as before until NanoGPT
-  serves the new format. SealedLore switches off the telemetry of the
-  libraries it uses, sends every request under its own name alone, and
-  refuses to start with known tracing code loaded into it;
+  serves the new format. SealedLore has never sent telemetry; it now
+  closes the known ways a setting or code from outside could switch on the
+  reporting built into the libraries it uses, sends every request under its
+  own name alone, and refuses to start with known tracing code loaded into
+  it;
   `sealedlore check-telemetry` reports what it sees in the copy you run. A
   run from source no longer downloads the token vocabulary, and the
   libraries with security fixes are updated.
@@ -521,7 +523,8 @@ Have fun!
 ## Your data and privacy
 
 SealedLore contains no telemetry, analytics or crash reporting of its own,
-and no update check. It switches off the telemetry mechanisms of the
+and no update check, and has never sent any. It closes the known ways a
+setting or code from outside could switch on the reporting built into the
 libraries it uses, sends every request under the name "SealedLore" alone (no
 library, operating system or version), refuses to start when known tracing
 code was loaded into it first, and its build checks that no known reporting
