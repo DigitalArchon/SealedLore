@@ -537,6 +537,110 @@ def test_the_module_needs_nothing_of_any_app_to_run_as_the_child():
                 assert top == "__future__" or top in sys.stdlib_module_names, name
 
 
+def _install_tool(monkeypatch, *, verifies: bool = True):
+    """tools/install_tinfoil_v3.py, with pip standing in (it makes the folder
+    pip would: tinfoil and its dist-info) and the recorded document's check
+    standing in too; what pip was asked is kept."""
+    import importlib.util
+    import subprocess
+    import types
+
+    spec = importlib.util.spec_from_file_location(
+        "install_v3", ROOT / "tools" / "install_tinfoil_v3.py"
+    )
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    made: list[list[str]] = []
+
+    def pip(command, **kwargs):
+        made.append(command)
+        target = Path(command[command.index("--target") + 1])
+        (target / "tinfoil" / "verifier").mkdir(parents=True)
+        (target / "tinfoil" / "verifier" / "__init__.py").write_text("", encoding="utf-8")
+        info = target / f"tinfoil-{tinfoil_v3.TINFOIL_VERSION}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text("Name: tinfoil\n", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    def verify(*args, **kwargs):
+        if not verifies:
+            raise tinfoil_v3.V3Error("refused")
+        return types.SimpleNamespace(code_tag="v0.0.193")
+
+    monkeypatch.setattr(subprocess, "run", pip)
+    monkeypatch.setattr(tinfoil_v3, "verify", verify)
+    return tool, made
+
+
+def _install(monkeypatch, target: Path, **kwargs) -> list[list[str]]:
+    tool, made = _install_tool(monkeypatch, **kwargs)
+    monkeypatch.setattr(sys, "argv", ["install_tinfoil_v3.py", "--folder", str(target)])
+    assert tool.main() == 0
+    return made
+
+
+def _tree(folder: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(folder)): p.read_text(encoding="utf-8") if p.is_file() else "/"
+        for p in sorted(folder.rglob("*"))
+    }
+
+
+def test_the_installer_never_replaces_a_folder_that_isnt_a_verifier(tmp_path, monkeypatch):
+    """--folder naming a folder of the user's (anything but a tinfoil
+    package and its dist-info in it): refused before pip runs, everything
+    there as it was."""
+    target = tmp_path / "my-documents"
+    target.mkdir()
+    (target / "letter.txt").write_text("my own", encoding="utf-8")
+    tool, made = _install_tool(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["install_tinfoil_v3.py", "--folder", str(target)])
+    with pytest.raises(SystemExit, match="letter.txt"):
+        tool.main()
+    assert made == [] and _tree(target) == {"letter.txt": "my own"}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["my-documents"]
+
+
+def test_the_installer_leaves_whatever_is_beside_the_folder_alone(tmp_path, monkeypatch):
+    """Folders beside the target with the names a fixed scheme would use
+    (.new, .old) are the user's: never removed, never used."""
+    target = tmp_path / "tinfoil-v3"
+    for beside in ("tinfoil-v3.new", "tinfoil-v3.old"):
+        (tmp_path / beside).mkdir()
+        (tmp_path / beside / "keep.txt").write_text(beside, encoding="utf-8")
+    made = _install(monkeypatch, target)
+    staged = Path(made[0][made[0].index("--target") + 1])
+    assert staged.parent == tmp_path and staged.name not in ("tinfoil-v3.new", "tinfoil-v3.old")
+    for beside in ("tinfoil-v3.new", "tinfoil-v3.old"):
+        assert _tree(tmp_path / beside) == {"keep.txt": beside}
+    assert tinfoil_v3.folder_problem(target) is None
+    left = sorted(p.name for p in tmp_path.iterdir())
+    assert left == ["tinfoil-v3", "tinfoil-v3.new", "tinfoil-v3.old"], "nothing of its own left"
+
+
+def test_the_installer_puts_the_old_install_back_when_the_swap_fails(tmp_path, monkeypatch):
+    """The new one goes in by rename, the old kept until it has; a failed
+    rename puts the old one back as it was, and the staged one goes."""
+    target = tmp_path / "tinfoil-v3"
+    _install(monkeypatch, target)
+    (target / "tinfoil" / "verifier" / "__init__.py").write_text("the old", encoding="utf-8")
+    before = _tree(target)
+    real = Path.rename
+
+    def rename(self, destination):
+        if Path(destination) == target and self.parent == tmp_path:
+            raise OSError("in use")  # the staged folder into the target's place
+        return real(self, destination)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    tool, _made = _install_tool(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["install_tinfoil_v3.py", "--folder", str(target)])
+    with pytest.raises(SystemExit, match="as it was"):
+        tool.main()
+    assert _tree(target) == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["tinfoil-v3"]
+
+
 def test_the_source_installs_tool_puts_it_in_place_only_once_it_verifies(tmp_path, monkeypatch):
     """tools/install_tinfoil_v3.py: pip into a folder beside, the recorded
     document verified with it, then in place of the old one. A folder that
@@ -550,14 +654,15 @@ def test_the_source_installs_tool_puts_it_in_place_only_once_it_verifies(tmp_pat
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     target = tmp_path / "data" / "tinfoil-v3"
-    target.mkdir(parents=True)
-    (target / "old").write_text("the folder before", encoding="utf-8")
+    (target / "tinfoil").mkdir(parents=True)
+    (target / "tinfoil" / "old.py").write_text("the install before", encoding="utf-8")
+    (target / "tinfoil-0.16.0.dist-info").mkdir()
     made: list[list[str]] = []
 
     def pip(command, **kwargs):
         made.append(command)
         fresh = Path(command[command.index("--target") + 1])
-        fresh.mkdir(parents=True)
+        fresh.mkdir(parents=True, exist_ok=True)  # made for the run, as pip's target
         (fresh / "tinfoil").mkdir()
         return subprocess.CompletedProcess(command, 0)
 
@@ -565,7 +670,8 @@ def test_the_source_installs_tool_puts_it_in_place_only_once_it_verifies(tmp_pat
     monkeypatch.setattr(sys, "argv", ["install_tinfoil_v3.py", "--folder", str(target)])
     with pytest.raises(SystemExit, match="isn't right"):
         tool.main()
-    assert (target / "old").exists() and not target.with_name("tinfoil-v3.new").exists()
+    assert (target / "tinfoil" / "old.py").exists()
+    assert [p.name for p in target.parent.iterdir()] == ["tinfoil-v3"], "nothing of its own left"
     [command] = made
     assert command[1:4] == ["-m", "pip", "install"]
     for flag in ("--no-deps", "--require-hashes", "--only-binary=:all:", "--isolated"):
