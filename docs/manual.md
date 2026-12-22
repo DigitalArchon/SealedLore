@@ -4513,8 +4513,9 @@ one on your own network, can be read by anyone on that network, a café's or a
 hotel's Wi-Fi included, so Settings asks before it saves one there, or sends
 one there before Save (Choose, Test speed…, Test attestation and Detect use
 the keys as typed), and `sealedlore configure` warns; one sent to this
-computer itself (`localhost`, `127.0.0.1`) never leaves it. There is no
-telemetry, no update check and no crash reporting.
+computer itself (`localhost`, `127.0.0.1`) never leaves it. SealedLore has
+no telemetry, update check or crash reporting of its own (see
+[No telemetry](#no-telemetry)).
 
 **Seeing every call.** **View → AI calls this session…** lists every call
 SealedLore has made to a model since it started, newest first, and keeps up
@@ -4715,10 +4716,9 @@ less than it uses.
 
 ### No telemetry
 
-SealedLore sends nothing about itself, how you use it, your computer or its
-errors anywhere you didn't ask it to: no tracing or metrics, no crash or
-error reports, no usage pings, no update check. Nor can anything on the
-computer switch any of that on:
+SealedLore contains no telemetry, analytics or crash reporting of its own:
+no tracing or metrics, no crash or error reports, no usage pings, no update
+check. What it does about the libraries it uses and the computer it runs on:
 
 - **Every request says only "SealedLore".** That is its User-Agent, naming
   no library, Python, operating system or version, and the headers some
@@ -4735,17 +4735,18 @@ computer switch any of that on:
   `DO_NOT_TRACK=1`, `HF_HUB_DISABLE_TELEMETRY=1` and others), for SealedLore
   and for the programs it starts (its tor, for phone access). Where
   OpenTelemetry's library is installed, its tracing, metrics and logs are
-  fixed to do nothing, so nothing loaded later can turn them on. pydantic,
+  set to its do-nothing ones, which OpenTelemetry lets be set only once.
+  pydantic,
   which SealedLore builds its data with, loads no plugin (Logfire's is one).
   A crash reporter the system's Python installs for every program (Ubuntu's
   apport, Fedora's ABRT) is set aside for Python's own, so an error is never
   handed to it.
-- **It won't start with telemetry code loaded into it.** Something on the
-  computer can load code into every Python program before the program's own
-  (a `sitecustomize` module, a `.pth` file, or `PYTHONPATH` naming one, as
+- **It won't start with known telemetry code loaded into it.** Something on
+  the computer can load code into every Python program before the program's
+  own (a `sitecustomize` module, a `.pth` file, or `PYTHONPATH` naming one, as
   `opentelemetry-instrument` does). If that code is OpenTelemetry's or
-  another tracer's, or sets Sentry up, SealedLore stops at once and says what
-  it found, on the terminal (the window doesn't open). Sentry's library
+  another tracer it knows, or sets Sentry up, SealedLore stops at once and
+  says what it found, on the terminal (the window doesn't open). Sentry's library
   merely installed (some systems' own Python carries it) is no reason to
   stop.
 - **What it opens for you keeps your own settings.** A link in your browser,
@@ -4758,12 +4759,14 @@ computer switch any of that on:
   switches too.
 - **On Windows**, ONNX Runtime, which runs the built-in embeddings model, is
   told not to log usage events to Windows' own telemetry.
-- **The AppImage carries no package that exists to send telemetry**, and
-  its build stops if one would be in it.
+- **The AppImage's build checks that no known reporting package ships**,
+  and stops if one would.
 
 To check, run `sealedlore check-telemetry` (from the AppImage,
 `./SealedLore-*-x86_64.AppImage cli check-telemetry`). It says "SealedLore
-sends no telemetry", or lists what could, and ends with 1 if anything could.
+found nothing that would send telemetry", or lists what it found, and ends
+with 1 if it found anything. It checks only the copy it runs in, as it
+runs: it can't prove that nothing else on the computer reports.
 
 **What SealedLore contacts without being asked each time.** None of it is
 telemetry: each fetches or checks something a feature you use needs, and

@@ -509,11 +509,13 @@ Have fun!
 
 ## Your data and privacy
 
-There is no telemetry, no update check and no crash reporting, and nothing on
-your computer can switch any on. Every request names only "SealedLore", with
-no library, operating system or version. SealedLore refuses to start with
-another program's tracing code loaded into it. Run
-`sealedlore check-telemetry` to see for yourself
+SealedLore contains no telemetry, analytics or crash reporting of its own,
+and no update check. It switches off the telemetry mechanisms of the
+libraries it uses, sends every request under the name "SealedLore" alone (no
+library, operating system or version), refuses to start when known tracing
+code was loaded into it first, and its build checks that no known reporting
+package ships. `sealedlore check-telemetry` reports what it can see in the
+copy you run; it can't prove that nothing else on your computer reports
 ([No telemetry](docs/manual.md#no-telemetry)). Every endpoint
 must be `https://` (plain `http://` is accepted only for a server on this
 computer or your local network). Phone

@@ -477,12 +477,12 @@ def cmd_check_telemetry(args: argparse.Namespace) -> int:
             __import__(sdk)
     found = no_telemetry.problems()
     if found:
-        print("SealedLore could send telemetry:", *(f"- {p}" for p in found), sep="\n")
+        print("SealedLore found what could send telemetry:", *(f"- {p}" for p in found), sep="\n")
         return 1
     print(
-        "SealedLore sends no telemetry: no switch for it is set, every off switch is, no "
-        "telemetry code is loaded, and OpenTelemetry's providers, where it is installed, "
-        "are its no-op ones."
+        "SealedLore found nothing that would send telemetry: no switch for it is set, every "
+        "off switch is, no known telemetry code is loaded, and OpenTelemetry's providers, "
+        "where it is installed, are its no-op ones; this checks only this copy as it runs."
     )
     return 0
 

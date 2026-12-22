@@ -364,7 +364,8 @@ def test_sentry_set_up_before_it_is_refused_and_sentry_merely_there_is_not(tmp_p
     if set_up:
         assert out.returncode == 1 and "sentry_sdk (set up)" in out.stderr, out.stderr
     else:
-        assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert "found nothing that would send telemetry" in out.stdout
 
 
 def test_a_crash_reporter_set_before_it_is_taken_out_at_the_start(tmp_path):
@@ -382,7 +383,8 @@ def test_a_crash_reporter_set_before_it_is_taken_out_at_the_start(tmp_path):
         """,
         "check-telemetry",
     )
-    assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "found nothing that would send telemetry" in out.stdout
 
 
 def test_pydantic_loads_no_plugin_once_sealed(tmp_path):
@@ -473,7 +475,8 @@ def test_in_an_environment_that_asks_for_telemetry_the_app_works_and_sends_none(
 
     checked = cli("check-telemetry")
     assert checked.returncode == 0, checked.stdout + checked.stderr
-    assert "sends no telemetry" in checked.stdout
+    assert "found nothing that would send telemetry" in checked.stdout
+    assert "this checks only this copy as it runs" in checked.stdout
     made = cli("new", "Tale")
     assert made.returncode == 0, made.stderr
     story = re.search(r"id: (\S+)", made.stdout)[1]
