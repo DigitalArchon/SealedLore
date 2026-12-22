@@ -218,6 +218,7 @@ def test_a_damaged_shipped_copy_is_neither_fetched_over_nor_handed_to_tiktoken(
     assert fetched == [] and damaged.read_bytes() == b"not a vocabulary\r\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the AppImage and its AppRun are Linux's")
 def test_the_appimages_own_copy_wins_over_a_folder_the_environment_names():
     """AppRun points tiktoken at the copy the AppImage bundles whatever the
     environment named: a folder of the user's without it would have had it
