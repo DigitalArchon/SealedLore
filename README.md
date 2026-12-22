@@ -97,9 +97,20 @@ game once they are fun to play; this app stays focused on text based roleplay.
   own tag; when Kitani's free tier refuses a request for its size, the
   failure offers to lower the story's budget to fit; and NanoGPT's Private
   Mode works at api.nano-gpt.com too.
+- **Tinfoil's new attestation, and no telemetry** (3.6.0rc2): Tinfoil's own
+  API is checked with Tinfoil's V3 attestation, on your computer, and its
+  messages are sealed post-quantum (ML-KEM-768 with X25519) where Tinfoil
+  offers it; NanoGPT's `private/` models are checked as before until NanoGPT
+  serves the new format. SealedLore switches off the telemetry of the
+  libraries it uses, sends every request under its own name alone, and
+  refuses to start with known tracing code loaded into it;
+  `sealedlore check-telemetry` reports what it sees in the copy you run. A
+  run from source no longer downloads the token vocabulary, and the
+  libraries with security fixes are updated.
 - Phone access runs tor 0.4.9.18 (the release notes for
-  [3.6.0b1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1)
-  and [3.6.0rc1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc1)
+  [3.6.0b1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1),
+  [3.6.0rc1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc1)
+  and [3.6.0rc2](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc2)
   list everything).
 
 What versions 2, 3 and 3.5 brought is in [CHANGELOG.md](CHANGELOG.md), and every
@@ -384,7 +395,7 @@ X11 libraries Qt needs. Install them first:
 Then:
 
 ```bash
-git clone --branch v3.6.0rc1 https://github.com/DigitalArchon/SealedLore && cd SealedLore
+git clone --branch v3.6.0rc2 https://github.com/DigitalArchon/SealedLore && cd SealedLore
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
@@ -410,7 +421,7 @@ winget install -e --id Git.Git --source winget --accept-source-agreements --acce
 ```
 
 ```powershell
-git clone --branch v3.6.0rc1 https://github.com/DigitalArchon/SealedLore
+git clone --branch v3.6.0rc2 https://github.com/DigitalArchon/SealedLore
 cd SealedLore
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -e .
