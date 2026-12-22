@@ -9,9 +9,9 @@ samples are: Help in the main window and in the plot file editor.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMessageBox, QWidget
 
+from sealedlore.gui import user_launch
 from sealedlore.storage.paths import PLOT_FORMAT_GUIDE, PLOT_WRITING_GUIDE, samples_dir
 
 # Menu labels, used by both windows (the manual names the main window's).
@@ -36,7 +36,7 @@ def open_guide(parent: QWidget, name: str = PLOT_WRITING_GUIDE) -> bool:
         box.setTextFormat(Qt.PlainText)
         box.exec()
         return False
-    if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+    if not user_launch.open_for_user(QUrl.fromLocalFile(str(path))):
         # Nothing on this desktop opens it: say where it is, rather than
         # nothing at all.
         box = QMessageBox(

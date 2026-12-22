@@ -447,12 +447,10 @@ def test_the_menus_are_grouped(app, window: MainWindow, monkeypatch):
         _items(_menu(window, "View"))
     )
     opened: list[str] = []
-    import sealedlore.gui.main_window as main_window
+    from sealedlore.gui import user_launch
 
     monkeypatch.setattr(
-        main_window.QDesktopServices,
-        "openUrl",
-        lambda url: opened.append(url.toLocalFile()) or True,
+        user_launch, "open_for_user", lambda url: opened.append(url.toLocalFile()) or True
     )
     help_menu = _menu(window, "Help")
     next(a for a in help_menu.actions() if "Plot format guide" in a.text()).trigger()

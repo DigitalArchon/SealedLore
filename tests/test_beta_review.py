@@ -635,10 +635,17 @@ def test_tor_is_the_only_program_sealedlore_starts():
     ended where a thread waiting on a share can't, the DA apps' rule since
     Nov 2026), and only ever with the standard library's code it is given;
     and to run Tinfoil's V3 verifier (providers/tinfoil_v3.py), which can't
-    share a process with the relay's tinfoil: that file itself, isolated."""
+    share a process with the relay's tinfoil: that file itself, isolated.
+    What it opens for the user (gui/user_launch.py) goes to the desktop's
+    xdg-open, as Qt's own opener did, only now with the user's environment:
+    found on their PATH, started detached, the address its one argument."""
     source = Path(__file__).resolve().parents[1] / "src" / "sealedlore"
     starts = ("QProcess", "subprocess", "os.system(", "os.exec", "os.spawn", "Popen(")
-    allowed = {source / "storage" / "disk.py", source / "providers" / "tinfoil_v3.py"}
+    allowed = {
+        source / "storage" / "disk.py",
+        source / "providers" / "tinfoil_v3.py",
+        source / "gui" / "user_launch.py",
+    }
     offenders = {
         str(path.relative_to(source)): [s for s in starts if s in path.read_text(encoding="utf-8")]
         for path in sorted(source.rglob("*.py"))
@@ -652,6 +659,11 @@ def test_tor_is_the_only_program_sealedlore_starts():
     v3 = (source / "providers" / "tinfoil_v3.py").read_text(encoding="utf-8")
     assert v3.count("subprocess.Popen(") == 1 and "shell=True" not in v3
     assert '[executable, "-I", str(Path(__file__).resolve()), ' in v3, "only itself"
+    launch = (source / "gui" / "user_launch.py").read_text(encoding="utf-8")
+    assert launch.count("QProcess()") == 1 and "subprocess" not in launch
+    assert 'shutil.which("xdg-open", ' in launch
+    assert "return _launch(opener, [target], env)" in launch
+    assert launch.count("_launch(") == 2 and "startDetached()" in launch, "xdg-open alone"
 
 
 def test_an_onion_address_is_no_exception_to_https_going_out():

@@ -594,11 +594,11 @@ def test_quitting_the_app_asks_about_the_editors_unsaved_file(app, tmp_path: Pat
 def test_the_editor_opens_both_guides_from_its_help_menu(app, editor, monkeypatch):
     """Where plots are written, the format guide and the guide to wording one
     are a menu away (they ship beside the samples)."""
-    import sealedlore.gui.guides as guides
+    from sealedlore.gui import user_launch
 
     opened: list[str] = []
     monkeypatch.setattr(
-        guides.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True
+        user_launch, "open_for_user", lambda url: opened.append(url.toLocalFile()) or True
     )
     menu = next(a.menu() for a in editor.menuBar().actions() if a.text() == "&Help")
     for action in menu.actions():

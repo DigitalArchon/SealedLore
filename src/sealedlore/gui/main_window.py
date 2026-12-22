@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PySide6 import __version__ as pyside_version
 from PySide6.QtCore import QEvent, QFile, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -65,7 +65,15 @@ from sealedlore.engine.session import (
 )
 from sealedlore.engine.tokens import TokenEstimator, warm_up
 from sealedlore.engine.usage import usage_fields, usage_report
-from sealedlore.gui import crop_dialog, file_dialogs, plain_text, start_page, text_size, user_files
+from sealedlore.gui import (
+    crop_dialog,
+    file_dialogs,
+    plain_text,
+    start_page,
+    text_size,
+    user_files,
+    user_launch,
+)
 from sealedlore.gui.bad_hosts import bad_hosts
 from sealedlore.gui.banners import HeldAwayBanner, OverBudgetBanner, StalenessBanner
 from sealedlore.gui.branch_bar import BranchBar, opening_words
@@ -2047,7 +2055,7 @@ class MainWindow(
             self._warn_plain("No folder", f"{folder} isn't there any more.")
             self.stories.refresh(selected_id=self.session.story.id if self.session else None)
             return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+        if not user_launch.open_for_user(QUrl.fromLocalFile(str(folder))):
             self._warn_plain("Couldn't open the folder", f"The story's files are in\n{folder}")
 
     def close_story(self) -> None:
@@ -4587,11 +4595,11 @@ class MainWindow(
                 "of SealedLore (they are in SampleStories/ in the source).",
             )
             return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+        if not user_launch.open_for_user(QUrl.fromLocalFile(str(folder))):
             self._warn_plain("Couldn't open the folder", f"The samples are in\n{folder}")
 
     def _open_manual(self) -> None:
-        if not QDesktopServices.openUrl(QUrl(MANUAL_URL)):
+        if not user_launch.open_for_user(QUrl(MANUAL_URL)):
             self._warn_plain(
                 "Couldn't open the manual", f"No web browser opened it. It is at\n{MANUAL_URL}"
             )
@@ -6607,7 +6615,7 @@ class MainWindow(
         box.exec()
         if box.clickedButton() is box.property("open_button"):
             # File Explorer runs outside Python's package: it sees the real files.
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(hidden)))
+            user_launch.open_for_user(QUrl.fromLocalFile(str(hidden)))
 
     def _store_python_box(self, home: Path, hidden: Path) -> QMessageBox:
         box = QMessageBox(

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QPainter, QPixmap, QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 from sealedlore.engine.continuation import continuable
 from sealedlore.engine.dice import chip_text
 from sealedlore.engine.reasoning import caught_note
-from sealedlore.gui import theme
+from sealedlore.gui import theme, user_launch
 from sealedlore.gui.markdown_text import markdown_html, shown_text
 from sealedlore.gui.picture_words import EDIT_LABEL, USE_CHARACTER_LABEL, USE_PLACE_LABEL
 from sealedlore.gui.plain_text import plain_tip
@@ -2765,7 +2765,9 @@ class TranscriptView(QScrollArea):
         if rich:
             label.setObjectName("welcome")
             label.setTextFormat(Qt.RichText)
-            label.setOpenExternalLinks(True)
+            # Opened in the user's own environment, not the app's sealed
+            # one (gui/user_launch.py), as Qt's own opening would.
+            label.linkActivated.connect(lambda link: user_launch.open_for_user(QUrl(link)))
             label.setTextInteractionFlags(Qt.TextBrowserInteraction)
         else:
             label.setObjectName("placeholder")

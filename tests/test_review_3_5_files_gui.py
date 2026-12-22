@@ -18,11 +18,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtGui import QDesktopServices  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from sealedlore.engine.plot_md import parse_plot_markdown  # noqa: E402
-from sealedlore.gui import file_dialogs, markdown_text, window_collection  # noqa: E402
+from sealedlore.gui import file_dialogs, markdown_text, user_launch, window_collection  # noqa: E402
 from sealedlore.gui.image_dialog import named_for  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.gui.transcript import TextBody  # noqa: E402
@@ -369,7 +368,7 @@ def test_one_picture_or_video_is_saved_or_opened_only_as_what_it_is(
 
     monkeypatch.setattr(file_dialogs, "save_file_name", save_file_name)
     opened: list[str] = []
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    monkeypatch.setattr(user_launch, "open_for_user", lambda url: opened.append(url.toLocalFile()))
     said = boxes(monkeypatch)
     window._image_action("save", "g1")
     window._video_action("save", "v1")

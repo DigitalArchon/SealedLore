@@ -21,7 +21,16 @@ seal() is the first thing every entry point runs, before anything outside the st
   API's own no-op ones. They can be set only once: nothing can put a working one in their place later.
 
 child_environment(base) treats an environment built by hand (for a container, a helper program) the same way;
-an empty one stays empty. problems() says what, if anything, could send telemetry now. strip_fingerprints()
+an empty one stays empty. user_environment() is the environment as it was before seal() first ran.
+
+The rule is about the application's own telemetry; it doesn't reconfigure the user's other software:
+- a program that is part of the application's work (Tor, a media player it drives, its helpers and sandboxes, a
+  Claude Code session it runs, the V3 verifier) gets the sealed environment: inherited, or child_environment();
+- a program the application merely opens for the user (their browser, through xdg-open or BROWSER, a folder in
+  their file manager, their editor or terminal, an app of theirs) gets user_environment(): their own switches, an
+  OTEL_ setting they made for their own tools, and their tools' updates are theirs.
+
+problems() says what, if anything, could send telemetry now. strip_fingerprints()
 takes the describing headers off a request and gives it a fixed User-Agent. FASTAPI_TELEMETRY_OFF turns off
 FastAPI's own telemetry (FastAPI 0.142 and later): FastAPI(telemetry=FASTAPI_TELEMETRY_OFF).
 
@@ -128,6 +137,10 @@ FASTAPI_TELEMETRY_OFF = {"auto_configure": False, "tracing": False, "metrics": F
 FINGERPRINT_PREFIXES = ("x-stainless-", "x-goog-api-client")
 
 
+# The environment as it was before seal() first ran (a copy, taken once): user_environment()'s
+_BEFORE: dict[str, str] | None = None
+
+
 class TelemetryLoaded(SystemExit):
     """The application won't start: telemetry code was loaded before it, as the message says."""
 
@@ -227,7 +240,10 @@ def _pin_opentelemetry() -> None:
 def seal() -> None:
     """Make this process unable to send telemetry, and every program it starts as far as their switches go (see
     the module's docstring). Raises TelemetryLoaded, a SystemExit with a plain message, where telemetry code was
-    loaded before it ran. Safe to call again."""
+    loaded before it ran. Safe to call again: the environment kept for user_environment() is the first call's."""
+    global _BEFORE
+    if _BEFORE is None:
+        _BEFORE = dict(os.environ)
     _clean(os.environ)
     if _crash_hook():
         sys.excepthook = sys.__excepthook__
@@ -238,6 +254,13 @@ def seal() -> None:
             f"code ran: {', '.join(loaded)}. Something on this computer adds it to every Python program (a "
             "sitecustomize module, a .pth file, or PYTHONPATH naming one): start the application without it.")
     _pin_opentelemetry()
+
+
+def user_environment() -> dict[str, str]:
+    """A copy of the environment as it was before seal() first ran (this process's own, if it hasn't): for a
+    program the application opens on the user's behalf, never for one that is part of its own work (see the
+    module's docstring)."""
+    return dict(os.environ if _BEFORE is None else _BEFORE)
 
 
 def problems() -> list[str]:

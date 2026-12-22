@@ -29,11 +29,11 @@ MODULE = SRC / "no_telemetry.py"
 APPIMAGE = ROOT / "packaging" / "appimage"
 BUILD = (APPIMAGE / "build.sh").read_text(encoding="utf-8")
 
-# The module's bytes, as settled in DA Vibe Manager's 020d969 (Dec 21 2026:
-# no pydantic plugin, no distribution's crash reporter). Every DA app's copy
-# is held to these: a change here is a change for all of them, and this moves
-# with it.
-SHA256 = "6b845cfa577a3dd90b87ebcff72c2d0484c6fa42d39d25b78d82c7953b5f0e9a"
+# The module's bytes, as settled in DA Vibe Manager's 841bdc0 (Dec 22 2026:
+# what the app opens for the user gets the user's environment). Every DA
+# app's copy is held to these: a change here is a change for all of them,
+# and this moves with it.
+SHA256 = "36f9167af4707e055e3990846c67b103e9832029a1f3b92d18af9cd75ed797be"
 
 # Every family of switch, as a user's (or an attacker's) environment might hold it.
 HOSTILE = {

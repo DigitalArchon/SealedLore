@@ -16,10 +16,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QAction, QDesktopServices
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMessageBox
 
-from sealedlore.gui import file_dialogs, user_files
+from sealedlore.gui import file_dialogs, user_files, user_launch
 from sealedlore.gui.video_dialog import VideoDialog
 from sealedlore.gui.video_jobs import VideoCatalog, VideoJobs
 from sealedlore.gui.video_view import (
@@ -423,7 +423,7 @@ class VideosWindow:
                 # clip.exe or clip.desktop would be run, not played.
                 self._warn_plain("Not opened", NOT_A_VIDEO)
                 return
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            user_launch.open_for_user(QUrl.fromLocalFile(str(path)))
         elif action == "prompt":
             box = QMessageBox(self)
             box.setWindowTitle("Prompt")

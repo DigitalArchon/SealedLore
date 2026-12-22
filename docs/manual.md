@@ -4748,6 +4748,14 @@ computer switch any of that on:
   it found, on the terminal (the window doesn't open). Sentry's library
   merely installed (some systems' own Python carries it) is no reason to
   stop.
+- **What it opens for you keeps your own settings.** A link in your browser,
+  a folder in your file manager, a video in your player: on Linux these
+  are opened with your environment as it was before SealedLore changed its
+  own, so a setting you made for your own programs (an `OTEL_…` for your
+  own tools, say) still reaches them. Only the programs SealedLore runs
+  for its own work (its tor, its file reader, Tinfoil's verifier) get its
+  switches. On Windows, which opens them for SealedLore, they get its
+  switches too.
 - **On Windows**, ONNX Runtime, which runs the built-in embeddings model, is
   told not to log usage events to Windows' own telemetry.
 - **The AppImage carries no package that exists to send telemetry**, and

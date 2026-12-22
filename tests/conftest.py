@@ -499,6 +499,31 @@ def memory_keychain():
     keychain.use_backend(MemoryKeychain())
 
 
+@pytest.fixture(autouse=True)
+def _nothing_opened_for_the_user(monkeypatch):
+    """Tests never open the user's browser, file manager or player
+    (gui/user_launch.py): one that did fails, naming what it opened. A test
+    that opens something stands in for `user_launch.open_for_user` itself.
+    And the environment the user's programs would get is the test's own
+    (no_telemetry.user_environment, as DA Vibe Manager's tests have it), not
+    the one this run of the suite began with."""
+    from sealedlore import no_telemetry
+
+    monkeypatch.setattr(no_telemetry, "_BEFORE", None)
+    try:
+        from sealedlore.gui import user_launch
+    except ImportError:  # no PySide6 here: nothing can open anything
+        yield
+        return
+    opened: list[str] = []
+    monkeypatch.setattr(
+        user_launch, "_launch", lambda program, arguments, env: opened.append(arguments) or True
+    )
+    monkeypatch.setattr(user_launch, "_open_with_qt", lambda url: opened.append(url) or True)
+    yield
+    assert not opened, f"a test opened something for the user: {opened}"
+
+
 @pytest.fixture
 def estimator() -> TokenEstimator:
     """Deterministic and offline: tests must never reach for tiktoken's download."""

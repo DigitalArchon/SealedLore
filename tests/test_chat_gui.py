@@ -861,14 +861,12 @@ def test_a_tee_chat_with_checking_off_says_so_on_the_model_button(app, window, m
 
 
 def test_the_story_list_opens_a_story_s_folder(app, window, monkeypatch, tmp_path):
-    import sealedlore.gui.main_window as main_window
+    from sealedlore.gui import user_launch
 
     story_id = window.stories.list.item(0).data(0x0100)
     opened: list[str] = []
     monkeypatch.setattr(
-        main_window.QDesktopServices,
-        "openUrl",
-        lambda url: opened.append(url.toLocalFile()) or True,
+        user_launch, "open_for_user", lambda url: opened.append(url.toLocalFile()) or True
     )
     menu = window.stories.menu_for(story_id)
     next(action for action in menu.actions() if action.text() == "Open folder").trigger()
