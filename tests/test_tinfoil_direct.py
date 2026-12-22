@@ -269,6 +269,79 @@ def test_a_document_that_isnt_one_sends_nothing(tmp_path, status):
     assert len(seen) == 1, "no redirect followed"
 
 
+@pytest.mark.parametrize("tls", [False, True], ids=["http", "tls"])
+def test_a_document_fetch_ends_at_its_deadline_whatever_the_server_does(monkeypatch, tmp_path, tls):
+    """A server that sends part of the document and then holds the rest:
+    the fetch ends at its deadline (FETCH_SECONDS), not when the server
+    lets go or a read's own timeout runs out, and sends nothing on; over TLS
+    too, where the read waits inside the TLS layer."""
+    monkeypatch.setattr(tinfoil_v3, "FETCH_SECONDS", 0.5)
+    listener = socket.create_server(("127.0.0.1", 0))
+    released = threading.Event()
+    client = None
+    context = None
+    if tls:
+        cert, key, _fp = certificate(tmp_path)
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.load_cert_chain(cert, key)
+        trusting = ssl.create_default_context(cafile=str(cert))
+        trusting.check_hostname = False  # its name is localhost's; the read is what's tested
+        client = httpx.Client(verify=trusting, follow_redirects=False, timeout=30)
+
+    def serve():
+        raw, _ = listener.accept()
+        conn = context.wrap_socket(raw, server_side=True) if context else raw
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + b"{" * 10)
+            released.wait(6)  # the rest held back
+
+    threading.Thread(target=serve, daemon=True).start()
+    scheme = "https" if tls else "http"
+    url = f"{scheme}://127.0.0.1:{listener.getsockname()[1]}/.well-known/tinfoil-attestation"
+    started = time.monotonic()
+    try:
+        with pytest.raises(ProviderError, match="in time"):
+            fetch_document(url, client=client)
+        assert time.monotonic() - started < 3
+    finally:
+        released.set()
+        listener.close()
+        if client is not None:
+            client.close()
+
+
+def test_a_client_used_again_after_a_fetch_reads_as_it_did(monkeypatch):
+    """The reads of a fetch are kept to its deadline only while it lasts: the
+    same client's next request on the same connection, the deadline long
+    gone, reads as the client does."""
+    monkeypatch.setattr(tinfoil_v3, "FETCH_SECONDS", 0.3)
+    listener = socket.create_server(("127.0.0.1", 0))
+    served: list[int] = []
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b""
+            for _ in range(2):  # two requests, one connection kept alive
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(65536)
+                data = data.split(b"\r\n\r\n", 1)[1]
+                served.append(1)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+    threading.Thread(target=serve, daemon=True).start()
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}/.well-known/tinfoil-attestation"
+    try:
+        with httpx.Client(timeout=10) as client:
+            assert fetch_document(url, client=client) == b"{}"
+            time.sleep(0.4)  # past the fetch's deadline
+            assert client.get(url).content == b"{}"
+        assert len(served) == 2
+    finally:
+        listener.close()
+
+
 def test_a_document_too_large_or_coded_otherwise_is_not_read():
     big = serving(document=b" " * (tinfoil_v3.MAX_DOCUMENT_BYTES + 1))
     with pytest.raises(ProviderError, match="larger than"):
