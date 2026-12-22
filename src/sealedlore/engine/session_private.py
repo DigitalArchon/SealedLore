@@ -1230,17 +1230,23 @@ class PrivateRuntime:
         An end-to-end encrypted one needs no check: only the attested enclave's
         key could have sealed it (providers/private_mode.py)."""
         if node is not None and getattr(self, "_last_sealed", False):
+            carried = getattr(self, "_carried_mark", None)
+            continued = carried is not None and carried[0] == node.id
             node.meta.tee = self._with_carried(node, "encrypted")
             node.meta.tee_service = self._tee_service(node.meta.model or "")
             completed = getattr(self, "_last_completed", None)
             sealed_to = getattr(completed, "sealed_to", None)
             node.meta.tee_instance = sealed_to[:8] if isinstance(sealed_to, str) else None
             # Which suite sealed it (post-quantum or not), where EHBP did; a
-            # passage continued under another suite says the weaker.
+            # passage continued under another suite says the weaker, and one
+            # whose earlier part's suite isn't known (saved before suites
+            # were kept) says none: its whole isn't known to be post-quantum.
             sealing = getattr(completed, "sealing", None)
             sealing = sealing if isinstance(sealing, str) else None
             before = node.meta.tee_sealing
-            if before and sealing and before != sealing:
+            if continued and before is None:
+                sealing = None
+            elif before and sealing and before != sealing:
                 sealing = X25519
             node.meta.tee_sealing = sealing
             if node.meta.tee == "encrypted":

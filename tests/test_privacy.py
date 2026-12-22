@@ -462,6 +462,46 @@ def test_a_tinfoil_message_keeps_the_suite_it_was_sealed_with(tmp_path):
     assert reply.meta.tee is None and reply.meta.tee_sealing is None
 
 
+def test_a_passage_from_before_suites_were_kept_isnt_called_post_quantum(tmp_path):
+    """A sealed passage saved before the suite was recorded (format 7 and
+    earlier), carried on (Continue) under the post-quantum suite: its first
+    part's suite isn't known, so neither is the whole passage's, nor that of
+    the author's message it answers. Known parts take the weaker of the two."""
+    from sealedlore.models.node import Usage
+    from sealedlore.providers.base import StreamCompleted
+    from sealedlore.providers.tinfoil_v3 import MLKEM768_X25519, X25519
+    from tests.conftest import make_exchange
+
+    cfg = endpoints(tinfoil())
+    story = Story(title="Sealed", mode="chat", chat_keep="memory")
+    story.defaults.main_model = "Tinfoil::glm-5-3"
+    nodes = make_exchange(1)
+    story.active_leaf_id = nodes[-1].id
+    session = StorySession(
+        StoryBundle(story=story, nodes=nodes), cfg, MockChatProvider(), root=tmp_path
+    )
+    reply, sent = nodes[-1], nodes[-2]
+    for node in (reply, sent):  # sealed, as an rc1 story saved it: no suite
+        node.meta.tee, node.meta.tee_service, node.meta.tee_sealing = "encrypted", "tinfoil", None
+    reply.meta.model = "Tinfoil::glm-5-3"
+
+    def carried_on(sealing: str) -> None:
+        session._carry_on(reply, " And more.", None, Usage(), "Tinfoil::glm-5-3", finished=True)
+        session._last_sealed = True
+        session._last_completed = StreamCompleted(sealed=True, sealing=sealing)
+        session._check_tee(reply)
+
+    carried_on(MLKEM768_X25519)
+    assert reply.meta.tee == "encrypted", "sealed all through, by the marks"
+    assert reply.meta.tee_sealing is None and sent.meta.tee_sealing is None
+    # Known in both parts: the weaker, as before.
+    reply.meta.tee_sealing = MLKEM768_X25519
+    carried_on(X25519)
+    assert reply.meta.tee_sealing == X25519 and sent.meta.tee_sealing == X25519
+    carried_on(MLKEM768_X25519)
+    assert reply.meta.tee_sealing == X25519, "a part sealed X25519 stays in it"
+
+
 def test_a_private_scene_is_judged_on_its_own_endpoint(tmp_path):
     """The scene's model is on Settings → Private's endpoint, not on the
     endpoint its bare id would name among the chat endpoints."""
