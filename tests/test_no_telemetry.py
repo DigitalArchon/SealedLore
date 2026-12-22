@@ -60,12 +60,34 @@ HOSTILE = {
 OFF = {name: value for name, (value, _why) in no_telemetry.OFF.items()}
 
 
+def _bare(home: Path) -> dict[str, str]:
+    """The least environment a Python started here runs and finds a home in.
+    On Windows that takes where Windows is (SYSTEMROOT: without it its
+    sockets don't load) and the profile's folders (Path.home() reads
+    USERPROFILE, the data folder LOCALAPPDATA)."""
+    env = {
+        "PATH": "",
+        "HOME": str(home),
+        "LC_ALL": "C.UTF-8",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
+    }
+    if sys.platform == "win32":
+        env.update(
+            SYSTEMROOT=os.environ["SYSTEMROOT"],
+            USERPROFILE=str(home),
+            LOCALAPPDATA=str(home / "local"),
+        )
+    return env
+
+
 # ---------------------------------------------------------------- the module itself
 
 
 def test_the_module_is_the_shared_copy_byte_for_byte():
-    """Copied, not rewritten: the DA apps' tests hold theirs to the same bytes."""
-    assert hashlib.sha256(MODULE.read_bytes()).hexdigest() == SHA256
+    """Copied, not rewritten: the DA apps' tests hold theirs to the same bytes,
+    as git keeps them (a Windows checkout may end its lines in CRLF)."""
+    kept = MODULE.read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(kept).hexdigest() == SHA256
 
 
 def test_the_module_imports_only_the_standard_library_at_module_level():
@@ -268,13 +290,7 @@ def _source_run(
     hook = tmp_path / "hook"
     _fake_opentelemetry(hook, tmp_path / "configured")
     (hook / "sitecustomize.py").write_text(textwrap.dedent(sitecustomize), encoding="utf-8")
-    env = {
-        "PATH": "",
-        "HOME": str(tmp_path),
-        "LC_ALL": "C.UTF-8",
-        "PYTHONPATH": f"{hook}{os.pathsep}{SRC.parent}",
-        "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
-    }
+    env = {**_bare(tmp_path), "PYTHONPATH": f"{hook}{os.pathsep}{SRC.parent}"}
     return subprocess.run(
         [sys.executable, "-m", module, *args],
         env=env,
@@ -399,12 +415,7 @@ def test_pydantic_loads_no_plugin_once_sealed(tmp_path):
         ),
         encoding="utf-8",
     )
-    env = {
-        "PATH": "",
-        "HOME": str(tmp_path),
-        "LC_ALL": "C.UTF-8",
-        "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
-    }
+    env = _bare(tmp_path)
     plain = "from pydantic import BaseModel\nclass Model(BaseModel):\n    x: int\n"
     subprocess.run(
         [sys.executable, "-c", plain],
@@ -445,11 +456,8 @@ def test_in_an_environment_that_asks_for_telemetry_the_app_works_and_sends_none(
     _fake_opentelemetry(hook, marker)
     env = {
         **HOSTILE,
-        "PATH": "",
-        "HOME": str(tmp_path / "home"),
-        "LC_ALL": "C.UTF-8",
+        **_bare(tmp_path / "home"),
         "PYTHONPATH": f"{hook}{os.pathsep}{SRC.parent}",
-        "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
     }
 
     def cli(*args: str, given: str = "") -> subprocess.CompletedProcess:
@@ -491,12 +499,16 @@ def test_the_programs_sealedlore_starts_get_every_off_switch_and_no_switch(tmp_p
 
     tor = tor_environment(tmp_path / "tor", {**HOSTILE, "HOME": "/home/me", "PATH": "/usr/bin"})
     assert tor == {"HOME": "/home/me", "PATH": "/usr/bin", **OFF}
-    assert _environment() == {} and _runner_environment() == {}
+    if sys.platform != "win32":
+        assert _environment() == {} and _runner_environment() == {}
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
     for name, value in HOSTILE.items():
         monkeypatch.setenv(name, value)
-    assert _environment() == _runner_environment() == {"SYSTEMROOT": r"C:\Windows", **OFF}
+    # Windows' own environment is the same whatever the case of its names
+    # (SystemRoot and SYSTEMROOT are one there, and both are kept).
+    for env in (_environment(), _runner_environment()):
+        assert {k.upper(): v for k, v in env.items()} == {"SYSTEMROOT": r"C:\Windows", **OFF}
 
 
 def test_onnx_runtime_is_told_to_log_no_usage_events_on_windows(tmp_path, monkeypatch):

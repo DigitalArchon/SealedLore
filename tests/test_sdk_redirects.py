@@ -1128,7 +1128,23 @@ class HeadServer:
                     if not piece:
                         break
                     data += piece
-                head = data.split(b"\r\n\r\n", 1)[0]
+                head, _, body = data.partition(b"\r\n\r\n")
+                # The body read too before answering: on Windows a socket
+                # closed with some left unread is reset, and the client then
+                # never reads the answer.
+                length = next(
+                    (
+                        int(line.split(b":", 1)[1])
+                        for line in head.split(b"\r\n")[1:]
+                        if line.lower().startswith(b"content-length:")
+                    ),
+                    0,
+                )
+                while len(body) < length:
+                    piece = conn.recv(65536)
+                    if not piece:
+                        break
+                    body += piece
                 self.heads.append(head)
                 path = head.split(b" ", 2)[1].decode() if b" " in head else "/"
                 if path in self.redirects:
