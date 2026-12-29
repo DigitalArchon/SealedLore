@@ -49,6 +49,12 @@ import would check it.
   description.
 - An indented line continues the setting above it. Use this for long `tell:`
   text.
+- A line of prose joins the line before it, as in Markdown, unless it is a list
+  item, a heading or a quote; end a line with two spaces to keep the break.
+- A backslash before a line that would be read as a heading, a setting or a
+  fence (`\# Notes`, `\- Hidden: yes`, a line of three backticks) makes it
+  plain text. The plot file editor writes these for you where what you typed
+  needs them.
 - `<!-- comments -->` are ignored.
 - A file is 2 MB at most, with up to 1,000 characters, facts, timeline events and
   optional events each, 5,000 places and as many lore entries, 50 variants an

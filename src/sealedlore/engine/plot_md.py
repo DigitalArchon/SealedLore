@@ -377,11 +377,11 @@ class _Block:
 
     def text(self) -> str:
         """Everything under the heading, sub-headings included, as written."""
-        parts = [text for _, text in self.lines]
+        parts = [_unescaped(text) for _, text in self.lines]
         for child in self.children:
             parts.append(f"{'#' * child.level} {child.title}")
             parts.append(child.text())
-        return _prose([(0, part) for part in parts])
+        return _joined([(0, part) for part in parts])
 
 
 def _paragraphs(block: _Block) -> list[tuple[int, str]]:
@@ -446,7 +446,22 @@ def _slug(title: str) -> str:
 _OWN_LINE = re.compile(r"\s*(?:[-*+]\s|\d+[.)]\s|#|>|\||```|~~~)")
 
 
+# A backslash before what would otherwise be a heading, a fence or a setting:
+# the line is text, less that backslash, as in Markdown. The plot editor
+# writes them (engine/plot_file.py `_Writer.prose`).
+_ESCAPED = re.compile(r"^(\s*)\\(\\*(?:#{1,3}(?:\s|$)|```|[-*]\s))")
+
+
+def _unescaped(line: str) -> str:
+    return _ESCAPED.sub(r"\1\2", line)
+
+
 def _prose(lines: list[tuple[int, str]]) -> str:
+    """The prose of an item: `_joined`, its escaped lines as they read."""
+    return _joined([(number, _unescaped(line)) for number, line in lines])
+
+
+def _joined(lines: list[tuple[int, str]]) -> str:
     """The prose as Markdown reads it: a line wrapped in the file joins the
     line before it, and a blank line starts a paragraph. Kept as wrapped,
     the samples' cards showed their file's line breaks in the Cast page's
@@ -621,9 +636,18 @@ def _comment_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+# What would begin or end a comment, in text that is no comment (or in one):
+# with a backslash in it, one fewer than written.
+_OPENS_COMMENT = re.compile(r"<\\(\\*)!--")
+_ENDS_COMMENT = re.compile(r"--\\(\\*)>")
+
+
 def _comments(text: str) -> list[str]:
     """Each comment's words, as written."""
-    return [text[start + 4 : end - 3] for start, end in _comment_spans(text)]
+    return [
+        _ENDS_COMMENT.sub(r"--\1>", text[start + 4 : end - 3])
+        for start, end in _comment_spans(text)
+    ]
 
 
 def _strip_comments(text: str) -> str:
@@ -675,7 +699,8 @@ def _in_circles(needs: dict[str, set[str]]) -> dict[str, str]:
 
 class _Parser:
     def __init__(self, text: str, fallback_title: str) -> None:
-        self.text = _strip_comments(text.replace("\r\n", "\n"))
+        text = _strip_comments(text.replace("\r\n", "\n"))
+        self.text = _OPENS_COMMENT.sub(r"<\1!--", text)
         self.fallback_title = fallback_title
         self.problems: list[PlotProblem] = []
         self.notes = self.errors = 0

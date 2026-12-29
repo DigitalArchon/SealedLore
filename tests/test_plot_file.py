@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from sealedlore.engine.plot_file import (
     describe_where,
     read_plot_document,
     render_plot_markdown,
+    tidy_prose,
 )
 from sealedlore.engine.plot_md import parse_plot_markdown, picture_line
 from sealedlore.models.plot_file import (
@@ -24,6 +26,7 @@ from sealedlore.models.plot_file import (
     EntryDoc,
     EventDoc,
     FactDoc,
+    OpeningDoc,
     PlotDocument,
     VariantDoc,
 )
@@ -569,3 +572,133 @@ def test_a_hidden_name_in_the_notes_is_a_problem_of_the_notes_own():
     _rendered, problems = check_plot_document(document)
     assert [(p.where, p.error) for p in problems] == [((STORYTELLER, 0, -1), False)] * 2
     assert describe_where(document, problems[0].where) == "Storyteller's notes"
+
+
+# --- what the author typed ------------------------------------------------------
+
+# Lines a plot file could read as its own: headings of every level, settings,
+# fences, comments, and the backslashes that say a line is none of these.
+TYPED = (
+    """# Notes
+## Appearance
+### Skills
+#### Deep
+#
+## Foo ##
+Text of two   spaces
+text
+  indented
+```
+  ```py
+~~~
+\\# escaped
+\\\\## twice
+\\- Hidden: yes
+\\
+- Hidden: yes
+- Gender: Female
+- role: town doctor
+- an item
+* role: x
+1. one
+> quoted
+| a | b |
+<!-- a note
+-->
+a <!-- b --> c
+<\\!-- d
+---
+title: x
+- picture: a.png
+- when: day 3
+{Elena} waits.
+a \\ b\\""".split("\n")
+    + ["", "", ""]
+)
+
+
+def typed(rng: random.Random, most: int = 8) -> str:
+    return "\n".join(rng.choice(TYPED) for _ in range(rng.randint(1, most)))
+
+
+def test_whatever_is_typed_in_a_long_box_is_read_back_word_for_word():
+    """In every box of a plot file: read into the editor again and by the
+    importer. Only spaces at a line's end and blank lines past the first go;
+    a setting's value (voice, trigger) is one line, as the format has it."""
+    rng = random.Random(8)
+    for round_ in range(300):
+        document = PlotDocument(
+            title="T",
+            world=typed(rng),
+            storyteller_notes=typed(rng),
+            notes=typed(rng),
+            opening=OpeningDoc(location="Home", notes=typed(rng)),
+            characters=[
+                CharacterDoc(name=name, role=role, voice=typed(rng, 3), description=typed(rng))
+                for name, role in (
+                    ("Ann C#", "player"),
+                    ("# Bo", "supporting"),
+                    ("Cy ##", "author"),
+                )
+            ],
+            places=[EntryDoc(name="The <!-- mill", description=typed(rng))],
+            lore=[EntryDoc(name=f"Bells {round_} #", keywords=["ring"], description=typed(rng))],
+            facts=[FactDoc(name="door", initial="open", meaning=typed(rng, 3))],
+            events=[
+                EventDoc(
+                    title="Night",
+                    when=(1, 2),
+                    trigger=typed(rng, 3),
+                    tell=typed(rng),
+                    variants=[
+                        VariantDoc(title="Rain", tell=typed(rng)),
+                        VariantDoc(title="Snow", tell=typed(rng)),
+                    ],
+                )
+            ],
+        )
+        text = render_plot_markdown(document).text
+        read = read_plot_document(text)
+        again, made = read.document, parse_plot_markdown(text).scenario
+
+        def boxes(document: PlotDocument) -> list[str]:
+            ways = [way for event in document.events for way in (event, *event.variants)]
+            entries = [*document.characters, *document.places, *document.lore]
+            return [
+                *(tidy_prose(text) for text in (document.world, document.storyteller_notes)),
+                *(tidy_prose(text) for text in (document.notes, document.opening.notes)),
+                *(part for e in entries for part in (e.name, tidy_prose(e.description))),
+                *(tidy_prose(way.tell) for way in ways),
+                *(" ".join(c.voice.split()) for c in document.characters),
+                *(" ".join(event.trigger.split()) for event in document.events),
+                *(" ".join(fact.meaning.split()) for fact in document.facts),
+            ]
+
+        assert read.problems == []
+        assert boxes(again) == boxes(document), text
+        assert again.world == tidy_prose(document.world)  # and is tidy as it is read
+        assert (made.world_bible or "") == again.world
+        assert (made.storyteller_notes or "") == again.storyteller_notes
+        assert made.opening_text == again.opening.notes
+        cards = [made.cast[0], *made.supporting, made.cast[1]]
+        assert [(c.full_description or "") for c in cards] == [
+            c.description for c in again.characters
+        ]
+        tells = [variant.tell for variant in made.plot.events[0].variants]
+        assert tells == [variant.tell for variant in again.events[0].variants]
+        # Written from what was read, it is the same file.
+        assert render_plot_markdown(again).text == text
+
+
+def test_text_is_written_as_it_stands_where_it_reads_the_same():
+    world = "The valley.\n\n## The mill\nIt burned.\n\n- one\n- two\n\n### After"
+    document = PlotDocument(
+        world=world,
+        characters=[CharacterDoc(name="Ann", description="Tall.\n\n### Skills\n\n- wit")],
+    )
+    text = render_plot_markdown(document).text
+    assert world in text and "Tall.\n\n### Skills\n\n- wit" in text and "\\" not in text
+    # Only the lines that need it are marked: Markdown reads those as text too.
+    document.characters[0].description = "- Gender: female\nTall.\n\n## Appearance\n\nRed hair."
+    text = render_plot_markdown(document).text
+    assert "\\- Gender: female  \nTall.\n\n\\## Appearance\n\nRed hair.\n" in text

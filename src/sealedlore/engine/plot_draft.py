@@ -156,7 +156,7 @@ def story_text(document: PlotDocument) -> str:
         },
         deep=True,
     )
-    return render_plot_markdown(shown).text.strip()
+    return render_plot_markdown(shown, to_show=True).text.strip()
 
 
 def told_from_start(document: PlotDocument) -> str:
@@ -260,7 +260,7 @@ def plot_reply_text(document: PlotDocument, *, own_notes: bool = False) -> str:
         },
         deep=True,
     )
-    text = render_plot_markdown(shown).text
+    text = render_plot_markdown(shown, to_show=True).text
     # A reply begins at its first section: the clock's front matter is the
     # story's, as the plot writer's own replies have none.
     return text[text.find("# ") :].strip() if "# " in text else text.strip()

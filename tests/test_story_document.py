@@ -351,8 +351,8 @@ def test_the_storyteller_s_notes_are_written_only_when_the_editor_changed_them(
     document.storyteller_notes = "The well is clean.\nThe cistern is not."
     changed = _copy(source)
     apply_document(document, changed, before=before)
-    # In the importer's words: a line wrapped in the file is one line.
-    assert changed.story.storyteller_notes == "The well is clean. The cistern is not."
+    # As they were typed, each on its line.
+    assert changed.story.storyteller_notes == "The well is clean.\nThe cistern is not."
     assert changed.story.storyteller_notes_by == "author"
 
     document.storyteller_notes = "  "
@@ -365,17 +365,22 @@ def test_the_storyteller_s_notes_are_written_only_when_the_editor_changed_them(
 
 
 def test_notes_with_a_heading_of_their_own_come_back_as_the_story_had_them(source: StoryBundle):
-    """A `# Heading` in the notes would end the section in a file: it is a
-    level down in the document, and the story keeps its own text unless the
-    notes were changed."""
+    """A `# Heading` in the notes would end the section in a file: it is
+    written there as text (`_Writer.prose`), and the editor and the story
+    have it as it is."""
     source.story.storyteller_notes = "# The truth\n\nThe well is poisoned."
     before = document_from_story(source, whole=True)
-    assert before.storyteller_notes == "## The truth\n\nThe well is poisoned."
+    assert before.storyteller_notes == "# The truth\n\nThe well is poisoned."
     document = before.model_copy(deep=True)
     document.world = "The keep fell in the night."
     new = _copy(source)
     apply_document(document, new, before=before)
     assert new.story.storyteller_notes == "# The truth\n\nThe well is poisoned."
+    document.storyteller_notes += "\nSo is the cistern."
+    apply_document(document, changed := _copy(source), before=before)
+    assert changed.story.storyteller_notes == (
+        "# The truth\n\nThe well is poisoned.\nSo is the cistern."
+    )
 
 
 def test_the_session_saves_notes_changed_in_the_editor_as_read(source: StoryBundle, tmp_path: Path):

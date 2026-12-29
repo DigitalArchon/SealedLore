@@ -931,3 +931,55 @@ def test_the_editor_says_a_plot_is_too_large_to_be_opened_as_a_file():
     document = PlotDocument(title="Long", world="The valley is wide. " * 110_000)
     said = [p.message for p in check_plot_document(document)[1]]
     assert said[0] == "As a file this is 2.1 MB, and SealedLore opens plot files up to 2 MB."
+
+
+# --- a card's text through the plot editor ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "A guard.\n\n## Appearance\nBent, one eye.",
+        "A guard.\n\n# Notes\n\nHe lies.",
+        "A guard.\n```\nnever closed",
+        "A guard. <!-- to do",
+        "- Hidden: yes, from the duke\nA guard.",
+        "One line.\nAnother.",
+    ],
+)
+@pytest.mark.parametrize("who", ["Elena Ruiz", "Ben Carter"])
+def test_a_card_changed_in_the_plot_editor_is_the_new_storys_as_typed(tmp_path, who, typed):
+    from sealedlore.engine.story_plot import apply_document, document_from_story
+
+    text = f"{KNOCK}\n# Lore\n## Bells\nThey ring --> at noon.\n"
+    text = text.replace("\n# Places", "\n## Ben Carter\n- role: supporting\n\nA smith.\n\n# Places")
+    source = story(text)
+    card(source, "John").full_description = "A soldier.\n\n## Appearance\n\nTall."
+    before = document_from_story(source, whole=True)
+    document = before.model_copy(deep=True)
+    next(c for c in document.characters if c.name == who).description = typed
+    new = fresh_playthrough(source, "New")
+    apply_document(document, new, before=before)
+    assert card(new, who).full_description == typed
+    assert not card(new, who).plot_hidden
+    # Nothing else of the story is touched, a heading in a card included.
+    assert [c.name for c in (*new.cast, *new.supporting.characters)] == [
+        c.name for c in (*source.cast, *source.supporting.characters)
+    ]
+    assert card(new, "John").full_description == card(source, "John").full_description
+    assert [(e.title, e.content) for e in new.lore] == [(e.title, e.content) for e in source.lore]
+
+
+def test_items_read_out_of_step_are_an_error_the_window_can_show():
+    from sealedlore.engine.story_plot import made_of
+    from sealedlore.models.plot_file import CharacterDoc, EntryDoc, PlotDocument
+    from sealedlore.models.scenario import Scenario
+
+    document = PlotDocument(characters=[CharacterDoc(name="Ann"), CharacterDoc(name="Bo")])
+    ann, bo = Character(name="Ann"), Character(name="Bo")
+    assert made_of(document, Scenario(title="T", cast=[ann, bo]))[0][1][1] is bo
+    for cast in ([], [ann], [bo, ann], [ann, bo, Character(name="Cy")]):
+        with pytest.raises(ValueError, match="read"):
+            made_of(document, Scenario(title="T", cast=cast))
+    with pytest.raises(ValueError, match="The mill"):
+        made_of(PlotDocument(places=[EntryDoc(name="The mill")]), Scenario(title="T"))

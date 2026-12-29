@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from sealedlore.engine.plot_md import (
+    _ALL_FIELDS,
     _CHARACTER_FIELDS,
     _EVENT_FIELDS,
     _FACT_NAME,
@@ -127,14 +128,102 @@ class RenderedPlot:
 
 # --- writing ------------------------------------------------------------------
 
+_HEADING_LINE = re.compile(r"^(#{1,3})(\s+\S.*)$")
+_FENCE = re.compile(r"^\s*```")
+_SETTING = re.compile(r"^\s*[-*]\s+([A-Za-z][A-Za-z _-]*?)\s*:")
+# Lines of a text that a plot file would read as something else, or that hold
+# the backslash that says so already (plot_md.py `_ESCAPED`).
+_READ_AS_ELSE = re.compile(r"^(\s*)(?=\\*(?:#{1,3}(?:\s|$)|```)|\\+[-*]\s)")
+
+
+def one_line(text: str) -> str:
+    """Text as a heading or a setting holds it: on one line."""
+    return " ".join(part.strip() for part in text.split("\n") if part.strip())
+
+
+def safe_prose(text: str, *, under: int) -> str:
+    """A story's text, to stand under a heading of level `under` in a plot
+    file shown to a model or to the author, and read as part of that item.
+
+    A heading in it no deeper than the item's own would end the item (a
+    card's "## Appearance" read as another character), a fence left open
+    would hide every heading after it, and a first line shaped like one of
+    the item's settings would be read as one. Each is put right here, for
+    that showing only: a file that is read back holds the text itself
+    (`_Writer.prose`).
+    """
+    lines = text.strip("\n").split("\n") if text.strip() else []
+    out: list[str] = []
+    fenced = False
+    for line in lines:
+        if _FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and (match := _HEADING_LINE.match(line)) and len(match.group(1)) <= under:
+            line = "#" * (under + 1) + match.group(2)
+        out.append(line)
+    if fenced:
+        out.append("```")
+    first = next((i for i, line in enumerate(out) if line.strip()), None)
+    if first is not None and _is_setting(out[first]):
+        out[first] = "\\" + out[first].lstrip()
+    return "\n".join(out).strip()
+
+
+def _is_setting(line: str) -> bool:
+    match = _SETTING.match(line)
+    return match is not None and _key(match.group(1)) in _ALL_FIELDS
+
+
+def tidy_prose(text: str) -> str:
+    """A text less what a plot file doesn't keep of it: spaces at the ends of
+    lines, and blank lines past the first between two paragraphs or round
+    the whole."""
+    lines = "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n"))
+    return re.sub(r"\n{3,}", "\n\n", lines).strip()
+
+
+def _reads_as_written(text: str, level: int, known: set[str] | None, variants: bool) -> bool:
+    """Whether a tidy text, written as it stands under a heading of `level`,
+    is read back as that text and leaves what follows it alone."""
+    if not re.search(r"[#`\\]|[^\n]\n[^\n]", text) and not _FIELD.match(text.split("\n", 1)[0]):
+        return True  # paragraphs of a line each, as most are
+    parser = _Parser("", "")
+    lines = ["# S"] if level > 1 else []
+    lines += ["## S"] if level > 2 else []
+    top = parser.blocks([*lines, f"{'#' * level} X", "", *text.split("\n"), "", "# X"], 0)
+    if len(top) != 2:
+        return False
+    block = top[0]
+    for _ in range(level - 1):
+        if len(block.children) != 1:
+            return False
+        block = block.children[0]
+    if known is None:
+        return block.text() == text
+    if variants and block.children:
+        return False
+    found = parser.body(block, known)
+    return found.prose == text and not (found.values or found.pictures or parser.problems)
+
 
 class _Writer:
-    def __init__(self) -> None:
+    """`to_show`: for a model or the author to read, never to be read back:
+    no backslashes, and a story's text as `safe_prose` puts it."""
+
+    def __init__(self, *, to_show: bool = False) -> None:
         self.lines: list[str] = []
         self.owners: list[ItemRef | None] = []
         self.current: ItemRef | None = None
+        self.to_show = to_show
 
-    def line(self, text: str = "") -> None:
+    def line(self, text: str = "", *, end: str = "") -> None:
+        text = text.rstrip()
+        if not self.to_show:
+            text = re.sub(r"<(\\*)!--", r"<\\\1!--", text)
+        self.lines.append(text + end)
+        self.owners.append(self.current)
+
+    def raw(self, text: str) -> None:
         self.lines.append(text.rstrip())
         self.owners.append(self.current)
 
@@ -144,18 +233,22 @@ class _Writer:
 
     def heading(self, level: int, title: str) -> None:
         self.blank()
-        self.line(f"{'#' * level} {title.strip() or UNNAMED}")
+        title = one_line(title) or UNNAMED
+        # The `#`s a title ends in would be taken for the heading's own.
+        end = " #" if title.endswith("#") and not self.to_show else ""
+        self.line(f"{'#' * level} {title}{end}")
 
     def field(self, key: str, value: str | None) -> None:
-        """`- key: value`; further lines of the value are indented to continue it.
-
-        Blank lines inside a value would end the run of settings, so they go.
-        """
+        """`- key: value`, on one line: what a value's own lines hold is read
+        as one line whatever they are, and one of them could be read as
+        another setting or a fence."""
         if not value:
             return
         parts = [part.strip() for part in value.split("\n") if part.strip()]
         if not parts:
             return
+        if not self.to_show:
+            parts = [" ".join(parts)]
         self.line(f"- {key}: {parts[0]}")
         for part in parts[1:]:
             self.line(f"  {part}")
@@ -179,12 +272,38 @@ class _Writer:
                     parts.append(f"{key}: {value}")
             self.field("picture", " | ".join(part for part in parts if part))
 
-    def prose(self, text: str) -> None:
+    def prose(
+        self, text: str, level: int, known: set[str] | None = None, *, variants: bool = False
+    ) -> None:
+        """An item's text, under its heading of `level`. Written so it is read
+        back word for word: as it stands where that reads the same, and
+        otherwise with a backslash before a line that would be read as a
+        heading, a fence or a setting, and two spaces (Markdown's line break)
+        where a line would be joined to the next. `known`: the item's
+        settings; None for a section that has none. `variants`: whether a
+        heading in it would be one of an event's."""
+        if self.to_show and not variants:
+            text = safe_prose(text, under=level)
         if not text.strip():
             return
         self.blank()
-        for part in text.strip().split("\n"):
-            self.line(part)
+        if self.to_show:
+            for part in text.strip().split("\n"):
+                self.line(part)
+            return
+        text = tidy_prose(text)
+        parts = text.split("\n")
+        if _reads_as_written(text, level, known, variants):
+            for part in parts:
+                self.line(part)
+            return
+        for index, part in enumerate(parts):
+            joins = part and index + 1 < len(parts) and parts[index + 1]
+            if index == 0 and known is not None and _is_setting(part):
+                part = "\\" + part
+            else:
+                part = _READ_AS_ELSE.sub(r"\1\\", part)
+            self.line(part, end="  " if joins else "")
 
     def text(self) -> str:
         return "\n".join(self.lines).rstrip("\n") + "\n"
@@ -212,7 +331,7 @@ def render_fact(fact: FactDoc) -> str:
     if fact.watched:
         head += " [watch]"
     if fact.meaning.strip():
-        head += f" — {fact.meaning.strip()}"
+        head += f" — {one_line(fact.meaning)}"
     return f"- {fact.name.strip()}: {head}"
 
 
@@ -232,12 +351,14 @@ def _render_way(writer: _Writer, way: VariantDoc, *, event_offscreen: bool | Non
         writer.flag("offscreen", way.offscreen, only_when=way.offscreen)
 
 
-def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
-    writer = _Writer()
+def render_plot_markdown(document: PlotDocument, *, to_show: bool = False) -> RenderedPlot:
+    """The document as a plot file. `to_show`: to be read by a model or the
+    author and never read back (`_Writer`)."""
+    writer = _Writer(to_show=to_show)
     writer.current = (FRONT, 0, -1)
     front: list[tuple[str, str]] = [
         ("title", document.title.strip()),
-        ("description", document.description.strip()),
+        ("description", one_line(document.description)),
     ]
     if document.facts or document.events:
         front.append(("start", f"day {document.start_day}, {document.start_time.strip()}"))
@@ -264,15 +385,16 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
     if document.notes.strip():
         writer.current = (NOTES, 0, -1)
         writer.blank()
-        writer.line("<!--")
+        writer.raw("<!--")
         for part in document.notes.strip().split("\n"):
-            writer.line(part.replace("-->", "- ->"))
-        writer.line("-->")
+            # What would end the comment has a backslash in it.
+            writer.raw(re.sub(r"--(\\*)>", r"--\\\1>", part))
+        writer.raw("-->")
 
     if document.world.strip():
         writer.current = (WORLD, 0, -1)
         writer.heading(1, "World")
-        writer.prose(document.world)
+        writer.prose(document.world, 1)
 
     opening = document.opening
     if any((opening.location, opening.time, opening.situation, opening.notes)) or (
@@ -285,7 +407,7 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
         writer.field("location", opening.location)
         writer.field("time", opening.time)
         writer.field("situation", opening.situation)
-        writer.prose(opening.notes)
+        writer.prose(opening.notes, 1, _OPENING_FIELDS)
 
     if document.characters:
         writer.current = (CHARACTER, 0, -1)
@@ -310,7 +432,7 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
             writer.field("part", character.part)
             writer.field("gender", character.gender or "")
             writer.pictures(character.pictures)
-            writer.prose(character.description)
+            writer.prose(character.description, 2, _CHARACTER_FIELDS)
 
     for section, title, entries in (
         (PLACE, "Places", document.places),
@@ -327,12 +449,12 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
             writer.flag("always", entry.always)
             writer.flag("hidden", entry.hidden)
             writer.pictures(entry.pictures)
-            writer.prose(entry.description)
+            writer.prose(entry.description, 2, _PLACE_FIELDS)
 
     if document.storyteller_notes.strip():
         writer.current = (STORYTELLER, 0, -1)
         writer.heading(1, STORYTELLER_HEADING)
-        writer.prose(document.storyteller_notes)
+        writer.prose(document.storyteller_notes, 1)
 
     if document.facts:
         writer.current = (FACT, 0, -1)
@@ -363,12 +485,12 @@ def render_plot_markdown(document: PlotDocument) -> RenderedPlot:
                 writer.flag("must happen", event.must_happen, only_when=event.must_happen)
             _render_way(writer, event, event_offscreen=None)
             writer.field("aftermath", event.aftermath)
-            writer.prose(event.tell)
+            writer.prose(event.tell, 2, _EVENT_FIELDS, variants=True)
             for variant_index, variant in enumerate(event.variants):
                 writer.current = (EVENT, index, variant_index)
                 writer.heading(3, variant.title)
                 _render_way(writer, variant, event_offscreen=event.offscreen)
-                writer.prose(variant.tell)
+                writer.prose(variant.tell, 3, _VARIANT_FIELDS, variants=True)
     return RenderedPlot(writer.text(), writer.owners)
 
 
@@ -861,10 +983,13 @@ __all__ = [
     "RenderedPlot",
     "check_plot_document",
     "describe_where",
+    "one_line",
     "read_plot_document",
     "render_condition",
     "render_fact",
     "render_plot_markdown",
+    "safe_prose",
+    "tidy_prose",
 ]
 
 

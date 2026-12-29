@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from sealedlore.engine.plot_file import render_plot_markdown
+from sealedlore.engine.plot_file import render_plot_markdown, safe_prose
 from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.story_plot import (
@@ -18,7 +18,6 @@ from sealedlore.engine.story_plot import (
     notes_from_plot,
     notes_mark,
     plot_changes,
-    safe_prose,
     without_plot,
 )
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter

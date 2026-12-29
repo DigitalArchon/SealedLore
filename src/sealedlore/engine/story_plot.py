@@ -26,15 +26,14 @@ and `set_story_document` apply them to an open story.
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from sealedlore.engine.chronicle import time_of_day_minutes
 from sealedlore.engine.picture_styles import write_style
 from sealedlore.engine.placeholders import Names
-from sealedlore.engine.plot_file import UNNAMED, render_plot_markdown
-from sealedlore.engine.plot_md import _ALL_FIELDS, _key, _norm, parse_plot_markdown
+from sealedlore.engine.plot_file import UNNAMED, one_line, render_plot_markdown
+from sealedlore.engine.plot_md import _norm, parse_plot_markdown
 from sealedlore.engine.start_reach import without_start_places
 from sealedlore.engine.swap import as_written
 from sealedlore.ids import new_id
@@ -60,38 +59,6 @@ from sealedlore.models.story import NotesBy, Story
 from sealedlore.storage.image_meta import picture_kind
 from sealedlore.storage.images import IMAGES_DIR, REFS_DIR
 from sealedlore.storage.repository import StoryBundle
-
-_HEADING = re.compile(r"^(#{1,3})(\s+\S.*)$")
-_FENCE = re.compile(r"^\s*```")
-_SETTING = re.compile(r"^\s*[-*]\s+([A-Za-z][A-Za-z _-]*?)\s*:")
-
-
-def safe_prose(text: str, *, under: int) -> str:
-    """A story's text, to stand under a heading of level `under` in a plot
-    file and be read back as that text.
-
-    A heading in it no deeper than the item's own would end the item (a
-    card's "## Appearance" read as another character), a fence left open
-    would hide every heading after it, and a first line shaped like one of
-    the item's settings would be read as one. Each is put right here, for the
-    document only: the story keeps its text as it is.
-    """
-    lines = text.strip("\n").split("\n") if text.strip() else []
-    out: list[str] = []
-    fenced = False
-    for line in lines:
-        if _FENCE.match(line):
-            fenced = not fenced
-        elif not fenced and (match := _HEADING.match(line)) and len(match.group(1)) <= under:
-            line = "#" * (under + 1) + match.group(2)
-        out.append(line)
-    if fenced:
-        out.append("```")
-    first = next((i for i, line in enumerate(out) if line.strip()), None)
-    if first is not None and (match := _SETTING.match(out[first])):
-        if _key(match.group(1)) in _ALL_FIELDS:
-            out[first] = "\\" + out[first].lstrip()
-    return "\n".join(out).strip()
 
 
 def _line(text: str | None) -> str:
@@ -197,7 +164,7 @@ def character_doc(
         part=_line(character.part),
         gender=character.gender,
         pictures=picture_docs(character.reference_images) if pictures else [],
-        description=safe_prose(description, under=2),
+        description=description,
         story_id=character.id,
     )
 
@@ -215,7 +182,7 @@ def entry_doc(entry: LoreEntry, *, pictures: bool = False) -> EntryDoc:
         always=entry.always_on,
         hidden=entry.plot_hidden,
         pictures=picture_docs(entry.reference_images) if pictures else [],
-        description=safe_prose(entry.content, under=2),
+        description=entry.content,
         story_id=entry.id,
     )
 
@@ -365,8 +332,8 @@ def document_from_story(
         length=None if style.response_style == "custom" else style.response_style,
         picture_style=write_style(story.picture_style, story.image_style),
         background=(story.background_image or "") if whole else "",
-        world=safe_prose(story.world_bible or "", under=1),
-        storyteller_notes=safe_prose(story.storyteller_notes or "", under=1),
+        world=story.world_bible or "",
+        storyteller_notes=story.storyteller_notes or "",
         opening=OpeningDoc(
             mode=setup.opening_mode,
             location=_line(scene.location)
@@ -374,7 +341,7 @@ def document_from_story(
             else _start_location(bundle) or _line(scene.location),
             time=_line(scene.time_of_day),
             situation=_line(scene.situation),
-            notes=safe_prose(setup.opening_text, under=1),
+            notes=setup.opening_text,
         ),
     )
     present = set(scene.present_character_ids)
@@ -599,22 +566,31 @@ def made_of(
 
     The importer makes one card per character heading, into the cast or the
     supporting cards by role, and one entry per place or lore heading, places
-    first, each in order: so order alone pairs them. A name that differs means
-    they were read out of step, which is a bug, never the author's.
+    first, each in order: so order alone pairs them. A name that differs, or
+    one too few or too many, means they were read out of step: nothing of it
+    is used (ValueError).
     """
-    cast, supporting = iter(scenario.cast), iter(scenario.supporting)
-    people = []
-    for doc in document.characters:
-        made = next(supporting if doc.role == "supporting" else cast)
-        if made.name != (doc.name.strip() or UNNAMED):
-            raise ValueError(f"the plot's characters were read out of order at {doc.name}")
-        people.append((doc, made))
-    entries = []
-    for doc, made in zip([*document.places, *document.lore], scenario.lore, strict=True):
-        if made.title != (doc.name.strip() or UNNAMED):
-            raise ValueError(f"the plot's places and lore were read out of order at {doc.name}")
-        entries.append((doc, made))
-    return people, entries
+    supporting = [doc for doc in document.characters if doc.role == "supporting"]
+    cast = [doc for doc in document.characters if doc.role != "supporting"]
+    _in_step(cast, [card.name for card in scenario.cast])
+    _in_step(supporting, [card.name for card in scenario.supporting])
+    entries = [*document.places, *document.lore]
+    _in_step(entries, [entry.title for entry in scenario.lore])
+    cards = {"cast": iter(scenario.cast), "supporting": iter(scenario.supporting)}
+    people = [
+        (doc, next(cards["supporting" if doc.role == "supporting" else "cast"]))
+        for doc in document.characters
+    ]
+    return people, list(zip(entries, scenario.lore, strict=True))
+
+
+def _in_step(docs: list[CharacterDoc] | list[EntryDoc], names: list[str]) -> None:
+    written = [one_line(doc.name) or UNNAMED for doc in docs]
+    for index, name in enumerate(written):
+        if index >= len(names) or names[index] != name:
+            raise ValueError(f"“{name}” isn't read back from the plot as it was written")
+    if len(names) > len(written):
+        raise ValueError(f"“{names[len(written)]}” is read from the plot and isn't in it")
 
 
 def plot_changes(document: PlotDocument, bundle: StoryBundle, *, begun: bool) -> PlotChanges:

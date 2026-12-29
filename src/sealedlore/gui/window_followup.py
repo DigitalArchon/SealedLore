@@ -16,8 +16,9 @@ from collections.abc import Callable, Sequence
 from PySide6.QtWidgets import QMessageBox
 
 from sealedlore.engine.followup import PLOT, STORY
+from sealedlore.engine.plot_file import safe_prose
 from sealedlore.engine.session import SessionNotice
-from sealedlore.engine.story_plot import document_from_story, notes_from_plot, safe_prose
+from sealedlore.engine.story_plot import document_from_story, notes_from_plot
 from sealedlore.gui.followup_dialog import FollowUpDialog
 from sealedlore.gui.plot_dialog import plot_preview
 from sealedlore.providers.base import ProviderError, StreamCancelled, error_detail

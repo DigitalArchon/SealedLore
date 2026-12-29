@@ -140,7 +140,7 @@ def plot_preview(document: PlotDocument) -> str:
         },
         deep=True,
     )
-    return render_plot_markdown(shown).text
+    return render_plot_markdown(shown, to_show=True).text
 
 
 def preview_html(text: str) -> str:
