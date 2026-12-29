@@ -19,6 +19,7 @@ FAKE_TOR_MODE (environment):
   late_warning  recommended at first, then a DANGEROUS_VERSION event, as when a
                 new consensus stops recommending it
   new_warning   a DANGEROUS_VERSION event saying it is newer than the list
+  slow_listen   its control socket is there a while before it listens on it
   stuck         as ok, but ignores SIGTERM and its control connection closing:
                 it goes only when killed
 FAKE_TOR_LOG: a file each command received is appended to.
@@ -104,6 +105,8 @@ def main() -> None:
 
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(control)
+    if mode == "slow_listen":
+        time.sleep(0.5)
     server.listen(1)
     conn, _ = server.accept()
     files = conn.makefile("rwb")

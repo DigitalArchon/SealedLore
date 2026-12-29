@@ -270,6 +270,16 @@ def test_an_older_tor_publishes_the_onion_without_the_proof_of_work_defence(app,
     stopped(app, service)
 
 
+def test_a_socket_tor_isnt_listening_on_yet_is_tried_again(app, place):
+    """It is there a moment before tor listens on it. Asked in that moment,
+    tor was asked once: "Connecting to tor…" stood for good (Dec 2026)."""
+    service, seen, log = run(app, place, mode="slow_listen")
+    wait_for(app, lambda: service.step == "ready", timeout=10)
+    assert commands(log)[0] == "PROTOCOLINFO" and commands(log).count("PROTOCOLINFO") == 1
+    assert "restarting" not in seen["steps"], "the same tor, asked again"
+    stopped(app, service)
+
+
 def test_tor_is_started_logged_into_and_publishes_the_onion(app, place):
     service, seen, log = run(app, place)
     wait_for(app, lambda: service.step == "ready")

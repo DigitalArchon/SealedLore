@@ -242,10 +242,17 @@ class TorService(QObject):
         control = QLocalSocket(self)
         control.readyRead.connect(self._read_control)
         control.disconnected.connect(self._on_control_gone)
+        control.errorOccurred.connect(self._on_no_control)
         control.connected.connect(self._login)
         self._control = control
         self._set("connecting", "Connecting to tor…")
         control.connectToServer(str(self.paths.control))
+
+    def _on_no_control(self, _error) -> None:
+        """Not connected: tor's socket is there a moment before it listens on
+        it. Tried again for as long as the socket itself is waited for."""
+        self._close_control()
+        self._poll.start()
 
     # --- the control connection -------------------------------------------------------
 
@@ -269,6 +276,8 @@ class TorService(QObject):
             self._failed(str(exc))
 
     def _login(self) -> None:
+        # What goes wrong from here on ends the connection (`_on_control_gone`).
+        self._control.errorOccurred.disconnect(self._on_no_control)
         self._send("PROTOCOLINFO 1", self._on_protocolinfo)
 
     def _on_protocolinfo(self, reply: Reply) -> None:
