@@ -272,3 +272,74 @@ def test_a_start_dialog_nobody_was_described_in_closes_without_a_question(app):
     dialog.accept()
     assert dialog.result() == QDialog.Accepted
     dialog.deleteLater()
+
+
+# --- the opening turn of a story of the author's own text -------------------------------
+
+
+def starting_from_text(app, monkeypatch, window: MainWindow) -> str:
+    """Start from your own text, sorted and started; the opening turn in it."""
+    import json
+
+    from sealedlore.engine.paste_start import paragraphs
+    from sealedlore.gui import main_window
+    from sealedlore.providers.mock import MockChatProvider
+    from tests.test_paste_start import PASTE, REPLY, wait_until
+
+    def start(dialog):
+        dialog.provider = MockChatProvider([json.dumps(REPLY)])
+        dialog.paste.setPlainText(PASTE)
+        dialog.sort_button.click()
+        wait_until(app, lambda: dialog._thread is None and dialog.pages.currentIndex() == 1)
+        dialog.start_button.click()
+        return main_window.PasteStartDialog.Accepted
+
+    monkeypatch.setattr(main_window.PasteStartDialog, "exec", start)
+    window.start_from_text()
+    return paragraphs(PASTE)[6]
+
+
+def test_the_opening_turn_of_ones_own_text_is_there_until_it_is_sent(
+    app, tmp_path: Path, monkeypatch
+):
+    from tests.test_paste_start import wait_until
+
+    window = MainWindow(root=tmp_path, use_mock=True)
+    turn = starting_from_text(app, monkeypatch, window)
+    story_id = window.session.story.id
+    assert window.composer.draft()[0] == turn
+    window.close()
+
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.open_story(story_id)
+    assert window.composer.draft()[0] == turn
+    window.send_turn()
+    wait_until(app, lambda: not window._busy)
+    assert window.session.nodes[0].content == turn
+    window.close()
+
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.open_story(story_id)
+    assert window.composer.draft()[0] == ""
+    window.close()
+
+
+def test_a_story_made_while_a_memory_chat_is_kept_open_has_its_opening_turn(
+    app, tmp_path: Path, monkeypatch
+):
+    from sealedlore.models.story import Story
+    from sealedlore.storage.library import story_listings
+    from sealedlore.storage.repository import StoryBundle
+
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.open_memory_chat(
+        StoryBundle(story=Story(title="A chat", mode="chat", chat_keep="memory"))
+    )
+    monkeypatch.setattr(window, "_private_may_close", lambda: False)
+    turn = starting_from_text(app, monkeypatch, window)
+    assert window.session.story.title == "A chat" and window.composer.draft()[0] == ""
+    (made,) = story_listings(tmp_path)
+    monkeypatch.setattr(window, "_private_may_close", lambda: True)
+    window.open_story(made.id)
+    assert window.session.story.id == made.id and window.composer.draft()[0] == turn
+    window.close()

@@ -232,6 +232,7 @@ from sealedlore.storage.archive import (
 )
 from sealedlore.storage.atomic import save_problem
 from sealedlore.storage.collection_backup import BACKUP_SUFFIX, is_backup
+from sealedlore.storage.first_turn import first_turn, keep_first_turn
 from sealedlore.storage.formats import NewerStory
 from sealedlore.storage.images import is_video_file, reference_files, without_videos
 from sealedlore.storage.paths import data_home, hidden_by_store_python, samples_dir, story_dir
@@ -1266,8 +1267,12 @@ class MainWindow(
             self._drafts.pop(self._draft_of, None)
 
     def _restore_draft(self, story_id: str | None) -> None:
-        """The draft kept for `story_id` back in the composer, or none."""
+        """The draft kept for `story_id` back in the composer, or none: in a
+        story of the author's own text that has no message yet, their opening
+        turn, which waits to be sent (storage/first_turn.py)."""
         text, ooc = self._drafts.get(story_id, ("", None)) if story_id else ("", None)
+        if story_id and not text and self.session is not None and not self.session.nodes:
+            text = first_turn(story_id, self.root)
         self.composer.set_draft(text, ooc)
         self._draft_of = story_id
 
@@ -5102,9 +5107,15 @@ class MainWindow(
         bundle = bundle_from_scenario(made.scenario)
         save_story_bundle(bundle, root=self.root)
         sorting.log(bundle.story.id, root=self.root)
+        if made.opening_turn:
+            keep_first_turn(bundle.story.id, made.opening_turn, self.root)
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)
         if self.session is None or self.session.story.id != bundle.story.id:
+            # The author stayed where they were (a memory-only chat, say).
+            self.statusBar().showMessage(
+                f"“{bundle.story.title}” is in the Stories list, for when you open it.", 10000
+            )
             return
         held = made.player_id
         # As Start does for a story with no opening: held first, so the
@@ -5114,8 +5125,6 @@ class MainWindow(
         self.reload_transcript()
         self._reassemble_inspector()
         self._update_controls()
-        if made.opening_turn:
-            self.composer.set_draft(made.opening_turn)
         self.statusBar().showMessage(
             "Your story is ready: your first turn is in the box. Story → Setup… changes "
             "anything first.",

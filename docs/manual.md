@@ -2138,8 +2138,8 @@ play, who else is there, and your first turn ("I move through the snow…").
    missed, and the ticks say who is there when the story begins.
 3. **Start** makes the story, told to you in the second person and the present
    tense, and opens it with your character held and your opening turn waiting
-   in the box. Nothing is sent until you send it, and Story → Setup… changes
-   anything first.
+   in the box. Nothing is sent until you send it (the turn is kept until then,
+   also when you close SealedLore), and Story → Setup… changes anything first.
 
 If the model can't sort the text, everything starts in the world for you to
 place by hand. The call is counted in the story's cost under *Sorting a pasted
