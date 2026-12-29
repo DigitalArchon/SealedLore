@@ -17,6 +17,7 @@ on one line. Other processes are kept out by the data folder's lock
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -43,6 +44,29 @@ _LOCKS_LOCK = threading.Lock()
 _LOCKS: dict[str, list[Any]] = {}  # path → [its lock, how many hold or wait for it]
 # The temp files being written now, by path: `sweep_temps` leaves them.
 _WRITING: set[str] = set()
+
+
+_WHY = {
+    errno.ENOSPC: "the disk is full",
+    errno.EDQUOT: "your share of the disk is full",
+    errno.EROFS: "the disk can only be read, not written",
+    errno.EACCES: "SealedLore isn't allowed to write there",
+    errno.EPERM: "SealedLore isn't allowed to write there",
+    errno.EIO: "the disk reported an error",
+}
+
+
+def save_problem(exc: BaseException) -> str:
+    """Why something couldn't be written, in words for the author."""
+    if isinstance(exc, shutil.Error):
+        # A list of (from, to, why), one for each file of a folder's copy.
+        first = exc.args[0][0] if exc.args and isinstance(exc.args[0], list) else ()
+        return str(first[2]) if len(first) == 3 else "some of its files couldn't be copied"
+    if isinstance(exc, OSError):
+        return _WHY.get(exc.errno, exc.strerror or str(exc) or type(exc).__name__)
+    if isinstance(exc, RecursionError):
+        return "something in it is nested too deep"
+    return str(exc) or type(exc).__name__
 
 
 @contextmanager

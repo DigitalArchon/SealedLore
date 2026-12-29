@@ -290,11 +290,34 @@ def clean_story_images(story_id: str, root: Path | None = None) -> list[str]:
     return failed
 
 
+class _CopyStopped(Exception):
+    """A picture that couldn't be copied, its reason the cause."""
+
+
+def _copied(source: str, target: str) -> str:
+    try:
+        return shutil.copy2(source, target)
+    except OSError as exc:
+        # copytree keeps an OSError and goes on: every picture tried on a
+        # full disk, and a list of them all for a reason.
+        raise _CopyStopped from exc
+
+
 def copy_image_files(source_id: str, target_id: str, root: Path | None = None) -> None:
+    """One story's pictures and their records to another's folder. The first
+    that can't be copied stops it, with that file's own OSError."""
     source = story_dir(source_id, root)
     target = story_dir(target_id, root)
     if (source / IMAGES_DIR).is_dir():
-        shutil.copytree(source / IMAGES_DIR, target / IMAGES_DIR, dirs_exist_ok=True)
+        try:
+            shutil.copytree(
+                source / IMAGES_DIR,
+                target / IMAGES_DIR,
+                dirs_exist_ok=True,
+                copy_function=_copied,
+            )
+        except _CopyStopped as exc:
+            raise exc.__cause__ from None
     for name in RECORD_FILES:
         if (source / name).is_file():
             shutil.copy2(source / name, target / name)

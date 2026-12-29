@@ -65,6 +65,7 @@ from sealedlore.providers.local_embeddings import make_embeddings
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import folder_lock, keychain
 from sealedlore.storage.archive import ArchiveError, import_archive, write_archive
+from sealedlore.storage.atomic import save_problem
 from sealedlore.storage.images import all_image_files, reference_files
 from sealedlore.storage.paths import (
     config_file,
@@ -82,7 +83,7 @@ from sealedlore.storage.repository import (
     load_config,
     load_story_bundle,
     save_config,
-    save_story_bundle,
+    save_new_story,
 )
 from sealedlore.storage.scenario import (
     ScenarioError,
@@ -310,7 +311,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     story = Story(title=args.title, style=new_story_style())
     if args.model:
         story.defaults.main_model = args.model
-    save_story_bundle(StoryBundle(story=story), root=root)
+    save_new_story(StoryBundle(story=story), root=root)
     print(f"Created story {story.title!r}\n  id: {story.id}")
     return 0
 
@@ -373,7 +374,7 @@ def cmd_scenario_import(args: argparse.Namespace) -> int:
         print(exc, file=sys.stderr)
         return 1
     bundle = bundle_from_scenario(scenario)
-    save_story_bundle(bundle, root=root)
+    save_new_story(bundle, root=root)
     print(f"Created story {bundle.story.title!r}\n  id: {bundle.story.id}")
     print("  run `sealedlore chat <id>` and /begin <name> to start from the opening")
     return 0
@@ -438,11 +439,19 @@ def cmd_duplicate(args: argparse.Namespace) -> int:
         print(exc, file=sys.stderr)
         return 1
     title = f"{source.story.title} (copy)"
-    if args.settings_only:
-        bundle = fresh_playthrough(source, title, reference_files(source, root))
-        save_story_bundle(bundle, root=root)
-    else:
-        bundle = copy_story(args.story_id, title=title, root=root)
+    try:
+        if args.settings_only:
+            bundle = fresh_playthrough(source, title, reference_files(source, root))
+            save_new_story(bundle, root=root)
+        else:
+            bundle = copy_story(args.story_id, title=title, root=root)
+    except OSError as exc:
+        print(
+            f"Couldn't copy {source.story.title!r}: {save_problem(exc)}. Nothing of the copy "
+            "was kept.",
+            file=sys.stderr,
+        )
+        return 1
     print(f"Created {bundle.story.title!r}\n  id: {bundle.story.id}")
     return 0
 

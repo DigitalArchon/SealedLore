@@ -383,3 +383,32 @@ def test_a_backup_whose_messages_dont_hold_together_opens_with_them_shown(
     assert window.branch_bar.isVisible(), "the messages before it are a branch away"
     assert len(window.session.branch_list()) == 2
     monkeypatch.setattr(window, "_private_may_close", lambda *_a, **_k: True)
+
+
+# --- S10: a copy of a story that a full disk stops ------------------------------------
+
+
+def test_a_copy_a_full_disk_stops_is_said_in_words(app, window, said, monkeypatch):
+    import errno
+    import shutil
+
+    from sealedlore.models.story import Story
+    from sealedlore.storage.paths import story_dir
+    from sealedlore.storage.repository import StoryBundle, save_story_bundle
+
+    story = Story(title="Doomsville")
+    save_story_bundle(StoryBundle(story=story), root=window.root)
+    refs = story_dir(story.id, window.root) / "images"
+    refs.mkdir()
+    for name in "ab":
+        (refs / f"{name}.png").write_bytes(b"picture")
+
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copy2", full)
+    window.duplicate_entire_story(story.id)
+    assert len(said) == 1
+    assert "couldn't be copied: the disk is full" in said[0]
+    assert "[" not in said[0]
+    assert [entry.name for entry in refs.parent.parent.iterdir()] == [story.id]

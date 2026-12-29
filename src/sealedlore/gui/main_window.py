@@ -224,6 +224,7 @@ from sealedlore.storage.archive import (
     restore_archive,
     write_archive,
 )
+from sealedlore.storage.atomic import save_problem
 from sealedlore.storage.collection_backup import BACKUP_SUFFIX, is_backup
 from sealedlore.storage.formats import NewerStory
 from sealedlore.storage.images import is_video_file, reference_files, without_videos
@@ -1982,8 +1983,12 @@ class MainWindow(
             return
         try:
             copy = copy_story(story_id, title=f"{source.story.title} (copy)", root=self.root)
-        except OSError as exc:
-            self._warn_plain("Could not duplicate story", str(exc))
+        except (OSError, ValueError) as exc:
+            self._warn_plain(
+                "Could not duplicate story",
+                f"“{source.story.title}” couldn't be copied: {save_problem(exc)}. Nothing of "
+                "the copy was kept.",
+            )
             return
         self.stories.refresh(selected_id=copy.story.id)
         self.open_story(copy.story.id)

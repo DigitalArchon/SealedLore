@@ -5,9 +5,11 @@ Doomsville's."""
 
 from __future__ import annotations
 
+import errno
 import json
 import ntpath
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -31,6 +33,7 @@ from sealedlore.storage.picture_store import DiskPictures
 from sealedlore.storage.repository import (
     StoryBundle,
     append_api_log,
+    copy_story,
     iter_api_log,
     load_config,
     load_story_bundle,
@@ -503,3 +506,78 @@ def test_a_saved_number_no_call_can_have_is_read_as_none(tmp_path):
     assert nodes[1].meta.usage == Usage(prompt_tokens=10)
     assert nodes[3].meta.usage == Usage(completion_tokens=7, cost=0.5)
     assert (node_model.TOKENS_MOST, node_model.COST_MOST) == (base.TOKENS_MOST, base.COST_MOST)
+
+
+# --- S10: a copy of a story that a full disk stops ------------------------------------
+
+
+@pytest.mark.parametrize("stopped_at", ["a picture", "the log", "the story"])
+def test_a_copy_that_cant_be_finished_leaves_nothing_behind(tmp_path, monkeypatch, stopped_at):
+    from sealedlore.storage import repository
+
+    bundle = _doomsville()
+    save_story_bundle(bundle, root=tmp_path)
+    folder = story_dir(bundle.story.id, tmp_path)
+    (folder / "images" / "refs").mkdir(parents=True)
+    for name in "abc":
+        (folder / "images" / "refs" / f"{name}.png").write_bytes(name.encode() * 100)
+    append_api_log(bundle.story.id, {"id": "l1", "kind": "response"}, root=tmp_path)
+    tried: list[str] = []
+
+    def full(*args, **_kwargs):
+        tried.append(str(args[0]))
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if stopped_at == "a picture":
+        real = shutil.copy2
+
+        def copy2(source, target, **kwargs):
+            return real(source, target) if str(source).endswith("a.png") else full(source)
+
+        monkeypatch.setattr(shutil, "copy2", copy2)
+    elif stopped_at == "the log":
+        monkeypatch.setattr(repository, "append_jsonl_file", full)
+    else:
+        monkeypatch.setattr(repository, "write_record", full)
+    with pytest.raises(OSError, match="No space left") as raised:
+        copy_story(bundle.story.id, title="Doomsville (copy)", root=tmp_path)
+    assert raised.value.errno == errno.ENOSPC
+    assert len(tried) == 1, "stopped at the first, not tried for every picture"
+    assert [entry.name for entry in folder.parent.iterdir()] == [bundle.story.id]
+    monkeypatch.undo()
+    copied = copy_story(bundle.story.id, title="Doomsville (copy)", root=tmp_path)
+    copies = story_dir(copied.story.id, tmp_path) / "images" / "refs"
+    assert sorted(path.name for path in copies.iterdir()) == ["a.png", "b.png", "c.png"]
+
+
+def test_a_new_story_is_saved_whole_or_not_at_all(tmp_path, monkeypatch):
+    from sealedlore.storage import repository
+
+    bundle = _doomsville()
+    folder = story_dir(bundle.story.id, tmp_path)
+    with monkeypatch.context() as patched:
+        patched.setattr(repository, "write_record", lambda *_a: _full_disk())
+        with pytest.raises(OSError):
+            repository.save_new_story(bundle, root=tmp_path)
+    assert not folder.exists()
+    repository.save_new_story(bundle, root=tmp_path)
+    with monkeypatch.context() as patched:
+        patched.setattr(repository, "write_record", lambda *_a: _full_disk())
+        with pytest.raises(OSError):
+            repository.save_new_story(bundle, root=tmp_path)
+    assert load_story_bundle(bundle.story.id, tmp_path).nodes, "one there before is never removed"
+
+
+def _full_disk() -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_why_something_wasnt_saved_is_said_in_words(tmp_path):
+    say = atomic.save_problem
+    assert say(OSError(errno.ENOSPC, "No space left on device")) == "the disk is full"
+    assert "only be read" in say(OSError(errno.EROFS, "Read-only file system"))
+    assert "isn't allowed" in say(PermissionError(errno.EACCES, "Permission denied"))
+    assert say(shutil.Error([("a.png", "b.png", "No space left on device")])) == (
+        "No space left on device"
+    )
+    assert say(OSError("odd")) == "odd"

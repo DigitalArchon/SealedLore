@@ -13,6 +13,7 @@ import os
 import shutil
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -768,6 +769,26 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     bundle.pending_files = {}
 
 
+def save_new_story(bundle: StoryBundle, root: Path | None = None) -> None:
+    """A story that has no folder yet, written whole or not at all: one cut
+    short by a full disk was listed, without its cast or its pictures."""
+    with _new_folder(story_dir(bundle.story.id, root)):
+        save_story_bundle(bundle, root=root)
+
+
+@contextmanager
+def _new_folder(folder: Path) -> Iterator[None]:
+    """Whatever fails while `folder` is being filled takes it away again,
+    unless it was there before."""
+    there = folder.exists()
+    try:
+        yield
+    except BaseException:
+        if not there:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
 def _story_json(bundle: StoryBundle) -> dict[str, Any]:
     return with_format(bundle.story.model_dump(), STORY_FORMAT)
 
@@ -979,6 +1000,9 @@ def copy_story(story_id: str, *, title: str, root: Path | None = None) -> StoryB
 
     Node, summary and aside ids are scoped to their story's folder, so they
     carry over unchanged; only the story id and title are new.
+
+    All of it or none: a copy that can't be finished (a full disk) is taken
+    away again, never listed with half its pictures.
     """
     _a_story(story_id)
     bundle = load_story_bundle(story_id, root=root)
@@ -986,13 +1010,12 @@ def copy_story(story_id: str, *, title: str, root: Path | None = None) -> StoryB
     bundle.story = bundle.story.model_copy(
         update={"id": new_id(), "title": title, "created_at": now, "updated_at": now}
     )
-    save_story_bundle(bundle, root=root)
-    # Its records as they stand: the copy's cost history is the original's.
-    append_jsonl_file(
-        story_dir(bundle.story.id, root) / "api_log.jsonl",
-        story_dir(story_id, root) / "api_log.jsonl",
-    )
-    copy_image_files(story_id, bundle.story.id, root)
+    folder = story_dir(bundle.story.id, root)
+    with _new_folder(folder):
+        save_story_bundle(bundle, root=root)
+        # Its records as they stand: the copy's cost history is the original's.
+        append_jsonl_file(folder / "api_log.jsonl", story_dir(story_id, root) / "api_log.jsonl")
+        copy_image_files(story_id, bundle.story.id, root)
     return bundle
 
 
