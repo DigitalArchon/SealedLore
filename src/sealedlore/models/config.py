@@ -1471,6 +1471,8 @@ class Config(BaseModel):
     # "file" is config.json by choice (the CLI, test setups).
     key_storage: Literal["keychain", "file"] = "keychain"
     # The keys config.json leaves blank because the keychain holds them.
+    # On the disk one may have "new:" before it, for a moment while a key is
+    # being changed (keychain.ASIDE); never here.
     keychain_slots: list[str] = Field(default_factory=list)
     # Lore retrieval (§7). Unconfigured means keyword matching only, silently.
     embedding_provider: EmbeddingProviderConfig | None = None

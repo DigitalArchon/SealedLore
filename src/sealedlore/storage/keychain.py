@@ -24,6 +24,16 @@ that one less its password, so a password goes to no address but the one it
 was typed for, whatever the file is edited to. (DA Assistant's, Nov 2026:
 until then the address went into config.json as typed, password and all.)
 
+**Each key has two entries to be in, and config.json says which** (`ASIDE`):
+its slot's own, and another beside it that is used only while a key is being
+changed. An entry config.json names is never written over, so whatever stops a
+save (a full disk, a crash, a keychain that refuses), the settings on the disk
+and the keys they name belong together, and none is lost: the new key goes in
+the entry nothing names yet, and the settings replaced whole are the one step
+that changes which is used (`repository.save_config`). Written over in place, a
+save cut short left one endpoint's key under another's name, or a key under
+a name no settings had any more (the review of the fixes, Dec 2026).
+
 **The keychain is never waited for long.** A locked one asks for its
 password and waits for the answer (keyring's Secret Service unlock: a
 prompt with no timeout), for good when nobody is there to give it: no
@@ -71,7 +81,7 @@ import contextvars
 import queue
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -171,6 +181,25 @@ def address_slots(config: Config) -> Iterator[tuple[str, HasAddress]]:
         yield f"{ADDRESS}private", config.private_provider
 
 
+# Before a slot in config.json's `keychain_slots`, and before its name in the
+# keychain: the key is in its other entry. Only between the two writes of a save
+# that changes a key, or after one that was stopped there: the next one puts
+# it back in the slot's own. In memory `keychain_slots` has the slot alone, and
+# which of them are aside is kept here (`put_aside`), by data folder.
+ASIDE = "new:"
+_aside: dict[str, frozenset[str]] = {}
+
+
+def aside(root: Path | None) -> frozenset[str] | None:
+    """The slots whose key is in its other entry, as config.json on the disk has
+    it; None when it hasn't been read this run."""
+    return _aside.get(account("", root))
+
+
+def put_aside(root: Path | None, slots: Iterable[str]) -> None:
+    _aside[account("", root)] = frozenset(slots)
+
+
 def keys_in_file(config: Config) -> bool:
     """Keys config.json still holds though the keychain is chosen: from
     before the keychain, or a save it refused. A password written into an
@@ -196,6 +225,15 @@ def account(slot: str, root: Path | None) -> str:
         return f"{slot} @ {Path(root).resolve()}"
     except OSError:
         return f"{slot} @ {root}"
+
+
+def _entry(slot: str, root: Path | None, other: bool | None = None) -> str:
+    """The slot's entry in the keychain: the one config.json names, or
+    (`other`) its other one, or not."""
+    if other is None:
+        other = slot in (aside(root) or ())
+    name = account(slot, root)
+    return f"{ASIDE}{name}" if other else name
 
 
 # Why the last save couldn't put the keys in the keychain (they stayed in
@@ -526,14 +564,15 @@ def where(*, opening: bool = False) -> str:
 
 def known(slot: str, root: Path | None) -> bool:
     with _lock:
-        return account(slot, root) in _known
+        return _entry(slot, root) in _known
 
 
-def held(slot: str, root: Path | None) -> str | None:
+def held(slot: str, root: Path | None, *, other: bool | None = None) -> str | None:
     """What this process last read from the keychain or put there under the
-    slot; None when it has done neither. Nothing is asked."""
+    slot (in its `other` entry, or not: `_entry`); None when it has done
+    neither. Nothing is asked."""
     with _lock:
-        return _known.get(account(slot, root))
+        return _known.get(_entry(slot, root, other))
 
 
 def absent(slot: str, root: Path | None) -> bool:
@@ -541,7 +580,7 @@ def absent(slot: str, root: Path | None) -> bool:
     has no such entry: gone from it, not merely out of reach (locked, or no
     keychain to ask), which raises instead."""
     with _lock:
-        return account(slot, root) in _absent
+        return _entry(slot, root) in _absent
 
 
 def read(slot: str, root: Path | None, *, in_use: bool = True) -> str | None:
@@ -549,7 +588,7 @@ def read(slot: str, root: Path | None, *, in_use: bool = True) -> str | None:
     `in_use`: it goes straight into the config in use, so from here on a save
     that finds it blank there deletes it (`known`: the author emptied it).
     Without, it is only read: `now_in_use` says when it is there."""
-    name = account(slot, root)
+    name = _entry(slot, root)
     unlock = _users_own.get()  # the caller's, not the keychain thread's
     try:
         value = _ask(lambda: _get(name, unlock))
@@ -572,14 +611,15 @@ def now_in_use(slot: str, root: Path | None, value: str) -> None:
     """What was read with `in_use` off is in the config in use now, or was
     changed there by the author meanwhile."""
     with _lock:
-        _known.setdefault(account(slot, root), value)
+        _known.setdefault(_entry(slot, root), value)
 
 
-def write(slot: str, root: Path | None, value: str) -> None:
+def write(slot: str, root: Path | None, value: str, *, other: bool | None = None) -> None:
     """Raises KeychainError. Nothing is sent when the keychain has it already,
     nor when it refused this very key this run and hasn't answered anything
-    since (`try_again`): its refusal is raised again at once."""
-    name = account(slot, root)
+    since (`try_again`): its refusal is raised again at once. `other`: in the
+    slot's other entry, or not (`_entry`)."""
+    name = _entry(slot, root, other)
     with _lock:
         if _known.get(name) == value:
             return
@@ -602,9 +642,9 @@ def write(slot: str, root: Path | None, value: str) -> None:
         _refused.pop(name, None)
 
 
-def remove(slot: str, root: Path | None) -> None:
+def remove(slot: str, root: Path | None, *, other: bool | None = None) -> None:
     """Best effort: a key left behind is harmless, a failed save is not."""
-    name = account(slot, root)
+    name = _entry(slot, root, other)
     with _lock:
         _known.pop(name, None)
         _refused.pop(name, None)
@@ -624,6 +664,7 @@ def try_again() -> None:
 
 def forget() -> None:
     """Forget what this process knows (tests)."""
+    _aside.clear()
     with _lock:
         _known.clear()
         _absent.clear()

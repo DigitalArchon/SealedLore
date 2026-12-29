@@ -3,27 +3,31 @@ test_review_3_6_*): each fails on 05309433 but where it says it is a guard."""
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
 import pytest
 
+from sealedlore import threads
 from sealedlore.engine import session as session_module
 from sealedlore.engine.plot_md import PLOT_FILE_MOST
 from sealedlore.engine.session import StorySession
-from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.config import Config, ProviderConfig, rebind_keys
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.node import Node
 from sealedlore.models.story import Story
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import disk, keychain
 from sealedlore.storage.first_turn import first_turn
-from sealedlore.storage.paths import story_dir
+from sealedlore.storage.paths import config_file, story_dir
 from sealedlore.storage.repository import (
     StoryBundle,
+    copy_config,
     copy_story,
     delete_story,
     load_config,
+    load_config_or_recover,
     load_story_bundle,
     read_api_log,
     save_config,
@@ -35,7 +39,14 @@ from sealedlore.storage.scenario import (
     scenario_bytes,
     scenario_from_bundle,
 )
-from tests.test_review_3_6_engine import CALLED, CELLAR, asked_for_a_picture, by_hand, gate, say
+from tests.test_review_3_6_engine import (
+    CALLED,
+    CELLAR,
+    asked_for_a_picture,
+    by_hand,
+    gate,
+    say,
+)
 from tests.test_review_3_6_plots import story, swap
 from tests.test_review_3_6_storage import _full
 
@@ -260,6 +271,207 @@ def test_a_save_stopped_anywhere_leaves_no_key_beside_anothers_address(
     assert all(value in {"sk-old", "sk-new"} for value in map(lambda p: p.api_key, after.values()))
 
 
+A, B, C = (f"https://{letter}.example.org" for letter in "abc")
+PLACES = {"kA": A, "kB": B, "kC": C, "k1": A, "k2": A}
+
+
+def endpoint(name: str, place: str, key: str) -> ProviderConfig:
+    return ProviderConfig(name=name, base_url=f"{place}/v1", api_key=key)
+
+
+def rename(config: Config, *names: str) -> dict[str, str]:
+    """The endpoints' new names, in order: which was which."""
+    were = [provider.name for provider in config.providers]
+    for provider, name in zip(config.providers, names, strict=True):
+        provider.name = name
+    return dict(zip(names, were, strict=True))
+
+
+def rename_over(config: Config) -> dict[str, str]:
+    del config.providers[0]
+    return rename(config, "a")
+
+
+def renamed_and_another(config: Config) -> dict[str, str]:
+    were = rename(config, "z", "b")
+    config.providers.append(endpoint("a", C, "kC"))
+    return were
+
+
+def moved(config: Config) -> dict[str, str]:
+    config.providers[0].base_url, config.providers[0].api_key = f"{C}/v1", "kC"
+    return {}
+
+
+def to_the_file(config: Config) -> dict[str, str]:
+    config.key_storage = "file"
+    return {}
+
+
+# What the author did in Settings, and the endpoints it was done to.
+TWO = [("a", A, "kA"), ("b", B, "kB")]
+EDITS = {
+    "names swapped": (TWO, lambda c: rename(c, "b", "a")),
+    "names swapped on one host": ([("a", A, "k1"), ("b", A, "k2")], lambda c: rename(c, "b", "a")),
+    "names passed round": ([*TWO, ("c", C, "kC")], lambda c: rename(c, "b", "c", "a")),
+    "removed, its name given on": (TWO, rename_over),
+    "removed, its name given on, on one host": ([("a", A, "k1"), ("b", A, "k2")], rename_over),
+    "renamed": (TWO, lambda c: rename(c, "z", "b")),
+    "renamed, and another by its name": (TWO, renamed_and_another),
+    "moved": (TWO, moved),
+    "kept in the file": (TWO, to_the_file),
+}
+
+
+def stopping_at(monkeypatch, step: int, how: str, then: str) -> list[str]:
+    """The `step`th thing a save does, a file put in place or an entry of the
+    keychain changed, is where the app ends ("crash") or what doesn't work
+    ("fail"); of what comes after, all of the `then` kind doesn't either."""
+    from sealedlore.storage import atomic
+
+    done: list[str] = []
+
+    def failing(name: str) -> BaseException:
+        return OSError(28, "No space") if name == "file" else keychain.KeychainError("refused")
+
+    def watched(name: str, real):
+        def tried(*args, **kwargs):
+            done.append(name)
+            if len(done) == step + 1:
+                raise Crash() if how == "crash" else failing(name)
+            if len(done) > step + 1 and name == then:
+                raise failing(name)
+            return real(*args, **kwargs)
+
+        return tried
+
+    monkeypatch.setattr(atomic, "replace", watched("file", atomic.replace))
+    monkeypatch.setattr(keychain, "_set", watched("set", keychain._set))
+    monkeypatch.setattr(keychain, "_delete", watched("delete", keychain._delete))
+    return done
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize(
+    ("how", "then"), [("crash", ""), ("fail", ""), ("fail", "file"), ("fail", "set")]
+)
+@pytest.mark.parametrize("edit", EDITS)
+def test_a_save_stopped_anywhere_loses_no_key_and_swaps_none(
+    tmp_path, monkeypatch, memory_keychain, edit: str, how: str, then: str, known: bool
+):
+    endpoints, change = EDITS[edit]
+    for step in range(30):
+        root = tmp_path / str(step)
+        save_config(Config(providers=[endpoint(*each) for each in endpoints]), root)
+        keychain.forget()
+        before = load_config(root)
+        config = copy_config(before)
+        rebind_keys(before, config, change(config))
+        if not known:
+            keychain.forget()  # what the keychain holds isn't known to this run
+        kept = {p.api_key for p in before.providers} & {p.api_key for p in config.providers}
+        with monkeypatch.context() as stopped:
+            done = stopping_at(stopped, step, how, then)
+            try:
+                save_config(config, root)
+            except (Crash, OSError):
+                pass
+        keychain.forget()
+        after = load_config(root)
+        assert kept <= {p.api_key for p in after.providers}, step
+        for provider in after.providers:
+            assert provider.key_saved_for == PLACES[provider.api_key], step
+            assert provider.sendable().api_key and provider.base_url.startswith(
+                PLACES[provider.api_key]
+            )
+        # As the author left it, or as it was: never one's key by another's name.
+        names = {p.name: p.api_key for p in after.providers}
+        assert names in [{p.name: p.api_key for p in c.providers} for c in (before, config)], step
+        # Started again from there, and saved: each key in its own entry, no other left.
+        keychain.try_again()
+        save_config(after, root)
+        keychain.forget()
+        again = load_config(root)
+        assert {p.name: p.api_key for p in again.providers} == names, step
+        assert not any(slot.startswith(keychain.ASIDE) for slot in slots_on_disk(root)), step
+        if len(done) <= step:
+            assert names == {p.name: p.api_key for p in config.providers}
+            held = {name for _service, name in memory_keychain.store if str(root) in name}
+            assert not any(name.startswith(keychain.ASIDE) for name in held)
+            assert len(held) == (0 if edit == "kept in the file" else len(names))
+            return
+    pytest.fail("a save that never ends")
+
+
+def slots_on_disk(root: Path) -> list[str]:
+    return json.loads(config_file(root).read_text(encoding="utf-8"))["keychain_slots"]
+
+
+@pytest.mark.parametrize("step", range(8))
+def test_keys_leave_a_damaged_file_only_once_the_keychain_has_them(
+    tmp_path, monkeypatch, memory_keychain, step: int
+):
+    save_config(Config(key_storage="file", providers=[endpoint(*each) for each in TWO]), tmp_path)
+    data = json.loads(config_file(tmp_path).read_text(encoding="utf-8"))
+    data |= {"key_storage": "keychain", "reasoning_story": "a level not known here"}
+    config_file(tmp_path).write_text(json.dumps(data), encoding="utf-8")
+    keychain.forget()
+    config, note = load_config_or_recover(tmp_path)
+    assert note and "couldn't be read" in note
+    with monkeypatch.context() as stopped:
+        stopping_at(stopped, step, "crash", "")
+        try:
+            save_config(config, tmp_path)
+        except Crash:
+            pass
+    keychain.forget()
+    after, _note = load_config_or_recover(tmp_path)
+    assert {p.name: p.api_key for p in after.providers} == {"a": "kA", "b": "kB"}
+
+
+def test_a_save_whose_job_was_let_go_of_takes_no_key_out_of_the_keychain(
+    tmp_path, monkeypatch, memory_keychain
+):
+    """What it writes no longer reaches the disk, where the settings still
+    name the old entries."""
+    from sealedlore.storage import repository
+
+    save_config(Config(providers=[endpoint(*each) for each in TWO]), tmp_path)
+    keychain.forget()
+    config = load_config(tmp_path)
+    rename(config, "z", "b")
+    real = repository.atomic_write_json
+
+    def let_go_of_first(*args, **how):
+        threads.let_go_of(threading.get_ident())
+        return real(*args, **how)
+
+    with monkeypatch.context() as stuck:
+        stuck.setattr(repository, "atomic_write_json", let_go_of_first)
+        try:
+            save_config(config, tmp_path)
+        finally:
+            threads.forget_let_go(threading.get_ident())
+    keychain.forget()
+    after = load_config(tmp_path)
+    assert {p.name: p.api_key for p in after.providers} == {"a": "kA", "b": "kB"}
+
+
+def test_a_save_that_changes_no_key_asks_the_keychain_and_reads_the_disk_for_nothing(
+    tmp_path, monkeypatch, memory_keychain
+):
+    from sealedlore.storage import repository
+
+    save_config(Config(providers=[endpoint(*each) for each in TWO]), tmp_path)
+    keychain.forget()
+    config = load_config(tmp_path)
+    monkeypatch.setattr(keychain, "_ask", lambda _work: pytest.fail("asked"))
+    monkeypatch.setattr(repository, "_entries_named", lambda *_a: pytest.fail("read"))
+    config.show_plot_spoilers = not config.show_plot_spoilers
+    save_config(config, tmp_path)
+    assert slots_on_disk(tmp_path) == ["provider:a", "provider:b"]
+
+
 # --- 3: lore changed since the turn it was chosen for ------------------------------------
 
 
@@ -356,10 +568,10 @@ def test_entries_from_many_threads_are_all_in_the_log_once_each(tmp_path: Path):
         for number in range(60):
             given.append(session._log("scene_request", {"n": [lane, number]}))
 
-    threads = [threading.Thread(target=log, args=(lane,)) for lane in range(8)]
-    for thread in threads:
+    lanes = [threading.Thread(target=log, args=(lane,)) for lane in range(8)]
+    for thread in lanes:
         thread.start()
-    for thread in threads:
+    for thread in lanes:
         thread.join(20)
     session.close()
     entries = read_api_log(bundle.story.id, tmp_path)
