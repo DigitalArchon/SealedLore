@@ -622,8 +622,30 @@ class Repl:
             difficulty=self.difficulty,
         )
 
+    def hidden(self) -> set[str]:
+        """The cards and lore a plot still keeps out of the story, which the
+        terminal neither lists nor takes by name, as the window's pages don't:
+        nothing with Show plot on (the app's setting)."""
+        if self.session.config.show_plot_spoilers:
+            return set()
+        return self.session.hidden_ids()
+
+    def character(self, name: str) -> Character | None:
+        """Whoever in the cast goes by this name or alias, of those the story
+        shows: a name the plot is hiding is one nobody has."""
+        hidden = self.hidden()
+        lowered = name.strip().lower()
+        for character in self.session.cast:
+            if character.id in hidden:
+                continue
+            if character.name.lower() == lowered:
+                return character
+            if any(alias.lower() == lowered for alias in character.aliases):
+                return character
+        return None
+
     def resolve(self, name: str) -> Character | None:
-        character = self.session.character_by_name(name)
+        character = self.character(name)
         if character is None:
             print(f"  no character named {name!r}")
         return character
@@ -741,7 +763,7 @@ class Repl:
             scene.present_character_ids = []
             scene.present_others = []
             for item in names:
-                character = session.character_by_name(item)
+                character = self.character(item)
                 if character is not None:
                     scene.present_character_ids.append(character.id)
                 else:
@@ -935,11 +957,14 @@ class Repl:
             session.cast.append(character)
             print(f"  added {character.name}")
             return
-        if not session.cast:
+        # Less whoever the plot hasn't brought in yet (`hidden`).
+        hidden = self.hidden()
+        cast = [character for character in session.cast if character.id not in hidden]
+        if not cast:
             print("  (no cast yet — /cast add <name> | <summary>)")
             return
         present = set(session.story.scene.present_character_ids)
-        for character in session.cast:
+        for character in cast:
             flags = []
             if character.id in present:
                 flags.append("present")
@@ -1092,10 +1117,14 @@ class Repl:
             session.bundle.lore.append(entry)
             print(f"  added {entry.title!r}")
             return
-        if not session.bundle.lore:
+        # Less what the plot hasn't revealed yet, and the places the story
+        # could have begun at and didn't (`hidden`).
+        hidden = self.hidden()
+        lore = [entry for entry in session.bundle.lore if entry.id not in hidden]
+        if not lore:
             print("  (no lore yet — /lore add <title> | <content> | <kw1,kw2>)")
             return
-        for entry in session.bundle.lore:
+        for entry in lore:
             marks = []
             if entry.always_on:
                 marks.append("always on")
