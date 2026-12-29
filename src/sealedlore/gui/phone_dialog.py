@@ -319,11 +319,13 @@ class PhoneDevicesDialog(QDialog):
         window = self._window()
         if window is None:
             return
+        # The sheet before goes first: closing one spends the code that is
+        # open, and that was the new one's.
+        if self.pair_sheet is not None:
+            self.pair_sheet.close()
         link = window.phone_pairing_link()
         if link is None:
             return
-        if self.pair_sheet is not None:
-            self.pair_sheet.close()
         self.pair_sheet = PairSheet(window, link, self)
         self.pair_sheet.finished.connect(self._pair_sheet_closed)
         self.pair_sheet.show()

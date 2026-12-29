@@ -211,8 +211,8 @@ class NewStoryGuide(QDialog):
         form.addRow(
             "",
             _hint(
-                "How its portraits and other pictures look. It can change any time in "
-                "Story → Setup…."
+                "How its portraits and other pictures look. Story → Setup… can change it "
+                "at any time."
             ),
         )
         return page

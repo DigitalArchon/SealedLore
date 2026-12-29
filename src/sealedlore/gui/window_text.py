@@ -183,7 +183,8 @@ class TextSizeWindow:
 
     def _fit_centre_width(self) -> None:
         """The centre keeps the width its rows want on one line while the
-        screen has room for it, and gives way (the rows wrap) only past that.
+        window has room for it, and gives way (the rows wrap) only past that:
+        the window is never made wider for it.
 
         The composer's rows and the one above the transcript wrap
         (`WrapRow`), so the centre could be far narrower; but the docks take
@@ -193,12 +194,16 @@ class TextSizeWindow:
         centre = self.centralWidget()
         if centre is None:
             return
-        margins = centre.layout().contentsMargins()
-        wanted = max(self.composer.sizeHint().width(), self.top_row.sizeHint().width())
-        wanted += margins.left() + margins.right()
+        centre.setMinimumWidth(0)
+        others = self.minimumSizeHint().width() - centre.minimumSizeHint().width()
         screen = self.screen()
-        if screen is not None:
-            centre.setMinimumWidth(0)
-            others = self.minimumSizeHint().width() - centre.minimumSizeHint().width()
-            wanted = min(wanted, screen.availableGeometry().width() - others)
-        centre.setMinimumWidth(max(0, wanted))
+        room = screen.availableGeometry().width() if screen is not None else self.width()
+        if self.isVisible():
+            room = min(room, self.width())
+        centre.setMinimumWidth(max(0, min(self._centre_wants(), room - others)))
+
+    def _centre_wants(self) -> int:
+        """The width the composer's rows, and the one above the story, want."""
+        margins = self.centralWidget().layout().contentsMargins()
+        wanted = max(self.composer.sizeHint().width(), self.top_row.sizeHint().width())
+        return wanted + margins.left() + margins.right()

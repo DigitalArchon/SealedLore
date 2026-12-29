@@ -798,8 +798,10 @@ archiving, rebuilding summaries.
   (see "Perspective and supporting characters").
   **View → Prompt page (advanced)** adds **Prompt**: exactly what the
   storyteller was sent last turn, for checking the model's work; **Copy
-  prompt** copies it as readable text, **Copy request JSON** as the exact
-  request body. The one thing it keeps back is the storyteller's notes, shown
+  prompt** copies it as readable text, **Copy request JSON** as the request
+  in the form most endpoints take (OpenAI's); Anthropic's own API and the
+  encrypted services are sent the same messages in a form of their own. The
+  one thing it keeps back is the storyteller's notes, shown
   as a line saying how long they are (see "The storyteller's notes" under
   Setting up a story).
 

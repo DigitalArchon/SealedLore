@@ -87,7 +87,11 @@ class LorebookPickDialog(QDialog):
                 top.addChild(item)
             self.tree.addTopLevelItem(top)
             top.setExpanded(True)
-        self.tree.itemChanged.connect(lambda _item, _column: self._sync())
+        # Which are ticked, kept as they change: a tick on the book's own line
+        # changes every entry's in turn, and counting them all at each froze
+        # the window (a lorebook of 3,000 entries for 40 seconds).
+        self._ticked = {item.data(0, Qt.UserRole) for item in self._children()}
+        self.tree.itemChanged.connect(lambda item, _column: self._on_changed(item))
         self.tree.currentItemChanged.connect(lambda item, _before: self._show(item))
 
         self.title = QLineEdit()
@@ -163,9 +167,19 @@ class LorebookPickDialog(QDialog):
         ]
         return [ticks, words]
 
+    def _on_changed(self, item: QTreeWidgetItem) -> None:
+        where = item.data(0, Qt.UserRole)
+        if where is None:
+            return  # a book's own line: its entries say theirs
+        ticked = item.checkState(0) == Qt.Checked
+        if ticked == (where in self._ticked):
+            return  # its title, or its label
+        (self._ticked.add if ticked else self._ticked.discard)(where)
+        self._sync()
+
     def _sync(self) -> None:
         total = sum(len(entries) for _name, entries in self._groups)
-        ticked = sum(len(entries) for entries in self.chosen())
+        ticked = len(self._ticked)
         self.count.setText(f"Bringing {ticked} of {_plural(total)} into this story's lore.")
         if ticked:
             self.ok.setText(f"Bring in {_plural(ticked)}")

@@ -141,6 +141,15 @@ class TroubleContext:
     use_host: Callable[[str, str, Host], None] | None = None
 
 
+@dataclass(frozen=True)
+class _Run:
+    """What was sent, kept with its results: the role list, the hosts and
+    their ticks can say something else by the time the replies are in."""
+
+    role: TroubleRole
+    candidates: tuple[Candidate, ...]
+
+
 # What a row sorts by in a column, when not its text: a number (None last).
 SORT_ROLE = Qt.UserRole + 1
 
@@ -194,6 +203,8 @@ class ModelTroubleDialog(QDialog):
         self._hosts: ModelHosts | None = None
         self._candidates: list[Candidate] = []
         self._run_id: int | None = None
+        # The run under way, or the one whose results are shown.
+        self._ran: _Run | None = None
         self._results: dict[str, list[SpeedResult]] = {}
         self._targets: list[SpeedTarget] = []
         self._expected = 0
@@ -211,7 +222,7 @@ class ModelTroubleDialog(QDialog):
         roles = context.roles if mode == "slow" else context.roles[:1]
         for index, role in enumerate(roles):
             self.role.addItem(f"{role.label}: {role.model}", index)
-        self.role.currentIndexChanged.connect(lambda _i: self._load())
+        self.role.currentIndexChanged.connect(lambda _i: self._on_role())
 
         self.limits = QLabel()
         self.limits.setObjectName("hintLabel")
@@ -236,9 +247,6 @@ class ModelTroubleDialog(QDialog):
         prompt_group.addButton(self.own)
         self.builtin.setChecked(mode == "slow")
         self.own.setChecked(mode == "worse")
-        self.own.setEnabled(context.story_prompt is not None)
-        if context.story_prompt is None:
-            self.own.setToolTip(context.story_prompt_why)
         self.builtin.setVisible(mode == "slow")
         self.own.setVisible(mode == "slow")
         self.builtin.toggled.connect(lambda _on: self._sync())
@@ -361,6 +369,22 @@ class ModelTroubleDialog(QDialog):
         if role.privacy is not None:
             return role.privacy.private
         return privacy_for(role.model, self.context.endpoint).private
+
+    def _on_role(self) -> None:
+        """Another use of a model: the last run's results are not its."""
+        if self._run_id is None:
+            self._forget_results()
+            self.progress.clear()
+        self._load()
+
+    def _forget_results(self) -> None:
+        self._ran = None
+        self._results = {}
+        self._summaries = []
+        self._reply_order = []
+        self.table.clear()
+        self.replies.clear()
+        self.verdict.clear()
 
     def _load(self) -> None:
         role = self.current_role()
@@ -498,12 +522,18 @@ class ModelTroubleDialog(QDialog):
         self.understood.setVisible(own)
         if self._private_model():
             self.builtin.setChecked(True)
-            self.own.setEnabled(False)
-            self.own.setToolTip("A TEE or encrypted model's prompt never goes to another host.")
+            why = "A TEE or encrypted model's prompt never goes to another host."
+        else:
+            why = self.context.story_prompt_why if self.context.story_prompt is None else ""
+        self.own.setToolTip(why)
         tokens = self.context.story_prompt_tokens if own else self._prompt_tokens_builtin
-        listed = self.context.prices.get(self.current_role().model)
+        prices = self.context.prices
         likely, most, known = estimate(
-            [c for c in picked if c.model is None], tokens, self.runs.value(), listed=listed
+            picked,
+            tokens,
+            self.runs.value(),
+            listed=prices.get(self.current_role().model),
+            prices=prices,
         )
         note = "" if known else " Some prices aren't known and aren't counted."
         self.cost.setText(
@@ -520,6 +550,12 @@ class ModelTroubleDialog(QDialog):
         running = self._run_id is not None
         self.run_button.setEnabled(ready and not running)
         self.stop_button.setEnabled(running)
+        # What was sent is under way: chosen again once it is done.
+        for field_ in (self.role, self.hosts, self.runs, self.builtin, self.understood):
+            field_.setEnabled(not running)
+        self.own.setEnabled(
+            not running and self.context.story_prompt is not None and not self._private_model()
+        )
         self._sync_actions()
 
     def _messages(self, run: int) -> tuple[PromptMessage, ...]:
@@ -559,12 +595,10 @@ class ModelTroubleDialog(QDialog):
         targets = self.targets()
         if not targets or self._run_id is not None:
             return
-        self._results = {}
+        self._forget_results()
+        self._ran = _Run(self.current_role(), tuple(self.picked()))
         self._expected = len(targets)
         self._targets = targets
-        self.table.clear()
-        self.replies.clear()
-        self.verdict.clear()
         self.progress.setText(f"Running: 0 of {len(targets)} replies…")
         self._run_id = self.runner.start(targets, self.context.prices)
         self._sync()
@@ -582,13 +616,12 @@ class ModelTroubleDialog(QDialog):
         self.progress.setText(f"Running: {got} of {self._expected} replies…")
 
     def _on_finished(self, run_id: int) -> None:
-        if run_id != self._run_id:
+        if run_id != self._run_id or self._ran is None:
             return
         self._run_id = None
-        role = self.current_role()
         self._summaries = [
-            HostSummary(c, tuple(self._results.get(c.key, ())), asked=role.reasoning)
-            for c in self.picked()
+            HostSummary(c, tuple(self._results.get(c.key, ())), asked=self._ran.role.reasoning)
+            for c in self._ran.candidates
             if self._results.get(c.key)
         ]
         spent = sum(s.cost for s in self._summaries)
@@ -693,9 +726,9 @@ class ModelTroubleDialog(QDialog):
                 if 0 <= index < len(self._reply_order)
                 else None
             )
-        return (
-            next((c for c in self._candidates if c.key == key), None) if key is not None else None
-        )
+        if key is None or self._ran is None:
+            return None
+        return next((c for c in self._ran.candidates if c.key == key), None)
 
     def _sync_actions(self) -> None:
         chosen = self.selected()
@@ -708,7 +741,7 @@ class ModelTroubleDialog(QDialog):
         chosen = self.selected()
         if chosen is None or chosen.host is None or self.context.use_host is None:
             return
-        role = self.current_role()
+        role = self._ran.role
         self.context.use_host(role.role, role.model, chosen.host)
         self.reveal()
         self.progress.setText(f"{role.label} now goes to {chosen.host.name}.")
@@ -717,6 +750,7 @@ class ModelTroubleDialog(QDialog):
         chosen = self.selected()
         if chosen is None or chosen.host is None:
             return
+        model = self._ran.role.model
         if reason is None:
             summary = next((s for s in self._summaries if s.candidate.key == chosen.key), None)
             suggested = self._notes(summary) if summary is not None else ""
@@ -724,16 +758,16 @@ class ModelTroubleDialog(QDialog):
                 self,
                 "Mark as bad",
                 literal(
-                    f"Why is {chosen.host.name} bad for {self.current_role().model}? "
+                    f"Why is {chosen.host.name} bad for {model}? "
                     "(shown beside it in the route dialog)"
                 ),
                 text=suggested or f"checked {date.today().isoformat()}",
             )
             if not accepted:
                 return
-        bad_hosts().mark(self.current_role().model, chosen.host.id, reason)
+        bad_hosts().mark(model, chosen.host.id, reason)
         self.reveal()
         self.progress.setText(
-            f"{chosen.host.name} is marked bad for {self.current_role().model}: it won't be "
+            f"{chosen.host.name} is marked bad for {model}: it won't be "
             "offered when you choose a host (the route dialog can allow it again)."
         )

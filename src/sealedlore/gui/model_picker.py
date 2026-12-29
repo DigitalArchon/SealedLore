@@ -131,6 +131,9 @@ _COL = {name: index for index, name in enumerate(COLUMNS)}
 _NUMERIC = tuple(_COL[name] for name in ("Context", "In $/M", "Out $/M", "Reasoning", "Hosts"))
 
 
+COULDNT_LOAD = "Couldn't load the model list"
+
+
 class ModelCatalog(QObject):
     """The endpoints' chat models, fetched on a worker thread and cached."""
 
@@ -156,20 +159,34 @@ class ModelCatalog(QObject):
         return fetching is not None and not getattr(fetching, "given_up", False)
 
     def ensure(self, source: ProviderSource, *, force: bool = False) -> None:
-        """Fetch unless a fresh list for the same endpoint is already here."""
-        if self.loading:
-            return
+        """Fetch unless a fresh list for the same endpoint is already here,
+        or on its way."""
         try:
             provider, endpoint, owned = source()
         except ValueError as exc:
+            self._fetching = None  # what is on its way is another endpoint's
             self.models, self.error = None, str(exc)
             self.changed.emit()
             return
+
+        def let_go() -> None:
+            close = getattr(provider, "close", None)
+            if owned and close is not None:
+                close()  # one made from unsaved Settings fields
+
+        same = endpoint == self._endpoint
         fresh = (
-            self._fetched_at is not None and datetime.now(UTC) - self._fetched_at < CATALOG_MAX_AGE
+            self.error is None
+            and self._fetched_at is not None
+            and datetime.now(UTC) - self._fetched_at < CATALOG_MAX_AGE
         )
-        if not force and endpoint == self._endpoint and self.models is not None and fresh:
+        if same and (self.loading or (not force and self.models is not None and fresh)):
+            let_go()
             return
+        if not same:
+            # Never another address's models as this one's: with this one's
+            # server off, or its key wrong, they were listed to choose from.
+            self.models, self.notes = None, {}
         self._endpoint = endpoint
         self.error = None
 
@@ -180,9 +197,7 @@ class ModelCatalog(QObject):
                 # endpoint it couldn't (providers/endpoints.py).
                 return listing, dict(getattr(provider, "listing_problems", None) or {})
             finally:
-                close = getattr(provider, "close", None)
-                if owned and close is not None:
-                    close()  # one made from unsaved Settings fields
+                let_go()
 
         fetching = Fetching()
         self._fetching = fetching
@@ -418,7 +433,7 @@ class ModelPickerDialog(QDialog):
         if self.catalog.loading:
             self.status.setText("Loading the endpoint's models…")
         elif self.catalog.error:
-            self.status.setText(f"Couldn't load the model list: {self.catalog.error}")
+            self.status.setText(f"{COULDNT_LOAD}: {self.catalog.error}")
         self.refresh_button.setEnabled(not self.catalog.loading)
         if models:
             for info in models.values():
@@ -541,6 +556,9 @@ class ModelPickerDialog(QDialog):
             text = f"{total} models" if shown == total else f"{shown} of {total} models"
             if self.allowed_note:
                 text += f" ({self.allowed_note})"
+            if self.catalog.error:
+                # The list from before still stands, but isn't this answer.
+                text = f"{COULDNT_LOAD}: {self.catalog.error} Listed before: {text}."
             self.status.setText(text)
         current = self.table.currentItem()
         if current is None or current.isHidden():

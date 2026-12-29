@@ -32,7 +32,7 @@ from sealedlore.gui.cast_board import Thumbs, shown_in
 from sealedlore.gui.lore_rules import LoreRulesChoice, settings_in_use
 from sealedlore.gui.picture_cache import FIT
 from sealedlore.gui.plain_text import literal, short
-from sealedlore.gui.sizing import GrowingText, size_to_screen
+from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen, typed_texts
 from sealedlore.models.tavern import CardAsset
 from sealedlore.providers.card_links import LinkError, read_link
 from sealedlore.storage.card_files import GreetingPictures
@@ -355,6 +355,11 @@ class CardImportDialog(QDialog):
         self.as_world.toggled.connect(lambda _on: self._sync())
         self.expressions.toggled.connect(lambda _on: self._sync())
         self._sync()
+        self._typed = typed_texts(self)
+
+    def reject(self) -> None:
+        if may_discard(self, self._typed):
+            super().reject()
 
     def _sync(self) -> None:
         name = self.player.text().strip()

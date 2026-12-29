@@ -884,6 +884,7 @@ class CollectionPage(QWidget):
         for widget in (
             self.chat_button,
             self.draft_button,
+            self.write_button,
             self.export_button,
             self.more_button,
             self.add_button,
@@ -956,7 +957,13 @@ class CollectionPage(QWidget):
         if card is not self._loaded:
             self._loaded = card
             self.character_shown.emit(card.id if card is not None else "")
-        for widget in (self.chat_button, self.draft_button, self.export_button, self.more_button):
+        for widget in (
+            self.chat_button,
+            self.draft_button,
+            self.write_button,
+            self.export_button,
+            self.more_button,
+        ):
             widget.setVisible(card is not None)
         self.add_button.setVisible(card is not None and self._story_open)
         self.expressions_action.setEnabled(card is not None)

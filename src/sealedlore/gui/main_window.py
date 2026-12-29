@@ -23,7 +23,6 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
-    QDockWidget,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -162,7 +161,7 @@ from sealedlore.gui.window_edits import CAST, LORE, SCENE, STYLE, EditsWindow
 from sealedlore.gui.window_find import FindWindow
 from sealedlore.gui.window_followup import FollowUpWindow
 from sealedlore.gui.window_images import ImagesWindow
-from sealedlore.gui.window_layout import LayoutWindow, StoriesDock
+from sealedlore.gui.window_layout import LayoutWindow, SideDock, StoriesDock
 from sealedlore.gui.window_looks import LooksWindow
 from sealedlore.gui.window_lorebooks import LorebooksWindow
 from sealedlore.gui.window_phone import PhoneWindow
@@ -200,6 +199,8 @@ from sealedlore.models.config import (
     KITANI_FREE_BUDGET,
     RECOMMENDED_TEXT_MODELS,
     Config,
+    ProviderConfig,
+    key_origin,
     model_label,
     on_nanogpt,
     recommended_reference,
@@ -851,7 +852,7 @@ class MainWindow(
         self.right_tabs.set_floor(lambda: round(INSPECTOR_PAGES_FLOOR * text_size.scale()))
         # Titled with the page it shows and what that page is for
         # (`_sync_dock_title`): "Inspector" said nothing to a new player.
-        right = QDockWidget(NO_STORY_TITLE, self)
+        right = SideDock(NO_STORY_TITLE, self)
         right.setObjectName("inspectorDock")
         right.setWidget(self.right_tabs)
         right.setAllowedAreas(Qt.RightDockWidgetArea | Qt.LeftDockWidgetArea)
@@ -5020,8 +5021,11 @@ class MainWindow(
             self.config.endpoint_for(story_model) if story_model else self.config.active_provider()
         )
         roles: list[TroubleRole] = []
-        if session is not None and session.in_private:
-            # Nothing reaches the main endpoint while a scene is open.
+        in_scene = session is not None and session.in_private
+        if in_scene:
+            # Nothing reaches the main endpoint while a scene is open: its
+            # model is timed where the scene's calls go, with that key.
+            endpoint = session.private_endpoint()
             span = session.open_span
             model = span.model if span is not None else ""
             roles = [
@@ -5082,9 +5086,26 @@ class MainWindow(
             story_prompt_tokens=tokens,
             story_prompt_why=why or TroubleContext.story_prompt_why,
             memory_only=session is not None and session.memory_only,
-            private_ids=[m for m in (self.catalog.models or {}) if self._privacy_of(m).private],
-            use_host=self._use_host,
+            private_ids=self._private_ids_at(endpoint),
+            # A scene's calls take no route, and the story's isn't its to set.
+            use_host=None if in_scene else self._use_host,
         )
+
+    def _private_ids_at(self, endpoint: ProviderConfig | None) -> list[str]:
+        """The private models the list has at that endpoint's address, by
+        their bare ids: what one there can be compared with."""
+        if endpoint is None:
+            return []
+        found = []
+        for ref in self.catalog.models or {}:
+            on = self.config.endpoint_for(ref)
+            if (
+                on is not None
+                and key_origin(on.base_url) == key_origin(endpoint.base_url)
+                and self._privacy_of(ref).private
+            ):
+                found.append(split_model(ref)[1])
+        return found
 
     def open_model_trouble(self, mode: str) -> ModelTroubleDialog | None:
         """Help → Model trouble: is it the host, the model, or the prompt?"""

@@ -21,7 +21,7 @@ includes.
 from __future__ import annotations
 
 import statistics
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -215,18 +215,19 @@ def estimate(
     *,
     max_tokens: int = MAX_TOKENS,
     listed: ModelPrice | None = None,
+    prices: Mapping[str, ModelPrice] | None = None,
 ) -> tuple[float, float, bool]:
     """(likely, at most, every price known) in USD. A host's own price, or the
-    model's listed price for the current route; a candidate with neither
-    isn't counted, and `every price known` says so."""
+    model's listed price (`listed`) for the current route; another model
+    altogether is its own in `prices`. A candidate with none isn't counted,
+    and `every price known` says so."""
     likely = most = 0.0
     known = True
     for candidate in candidates:
         host = candidate.host
-        price_in = host.input_price if host is not None else (listed.prompt if listed else None)
-        price_out = (
-            host.output_price if host is not None else (listed.completion if listed else None)
-        )
+        price = listed if candidate.model is None else (prices or {}).get(candidate.model)
+        price_in = host.input_price if host is not None else (price.prompt if price else None)
+        price_out = host.output_price if host is not None else (price.completion if price else None)
         if price_in is None or price_out is None:
             known = False
             continue

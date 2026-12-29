@@ -21,7 +21,12 @@ from PySide6.QtWidgets import (
 
 from sealedlore.gui.fields import FormScroll
 from sealedlore.gui.plain_text import literal, short
-from sealedlore.gui.sizing import MOST_OF_SCREEN, may_discard, size_to_screen
+from sealedlore.gui.sizing import (
+    MOST_OF_SCREEN,
+    enter_only_on_buttons,
+    may_discard,
+    size_to_screen,
+)
 from sealedlore.gui.start_players import StartPlayers
 from sealedlore.gui.start_presence import StartPresence
 from sealedlore.models.character import Character
@@ -250,6 +255,14 @@ class StartDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         whole.addWidget(buttons)
+        # Enter starts the story from here on, but never from a field below.
+        start.setFocus()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        """Enter in a field never starts the story (a paid opening): in a
+        character's own model, half typed, it did."""
+        if not enter_only_on_buttons(self, event):
+            super().keyPressEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
         """Opened as tall as its page, as far as the screen goes."""

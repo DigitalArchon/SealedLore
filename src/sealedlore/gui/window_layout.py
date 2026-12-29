@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtWidgets import QDockWidget, QStyle, QToolButton
+from PySide6.QtWidgets import QDockWidget, QMainWindow, QStyle, QToolButton
 
 from sealedlore.models.config import WindowLayout
 
@@ -78,7 +78,29 @@ def share_width(
     return want_s, want_i
 
 
-class StoriesDock(QDockWidget):
+class SideDock(QDockWidget):
+    """A panel beside the story. `fit` gives the centre the width it wants of
+    what the panels leave it, and is asked for whenever one is shown or put
+    away, by whatever (a story opening, View, a page closing): the centre held
+    on to the width it had alone, and a panel coming back pushed the window
+    past the edge of the screen with larger text."""
+
+    fit: Callable[[], object] | None = None
+
+    def setVisible(self, shown: bool) -> None:  # noqa: N802 - Qt naming
+        # Before it is there, as the window grows at once and never shrinks.
+        if self.fit is None or bool(shown) != self.isHidden():
+            super().setVisible(shown)
+            return
+        window = self.parentWidget()
+        centre = window.centralWidget() if isinstance(window, QMainWindow) else None
+        if shown and centre is not None:
+            centre.setMinimumWidth(0)
+        super().setVisible(shown)
+        self.fit()
+
+
+class StoriesDock(SideDock):
     """The Stories list's dock: its close button is the author putting the
     list away (`closed`), as View → Stories list is. Never with no story
     open (`may_close`): the list is how one is opened, and closed then it
@@ -100,6 +122,7 @@ class LayoutWindow:
         """Called from `_build_ui` once both docks are in place."""
         self.stories_dock = stories
         self.inspector_dock = inspector
+        stories.fit = inspector.fit = self._fit_centre_width
         saved = self.config.window
         # The widths are shared out until the author drags a separator, or
         # were dragged before (kept in the config).
@@ -155,6 +178,8 @@ class LayoutWindow:
         (Oct 18 2026: a new player's first screen sat between an empty list
         and an empty side panel)."""
         if getattr(self, "session", None) is None:
+            # The story's panel goes first: there may be no room for both.
+            self._sync_inspector_dock(False)
             shown = self.stories.has_stories()
         else:
             shown = self.config.stories_list
@@ -170,6 +195,9 @@ class LayoutWindow:
         if getattr(self, "_inspector_for", None) == has_story:
             return
         self._inspector_for = has_story
+        if has_story:
+            # The list first, if it goes: there may be no room for both.
+            self._sync_stories_list()
         self.inspector_dock.setVisible(has_story)
         self._reshare_docks()
 
@@ -263,7 +291,11 @@ class LayoutWindow:
         width = self.width()
         centre = self.centralWidget()
         separator = self.style().pixelMetric(QStyle.PM_DockWidgetSeparatorExtent, None, self)
-        centre_min = max(centre.minimumWidth(), centre.minimumSizeHint().width())
+        # What its rows want on one line, too, while the panels can spare it:
+        # the window may have grown since the centre was given its least.
+        centre_min = max(
+            centre.minimumWidth(), centre.minimumSizeHint().width(), self._centre_wants()
+        )
         saved = self.config.window
         by_hand = self._docks_set_by_hand and saved is not None and saved.inspector_width
         if not inspector.isVisible():

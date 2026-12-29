@@ -38,6 +38,8 @@ WITH_LORE_TIP = (
     "the plot's Lore beside them."
 )
 OFFER = Qt.UserRole + 1
+# Its place among the rows, by which its tick is kept.
+ROW = Qt.UserRole + 2
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,9 @@ class BringDialog(QDialog):
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setTextElideMode(Qt.ElideRight)
-        self.tree.itemChanged.connect(lambda *_: self._sync_count())
+        # Which rows are ticked, kept as they change (`_on_changed`).
+        self._ticked: set[int] = set()
+        self.tree.itemChanged.connect(lambda item, _column: self._on_changed(item))
         self.empty = QLabel()
         self.empty.setObjectName("hintLabel")
         self.empty.setWordWrap(True)
@@ -110,6 +114,8 @@ class BringDialog(QDialog):
         self.source = self._loaded[index]
         self.tree.blockSignals(True)
         self.tree.clear()
+        self._ticked.clear()
+        number = 0
         offers = self.source.offers if self.source is not None else []
         for group in GROUPS:
             mine = [offer for offer in offers if offer.group == group]
@@ -123,6 +129,8 @@ class BringDialog(QDialog):
                 row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
                 row.setCheckState(0, Qt.Unchecked)
                 row.setData(0, OFFER, offer)
+                row.setData(0, ROW, number)
+                number += 1
                 if offer.about:
                     row.setToolTip(0, offer.about)
                 top.addChild(row)
@@ -156,7 +164,18 @@ class BringDialog(QDialog):
     def with_lore(self) -> bool:
         return not self.lore.isHidden() and self.lore.isChecked()
 
+    def _on_changed(self, item: QTreeWidgetItem) -> None:
+        """A tick on a group's line changes each row's in turn: counted by
+        what changed. Counting them all at each froze the window (14 seconds
+        for a lorebook of 2,000 entries)."""
+        number = item.data(0, ROW)
+        ticked = item.checkState(0) == Qt.Checked
+        if number is None or ticked == (number in self._ticked):
+            return
+        (self._ticked.add if ticked else self._ticked.discard)(number)
+        self._sync_count()
+
     def _sync_count(self) -> None:
-        count = len(self.chosen())
+        count = len(self._ticked)
         self.add_button.setText(f"Add {count}" if count else "Add")
         self.add_button.setEnabled(bool(count))

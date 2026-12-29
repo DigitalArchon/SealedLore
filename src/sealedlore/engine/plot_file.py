@@ -520,6 +520,7 @@ class _Reader:
         # Who, where and what a condition may name, once each is read.
         self.people: dict[str, str] | None = None
         self.places: dict[str, str] = {}
+        self.entries: dict[str, str] = {}
         self.titles: dict[str, tuple[int, str]] = {}
         self.lines = self.parser.text.split("\n")
 
@@ -625,7 +626,11 @@ class _Reader:
             )
         return facts
 
-    def _condition(self, clause: str) -> ConditionDoc:
+    def _name_everyone(self) -> dict[str, str]:
+        """Every name the file declares, by how an event may write it, made
+        once everything but the events has been read. An event names things
+        as they are declared from here on: written another way ("elena ruiz"),
+        a rename in the editor didn't reach it. Returns the people."""
         if self.people is None:
             self.people = {}
             for character in self.document.characters:
@@ -634,15 +639,21 @@ class _Reader:
                         self.people.setdefault(_norm(name), character.name)
             for place in self.document.places:
                 self.places.setdefault(_norm(place.name), place.name)
+            for entry in (*self.document.places, *self.document.lore):
+                self.entries.setdefault(_norm(entry.name), entry.name)
             for index, event in enumerate(self.document.events):
                 for key in (_norm(event.title), f"\n{_slug(event.title)}"):
                     self.titles.setdefault(key, (index, event.title))
-        found = read_clause(clause, self.people)
+        return self.people
+
+    def _condition(self, clause: str) -> ConditionDoc:
+        people = self._name_everyone()
+        found = read_clause(clause, people)
         if found is None:
             return ConditionDoc(kind="text", text=clause)
         if found.kind in ("at", "visited"):
             place = self.places.get(_norm(found.reference), found.reference)
-            who = self.people.get(found.who, found.who)
+            who = people.get(found.who, found.who)
             return ConditionDoc(kind=found.kind, negated=found.negated, place=place, who=who)
         if found.kind == "happened":
             title = min(
@@ -683,9 +694,16 @@ class _Reader:
         if "sets" in values:
             way.sets = self._assignments(*values["sets"])
         way.offscreen = self._flag(values, "offscreen", "offscreen")
-        way.brings = _names(values.get("brings", (0, ""))[1])
-        way.reveals = _names(values.get("reveals", (0, ""))[1])
-        way.at = values.get("at", (0, ""))[1]
+        people = self._name_everyone()
+        way.brings = [
+            people.get(_norm(name), name) for name in _names(values.get("brings", (0, ""))[1])
+        ]
+        way.reveals = [
+            self.entries.get(_norm(name), name)
+            for name in _names(values.get("reveals", (0, ""))[1])
+        ]
+        at = values.get("at", (0, ""))[1]
+        way.at = self.places.get(_norm(at), at)
         for child in block.children:
             if child.level > 3 or known is _VARIANT_FIELDS:
                 self.problem(

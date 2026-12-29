@@ -54,10 +54,14 @@ Key = tuple[str, str]
 
 
 def listing_key(config: Config) -> str:
-    """What a fetched listing belongs to: every endpoint's name and address
-    and which is the default, so a catalog kept for an hour is refetched
-    when any of them changes."""
-    parts = [f"{p.name}={p.base_url.strip().rstrip('/')}|{p.api}" for p in config.providers]
+    """What a fetched listing belongs to: every endpoint's name, address and
+    key (as a number of this process's own, never the key) and which is the
+    default, so a catalog kept for an hour is refetched when any of them
+    changes: with a wrong key typed, the list from before looked right."""
+    parts = [
+        f"{p.name}={p.base_url.strip().rstrip('/')}|{p.api}|{hash(p.api_key.strip()):x}"
+        for p in config.providers
+    ]
     return f"{config.active_provider_name or ''}@" + ";".join(parts)
 
 

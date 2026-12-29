@@ -103,7 +103,9 @@ class ContextInspector(QWidget):
         self.copy_text.clicked.connect(self._copy_text)
         self.copy_json = QPushButton("Copy request JSON")
         self.copy_json.setToolTip(
-            "Copy the exact request body sent to the endpoint, cache markers included"
+            "Copy the request as JSON, cache markers included, in the form most endpoints "
+            "take (OpenAI's); Anthropic's own API and the encrypted services are sent the "
+            "same messages in a form of their own"
         )
         self.copy_json.clicked.connect(self._copy_json)
         buttons = QHBoxLayout()
@@ -204,7 +206,7 @@ class ContextInspector(QWidget):
         # The whole request comes first: once a section was chosen, nothing
         # in the list went back to it.
         whole = QTreeWidgetItem([WHOLE_REQUEST, f"{tilde}{budget.total:,}", ""])
-        whole.setToolTip(0, "The request body as it is sent to the endpoint")
+        whole.setToolTip(0, "The request as JSON, in the form most endpoints take")
         whole.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
         font = whole.font(0)
         font.setBold(True)

@@ -307,7 +307,16 @@ class TokenEstimator:
         if encoding is None:
             self.rough_counts += 1
             return fallback_counter(text), False
-        return len(encoding.encode(text)), True
+        try:
+            # Any text is counted as text. By default tiktoken refuses one that
+            # holds its own markers, and a "<|endoftext|>" a model let slip into
+            # a reply stopped every prompt of that story from then on.
+            return len(encoding.encode(text, disallowed_special=())), True
+        except Exception:
+            # Something it can't split (a million spaces, say): counted
+            # roughly, never a story that can't be played.
+            self.rough_counts += 1
+            return fallback_counter(text), False
 
     def factor_for(self, model: str | None, *, rough: bool = False) -> float:
         """The correction for `model`'s counts: `rough`, for one counted

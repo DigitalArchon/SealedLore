@@ -149,6 +149,9 @@ class RouteDialog(QDialog):
                 choice_box.addWidget(radio)
         self.radios[route.priority].setChecked(True)
         self._wanted_host = route.host if route.host_model == model else None
+        # The host route it was opened with, which stands as long as it isn't
+        # changed, whatever has become of that host since.
+        self._saved = (self._wanted_host, route.fp8) if route.priority == "host" else None
 
         self.fp8 = QCheckBox("FP8 or better")
         self.fp8.setChecked(route.fp8)
@@ -339,12 +342,29 @@ class RouteDialog(QDialog):
             if self._usable(host) and host.id not in bad:
                 self.host.addItem(host.name, host.id)
         index = self.host.findData(current) if current else -1
-        if index < 0 and current and not self._hosts:
-            # Not loaded (yet): keep the host that was chosen.
-            self.host.addItem(current, current)
+        if index < 0 and current and (not self._hosts or self._priority() == "host"):
+            # The host that was chosen stays chosen, not loaded yet or said to
+            # be out: another was put in its place, and saved, without a word.
+            known = self._hosts.host(current) if self._hosts else None
+            why = self._why_not(current)
+            name = known.name if known is not None else current
+            self.host.addItem(f"{name} ({why})" if why else name, current)
             index = self.host.count() - 1
         self.host.setCurrentIndex(max(index, 0) if self.host.count() else -1)
         self.host.blockSignals(False)
+
+    def _why_not(self, host_id: str | None) -> str:
+        """Why a host can't be chosen now, or "" (also while they load)."""
+        if not host_id or not self._hosts:
+            return ""
+        host = self._hosts.host(host_id)
+        if host is None:
+            return "no longer listed"
+        if not host.available:
+            return "not available now"
+        if host_id in self._bad():
+            return "marked bad"
+        return "" if self._usable(host) else "not FP8 or better"
 
     def _host_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         host_id = item.data(0, Qt.UserRole + 1)
@@ -364,7 +384,12 @@ class RouteDialog(QDialog):
             self.radios["subscription"].setChecked(True)
         priority = self._priority()
         self.host.setEnabled(priority == "host" and self.host.count() > 0)
-        self.ok_button.setEnabled(priority != "host" or self.host.currentData() is not None)
+        chosen = self.host.currentData()
+        why = self._why_not(chosen) if (chosen, self.fp8.isChecked()) != self._saved else ""
+        self.ok_button.setEnabled(priority != "host" or (chosen is not None and not why))
+        self.ok_button.setToolTip(
+            f"Choose another host: this one is {why}." if priority == "host" and why else ""
+        )
 
     # --- the answer ---------------------------------------------------------
 

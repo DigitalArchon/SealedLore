@@ -18,7 +18,13 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.gui.fields import set_field_text
-from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, size_to_screen
+from sealedlore.gui.sizing import (
+    GrowingText,
+    enter_only_on_buttons,
+    may_discard,
+    size_to_screen,
+    typed_texts,
+)
 from sealedlore.models.config import model_label
 
 FILL_LABEL = "Fill with lore characters…"
@@ -84,6 +90,11 @@ class LoreCastDialog(QDialog):
         self.lore.textChanged.connect(self._sync)
         self._sync()
         size_to_screen(self, 0.32, 0.36)
+        self._typed = typed_texts(self)
+
+    def reject(self) -> None:
+        if may_discard(self, self._typed):
+            super().reject()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt naming
         """Enter in a field never writes the cards (a paid call): it presses

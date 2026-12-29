@@ -606,7 +606,9 @@ class OpeningPage(Page):
             order = dict.fromkeys([*self._start_order, *(place.name for place in self.item.places)])
             ticked = [name for name in order if name in self._starts]
             previous = start_choice(opening.location)
-            if previous is None or [name.casefold().split() for name in previous] != [
+            if not ticked and previous is None:
+                pass  # none ticked yet: the location typed stands until one is
+            elif previous is None or [name.casefold().split() for name in previous] != [
                 name.casefold().split() for name in ticked
             ]:
                 opening.location = start_location(ticked)
