@@ -141,7 +141,7 @@ def run_image_request(
     try:
         reply = ask()
     except Exception as exc:
-        store.log(
+        store.log_paid(
             # Not a response kind: a failed call isn't counted as an unpriced one.
             "image_error",
             {"request_log_ref": log_ref, "error": str(exc)},
@@ -168,7 +168,7 @@ def run_image_request(
             data = strip_metadata(data)
         except MetadataError:
             unstripped.append(relative)
-        store.write(relative, data)
+        store.keep(relative, data)
         records.append(
             GeneratedImage(
                 id=image_id,
@@ -204,16 +204,16 @@ def run_image_request(
     }
     if not made.charged:
         # Asked for, and nothing says yet that it was made: no charge to count.
-        store.log("image_error", entry)
+        store.log_paid("image_error", entry)
     elif request.made is not None and request.made.charged:
         # Not a response kind: the charge was counted when they were made.
-        store.log("image_fetched", entry)
+        store.log_paid("image_fetched", entry)
     else:
         usage = dict(reply.raw)
         if reply.cost is None and made.cost is not None:
             count = len(reply.images) + reply.missing
             usage = {**usage, "cost": made.cost * count, "cost_estimated": True}
-        store.log("image_response", {**entry, "usage": usage})
+        store.log_paid("image_response", {**entry, "usage": usage})
     if reply.problem:
         # A link that is gone can't be fetched, whoever asks: nothing then
         # stands for the picture but another request.

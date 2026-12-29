@@ -125,7 +125,8 @@ def submit_video(client: VideoClient, request: VideoRequest, store: PictureStore
     except Exception as exc:
         store.log("video_error", {"request_log_ref": log_ref, "error": str(exc)})
         raise
-    store.log(
+    # Paid for now: a full disk mustn't lose the only word of what to ask for.
+    store.log_paid(
         "video_accepted",
         {"request_log_ref": log_ref, "job_id": job.id, "charged": job.charged, "reply": job.raw},
     )

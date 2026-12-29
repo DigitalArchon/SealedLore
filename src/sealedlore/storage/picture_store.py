@@ -59,6 +59,11 @@ class PictureStore(Protocol):
     def alive(self) -> bool: ...
     def log(self, kind: str, body: dict[str, Any]) -> str: ...
 
+    # What a service has been paid for: `write` and `log`, but with no room on
+    # the disk it is held, and goes with the next `add_images` or `put_video`.
+    def keep(self, relative: str, data: bytes) -> None: ...
+    def log_paid(self, kind: str, body: dict[str, Any]) -> str: ...
+
 
 def file_name(relative: str) -> str:
     """A picture's name, as a save dialog offers it."""
@@ -71,6 +76,9 @@ class DiskPictures:
     def __init__(self, story_id: str, root: Path | None = None) -> None:
         self.story_id = story_id
         self.root = root
+        # What the disk had no room for (`keep`, `log_paid`), oldest first.
+        # A job adds to its end; the window's thread takes from its front.
+        self._waiting: list[Callable[[], object]] = []
 
     def read(self, relative: str) -> bytes | None:
         return read_story_file(self.story_id, relative, self.root)
@@ -88,6 +96,26 @@ class DiskPictures:
 
     def write(self, relative: str, data: bytes) -> None:
         write_story_file(self.story_id, relative, data, self.root)
+
+    def keep(self, relative: str, data: bytes) -> None:
+        self._now_or_later(lambda: self.write(relative, data))
+
+    def _now_or_later(self, write: Callable[[], object]) -> None:
+        """Never an error of the disk's: the picture this is for is paid for,
+        and would be lost with it. Whoever adds its record next is told, and
+        tries again until it is written (gui/window_saves.py)."""
+        if not self._waiting:
+            try:
+                write()
+                return
+            except OSError:
+                pass
+        self._waiting.append(write)
+
+    def _write_waiting(self) -> None:
+        while self._waiting:
+            self._waiting[0]()
+            self._waiting.pop(0)
 
     def remove(self, relative: str) -> None:
         try:
@@ -109,6 +137,7 @@ class DiskPictures:
         return load_generated_images(self.story_id, self.root)
 
     def add_images(self, records: Iterable[GeneratedImage]) -> None:
+        self._write_waiting()
         add_generated_images(self.story_id, records, self.root)
 
     def remove_image(self, image_id: str) -> None:
@@ -118,6 +147,7 @@ class DiskPictures:
         return load_videos(self.story_id, self.root)
 
     def put_video(self, record: GeneratedVideo) -> None:
+        self._write_waiting()
         put_video(self.story_id, record, self.root)
 
     def remove_video(self, video_id: str) -> None:
@@ -131,10 +161,18 @@ class DiskPictures:
         return (story_dir(self.story_id, self.root) / "story.json").is_file()
 
     def log(self, kind: str, body: dict[str, Any]) -> str:
-        entry_id = new_id()
-        entry = {"id": entry_id, "kind": kind, "at": utc_now_iso(), **body}
+        entry = self._entry(kind, body)
         append_api_log(self.story_id, entry, self.root)
-        return entry_id
+        return entry["id"]
+
+    def log_paid(self, kind: str, body: dict[str, Any]) -> str:
+        entry = self._entry(kind, body)
+        self._now_or_later(lambda: append_api_log(self.story_id, entry, self.root))
+        return entry["id"]
+
+    @staticmethod
+    def _entry(kind: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {"id": new_id(), "kind": kind, "at": utc_now_iso(), **body}
 
 
 # Every write to a memory store, numbered across the process: a file's
@@ -198,6 +236,8 @@ class MemoryPictures:
             if not self._closed:
                 self._files[relative] = data
                 self._stamps[relative] = next(_WRITES)
+
+    keep = write  # memory has no disk to be full
 
     def remove(self, relative: str) -> None:
         with self._lock:
@@ -263,6 +303,8 @@ class MemoryPictures:
 
     def log(self, kind: str, body: dict[str, Any]) -> str:
         return self._log(kind, body)
+
+    log_paid = log
 
     def close(self) -> None:
         with self._lock:

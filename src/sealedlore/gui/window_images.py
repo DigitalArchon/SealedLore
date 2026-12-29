@@ -741,8 +741,8 @@ class ImagesWindow:
         try:
             store.add_images(records)
         except OSError as exc:
-            # Paid for, and its file is there: filed once there is room, if
-            # its story is still there.
+            # Paid for: its file, which the store holds, and its record are
+            # written once there is room, if its story is still there.
             self._write_later(
                 key,
                 lambda: store.alive() and self._on_image_finished(job_id, story_id, records, store),

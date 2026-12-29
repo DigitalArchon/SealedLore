@@ -18,13 +18,14 @@ from sealedlore.providers import images as images_module
 from sealedlore.providers.base import StreamCancelled
 from sealedlore.providers.chutes_provider import ChutesE2EEProvider
 from sealedlore.storage.images import load_generated_images
-from sealedlore.storage.repository import StoryBundle, save_story_bundle
+from sealedlore.storage.repository import StoryBundle, read_api_log, save_story_bundle
 from tests.conftest import make_exchange
 from tests.test_chat_gui import app, make_chat, wait_for  # noqa: F401 - app is a fixture
 from tests.test_chutes_wiring import MODEL, NANO, chutes, chutes_record
 from tests.test_images_gui import duellist_request, failed_widgets
 from tests.test_images_gui import window as story_window  # noqa: F401 - a fixture
 from tests.test_review_3_6_network import LINKS, Service
+from tests.test_review_3_6_storage_gui import disk_  # noqa: F401 - a fixture
 
 
 def test_a_stop_pressed_for_a_turn_isnt_the_windows_own_check(
@@ -149,3 +150,34 @@ def test_a_card_or_background_picture_not_fetched_is_asked_about(
     window._unfetched = [SimpleNamespace(store=SimpleNamespace(alive=lambda: False))]
     window._ask_to_fetch()
     assert not window._unfetched and not window.findChildren(QMessageBox)
+
+
+def test_a_picture_paid_for_as_the_disk_fills_is_filed_once_there_is_room(
+    app,  # noqa: F811
+    story_window,  # noqa: F811
+    disk_,  # noqa: F811
+    monkeypatch,
+):
+    """Its file couldn't be written, so the picture went, and Retry paid for
+    another; the window's own wait for room had only its record to file."""
+    window = story_window
+    service = Service({"cost": 0.04, "data": [{"url": LINKS + "a.png"}]})
+    handle = service.handle
+
+    def filling(request):
+        disk_.full = True
+        return handle(request)
+
+    monkeypatch.setattr(service, "handle", filling)
+    window.image_jobs.start(duellist_request(window), service.client())
+    wait_for(app, lambda: not window.image_jobs.pending())
+    assert not failed_widgets(app, window) and window._unsaved
+    story_id = window.session.story.id
+    assert load_generated_images(story_id, window.root) == []
+    disk_.full = False
+    window._save_again()
+    (record,) = load_generated_images(story_id, window.root)
+    assert window.session.pictures.read(record.file) and not window._unsaved
+    assert service.paid == 1
+    costs = [e["usage"]["cost"] for e in read_api_log(story_id, window.root) if "usage" in e]
+    assert costs == [0.04]

@@ -5,6 +5,7 @@ server is a stand-in on this computer, or a transport made here."""
 from __future__ import annotations
 
 import base64
+import errno
 import http.server
 import json
 import socket
@@ -24,6 +25,7 @@ from sealedlore.engine.images import ImageRequest, PicturesMissing, run_image_re
 from sealedlore.engine.prompt import ContentPart, PromptMessage
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.engine.videos import VideoRequest, submit_video
 from sealedlore.ids import utc_now_iso
 from sealedlore.models.character import Character
 from sealedlore.models.config import (
@@ -66,8 +68,14 @@ from sealedlore.providers.tee import (
     unreached,
 )
 from sealedlore.providers.tinfoil_direct import Listing
-from sealedlore.storage.picture_store import MemoryPictures
-from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
+from sealedlore.storage import picture_store
+from sealedlore.storage.picture_store import DiskPictures, MemoryPictures
+from sealedlore.storage.repository import (
+    StoryBundle,
+    load_story_bundle,
+    read_api_log,
+    save_story_bundle,
+)
 from tests import test_chutes_provider as chutes_tests
 from tests import test_private_mode as private_tests
 from tests import test_tee as tee_tests
@@ -1385,6 +1393,84 @@ def test_a_stop_ends_the_tries_at_once(pictures, monkeypatch):
     thread.join(5)
     assert not thread.is_alive() and charged(pictures) == 0.04
     assert isinstance(raised[0], PicturesMissing) and "stopped" in str(raised[0])
+
+
+class FillingDisk:
+    """A story's folder on a disk that fills up as soon as the service has
+    been paid."""
+
+    def __init__(self, tmp_path: Path, story, monkeypatch) -> None:
+        save_story_bundle(StoryBundle(story=story), root=tmp_path)
+        self.full = False
+        self.store = DiskPictures(story.id, tmp_path)
+        self.wrote, self.logged = picture_store.write_story_file, picture_store.append_api_log
+        monkeypatch.setattr(picture_store, "write_story_file", self.or_full(self.wrote))
+        monkeypatch.setattr(picture_store, "append_api_log", self.or_full(self.logged))
+
+    def or_full(self, write: Callable) -> Callable:
+        def tried(*args, **kwargs):
+            if self.full:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return write(*args, **kwargs)
+
+        return tried
+
+    def filling(self, handle: Callable) -> httpx.Client:
+        def handled(request: httpx.Request) -> httpx.Response:
+            self.full = True
+            return handle(request)
+
+        return httpx.Client(transport=httpx.MockTransport(handled))
+
+
+def test_a_picture_the_disk_has_no_room_for_waits_for_it(tmp_path, story, monkeypatch):
+    """It was dropped, its bytes in hand, and Retry paid for another."""
+    disk = FillingDisk(tmp_path, story, monkeypatch)
+    both = [{"b64_json": base64.b64encode(PNG).decode()}] * 2
+    service = Service({"cost": 0.08, "data": both})
+    client = images_module.ImageClient(
+        "https://nano-gpt.com/api/v1", "k", client=disk.filling(service.handle)
+    )
+    records = run_image_request(client, drawing(2, story_id=story.id), store=disk.store)
+    assert len(records) == 2 and disk.store.read(records[0].file) is None
+    with pytest.raises(OSError, match="No space left"):
+        disk.store.add_images(records)
+    disk.full = False
+    disk.store.add_images(records)
+    assert all(disk.store.read(record.file) for record in records)
+    assert [image.id for image in disk.store.images()] == [record.id for record in records]
+    log = read_api_log(story.id, tmp_path)
+    assert [entry["kind"] for entry in log] == ["image_request", "image_response"]
+    assert log[1]["usage"]["cost"] == 0.08
+
+
+def test_with_no_room_to_begin_with_nothing_is_paid_for(tmp_path, story, monkeypatch):
+    """A guard: the request's own log line still says so before it is sent."""
+    disk = FillingDisk(tmp_path, story, monkeypatch)
+    service = Service({"data": []})
+    disk.full = True
+    with pytest.raises(OSError, match="No space left"):
+        run_image_request(service.client(), drawing(story_id=story.id), store=disk.store)
+    assert service.paid == 0
+
+
+def test_a_video_accepted_as_the_disk_fills_is_still_known_by_its_id(tmp_path, story, monkeypatch):
+    """Its record is all that can ask for it, and the log's line came first."""
+    disk = FillingDisk(tmp_path, story, monkeypatch)
+    accepted = httpx.Response(202, json={"id": "vid_1", "status": "pending", "cost": 0.9})
+    client = videos_module.VideoClient(
+        "https://nano-gpt.com/api/v1", "k", client=disk.filling(lambda _request: accepted)
+    )
+    model = videos_module.VideoModelInfo(id="seedance", name="Seedance", api="nanogpt")
+    request = VideoRequest(
+        story_id=story.id, model=model, prompt="A mill.", settings={}, anchor_node_id=None
+    )
+    record = submit_video(client, request, disk.store)
+    assert record.job_id == "vid_1"
+    disk.full = False
+    disk.store.put_video(record)
+    kinds = [entry["kind"] for entry in read_api_log(story.id, tmp_path)]
+    assert kinds == ["video_request", "video_accepted"]
 
 
 @pytest.mark.parametrize(
