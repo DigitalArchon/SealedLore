@@ -39,6 +39,7 @@ from sealedlore.engine.part_words import (
     by_first_names,
     by_key,
     fill,
+    for_document,
     forms_of,
     found_mark,
     has_placeholders,
@@ -355,6 +356,34 @@ def settle_plot(bundle: StoryBundle, people: Sequence[Character] = ()) -> None:
             write(filled)
         if TOKEN.search(template):
             story.part_templates[key] = template
+
+
+def as_written(bundle: StoryBundle) -> StoryBundle:
+    """The story with its placeholders back in every text that still reads
+    as it was filled (one the author has changed since is theirs), for a plot
+    file made of it: its parts then follow whoever plays them there too. The
+    story itself is left alone."""
+    templates = bundle.story.part_templates
+    if not templates:
+        return bundle
+    who = players(bundle)
+    genders = {player.original.id: player.gender for player in who}
+    written = bundle.model_copy(
+        update={
+            "story": bundle.story.model_copy(deep=True),
+            "cast": [card.model_copy(deep=True) for card in bundle.cast],
+            "supporting": bundle.supporting.model_copy(deep=True),
+            "lore": [entry.model_copy(deep=True) for entry in bundle.lore],
+        }
+    )
+    for key, (read, write) in story_texts(written).items():
+        template = templates.get(key)
+        if template is not None and fill(template, who) == read():
+            write(for_document(template, who))
+    for card in _cards(written):
+        # The pronouns the story uses of them, where their card says none.
+        card.gender = genders.get(card.id, card.gender)  # type: ignore[assignment]
+    return written
 
 
 def _cards(bundle: StoryBundle) -> list[Character]:

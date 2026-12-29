@@ -663,3 +663,73 @@ def test_a_placeholder_where_none_is_filled_is_noted_on_import_and_in_the_editor
     assert "“{John}'s farm”" in noted["## {John}'s farm"]
     _parsed, problems = check_plot_document(read_plot_document(EVERYWHERE).document)
     assert len([p for p in problems if "isn't filled in" in p.message]) == 5
+
+
+# --- a story saved as a plot file ---------------------------------------------------
+
+
+def as_plot_file(bundle) -> str:
+    from sealedlore.engine.plot_file import render_plot_markdown
+    from sealedlore.engine.story_plot import document_from_story
+
+    return render_plot_markdown(document_from_story(bundle, whole=True)).text
+
+
+def test_a_story_saved_as_a_plot_file_keeps_its_placeholders():
+    bundle = story(KNOCK)
+    bundle.story.world_bible = "A town the author has changed since."
+    text = as_plot_file(bundle)
+    assert "{Elena} hears a knock and drops {Elena:their} cup." in text
+    assert "whether {Elena} has shut {Elena:their} door" in text
+    assert "changed since" in text
+    # The story itself reads as it did.
+    assert bundle.story.plot.facts[0].meaning == "whether Elena has shut her door"
+    again = story(text)
+    swap(again, "Elena Ruiz", Character(name="Tom Reed", gender="male"))
+    assert again.story.plot.facts[0].meaning == "whether Tom has shut his door"
+
+
+@pytest.mark.parametrize("newcomer", ["Tom Reed", "The Wanderer", "John Ruiz", "Elena Voss"])
+def test_a_plot_file_of_a_swapped_story_reads_as_the_story_does(newcomer):
+    bundle = story(PLACEHOLDERS.replace("# Characters", "# Characters\n## Sam Ruiz\nA guard.\n"))
+    swap(bundle, "Elena Ruiz", Character(name=newcomer))
+    text = as_plot_file(bundle)
+    again = story(text)
+    reads = said(bundle)
+    for key in ("world", "opening", "starting scene: situation"):
+        assert said(again).get(key) == reads.get(key), key
+    # Its placeholders are the newcomer's now, and go on to the next.
+    assert f"{{{newcomer}}} runs the clinic." in text and f"{{{newcomer}:They}} waits." in text
+    assert not placeholder_notes(text)
+    swap(again, newcomer, Character(name="Mara Quill", gender="female"))
+    assert "Mara Quill" in again.story.world_bible
+    assert newcomer not in again.story.world_bible
+
+
+def placeholder_notes(text: str) -> list[str]:
+    problems = parse_plot_markdown(text, fallback_title="T").problems
+    return [p.message for p in problems if "names nobody" in p.message]
+
+
+def test_a_story_opened_in_the_plot_editor_and_changed_there_is_filled_again(tmp_path, estimator):
+    from sealedlore.engine.story_plot import document_from_story
+
+    session = session_of(story(KNOCK), tmp_path, estimator)
+    swap(session.bundle, "Elena Ruiz", Character(name="Tom Reed", gender="male"))
+    before = document_from_story(session.bundle, whole=True)
+    document = before.model_copy(deep=True)
+    document.world = "{Tom Reed} is the only doctor, and {Tom:they} knows it. John too."
+    session.set_story_document(document, before=before)
+    assert session.story.world_bible == "Tom Reed is the only doctor, and he knows it. John too."
+    assert tell(session) == TOMS
+    swap(session.bundle, "Tom Reed", Character(name="Mara Voss", gender="female"))
+    assert session.story.world_bible == "Mara Voss is the only doctor, and she knows it. John too."
+    assert tell(session) == MARAS
+
+
+def test_a_plots_writer_is_shown_the_story_as_it_reads():
+    from sealedlore.engine.story_plot import document_from_story
+
+    bundle = story(KNOCK)
+    for shown in (document_from_story(bundle), document_from_story(bundle, for_model=True)):
+        assert "{Elena" not in shown.model_dump_json()

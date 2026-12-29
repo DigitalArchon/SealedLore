@@ -36,6 +36,7 @@ from sealedlore.engine.placeholders import Names
 from sealedlore.engine.plot_file import UNNAMED, render_plot_markdown
 from sealedlore.engine.plot_md import _ALL_FIELDS, _key, _norm, parse_plot_markdown
 from sealedlore.engine.start_reach import without_start_places
+from sealedlore.engine.swap import as_written
 from sealedlore.ids import new_id
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef
@@ -339,9 +340,12 @@ def document_from_story(
     `for_model`: for a model writing the plot: lore that is switched off is
     left out, and a card's personality joins its description. `whole`: for
     the editor, the setup as a new playthrough of it has it: the cards'
-    pictures and the background, and whoever a "play one of these" set aside
-    back among the cast.
+    pictures and the background, whoever a "play one of these" set aside
+    back among the cast, and each text written with placeholders for a part
+    (engine/part_words.py) with its placeholders.
     """
+    if whole:
+        bundle = as_written(bundle)
     story = bundle.story
     setup = story.setup
     # A story whose starting scene was never set began where it is now.

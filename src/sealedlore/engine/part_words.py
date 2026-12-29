@@ -19,6 +19,7 @@ sentence, and the one before it, name nobody else it could be. Pure."""
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -367,6 +368,30 @@ def by_first_names(text: str, players: Sequence[Player]) -> str:
         return found_mark(player.original, key, player.how(key)) or match.group(0)
 
     return PLACEHOLDER.sub(one, text)
+
+
+def for_document(template: str, players: Sequence[Player]) -> str:
+    """`template` as a plot file made of the story writes it, which reads as
+    the story does: each placeholder by the name of whoever has the part now
+    (the file knows no other), in plain words where that name is another's
+    too, and each name a swap found, plain."""
+    if "{" not in template:
+        return template
+    lookup = by_key(players)
+    held = Counter(key.casefold() for player in players for key in keys_of(player.now()))
+
+    def one(match: re.Match) -> str:
+        key, role = match.group(4), match.group(5)
+        player = lookup.get(key.strip().casefold()) if key is not None else None
+        if key is not None and (player is None or not player.keys_now()):
+            return match.group(0)
+        said = fill(match.group(0), players)
+        name = player.name.strip() if role else said
+        if key is None or held[name.casefold()] != 1 or set(name) & set("{}:\n"):
+            return said
+        return "{" + name + (f":{role}" if role else "") + "}"
+
+    return TOKEN.sub(one, template)
 
 
 def as_named_now(template: str, players: Sequence[Player]) -> str:
