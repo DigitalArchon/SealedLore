@@ -1195,7 +1195,11 @@ class StorySession(
         history_nodes: Sequence[Node] | None = None,
         lore: Sequence[LoreEntry] | None = None,
         recall: Sequence[RecallItem] = (),
+        path: Sequence[Node] | None = None,
     ) -> AssembledPrompt:
+        """The prompt for `turn` after `history_nodes`. `path`: how far the
+        story had come (`_as_of`), for a passage written again; the end of
+        the story for one that comes next."""
         # Only the summaries that match this path are sent, and only the nodes
         # they don't already cover. On a branch that forks below the summarised
         # line nothing matches, so the prose goes verbatim instead.
@@ -1218,7 +1222,7 @@ class StorySession(
             # Assembling must never block on the network — the inspector calls
             # this on the GUI thread — so an unqualified assemble previews the
             # offline selection rather than embedding a query.
-            lore = self.retrieve(turn, nodes, allow_network=False).entries
+            lore = self.retrieve(turn, nodes, allow_network=False, path=path).entries
         plot = self.plot_in_play()
         if plot is not None and not turn.story_time:
             turn = replace(
@@ -1229,15 +1233,15 @@ class StorySession(
             )
         prompt = assemble_prompt(
             story=self.story,
-            cast=self.visible_cast(),
+            cast=self.visible_cast(path),
             history_nodes=split.verbatim,
             turn=turn,
             summaries=split.summaries,
             lore=lore,
             recall=recall,
-            standing_lore=self.lore_layout().standing,
-            supporting=self.supporting_for(turn.user_text, nodes),
-            on_file=self.visible_supporting(),
+            standing_lore=self.lore_layout(path=path).standing,
+            supporting=self.supporting_for(turn.user_text, nodes, path=path),
+            on_file=self.visible_supporting(path),
             scene_log=log_on_path(self.story.scene_log, nodes),
             estimator=self.estimator,
             options=self.assembly_options(),
@@ -1254,14 +1258,16 @@ class StorySession(
         *,
         allow_network: bool = True,
         trigger: Sequence[str] = NEW_TURN,
+        path: Sequence[Node] | None = None,
     ) -> RetrievalReport:
-        """Choose this turn's lore, semantically when possible.
+        """Choose this turn's lore, semantically when possible. `path`: as
+        `assemble`'s.
 
         A missing or failing embeddings endpoint is not an error: §7 says fall
         back to keywords silently and show an indicator, so the report carries
         the reason and the caller decides how loudly to say it.
         """
-        named = self._layout_named()
+        named = self._layout_named(path=path)
         layout = self._fit_layout(named)  # as `lore_layout`
         query = query_text(turn.user_text, history, turns=self.config.lore_query_turns)
         report = self._chosen_lore(layout, turn, history, query, allow_network, trigger)
@@ -1320,15 +1326,20 @@ class StorySession(
         )
         return self.config.lore_cap(budget)
 
-    def lore_layout(self, budget: int | None = None) -> LoreLayout:
+    def lore_layout(
+        self, budget: int | None = None, *, path: Sequence[Node] | None = None
+    ) -> LoreLayout:
         """Whether the lorebook goes whole into the system block or is selected from.
         `budget`: another than the story's (a private scene's model has its own).
+        `path`: the lore the models may see at its end, not the story's.
         The standing entries as sent: condensed where always-on lore is more
         than the lore budget holds (engine/session_lore_condense.py)."""
-        return self._fit_layout(self._layout_named(budget), budget)
+        return self._fit_layout(self._layout_named(budget, path), budget)
 
-    def _layout_named(self, budget: int | None = None) -> LoreLayout:
-        layout = self._layout_raw(budget)
+    def _layout_named(
+        self, budget: int | None = None, path: Sequence[Node] | None = None
+    ) -> LoreLayout:
+        layout = self._layout_raw(budget, path)
         # The names in before anything reads them: a keyword "{{user}}'s farm"
         # matches the turn that names the farm, and what is sent reads so.
         names = self.placeholder_names()
@@ -1338,17 +1349,19 @@ class StorySession(
             selectable=tuple(names.entries(layout.selectable)),
         )
 
-    def _layout_raw(self, budget: int | None = None) -> LoreLayout:
+    def _layout_raw(
+        self, budget: int | None = None, path: Sequence[Node] | None = None
+    ) -> LoreLayout:
         if self.fires_like_tavern:
             # SillyTavern fires a lorebook per turn, however small it is.
-            return self.tavern_layout()
+            return self.tavern_layout(path)
         if budget is None and self.in_private:
             # As the scene's own prompt lays it out (`private_assemble`): by
             # the story's budget, a lorebook that went whole into the story's
             # prompt but not the scene's was chosen from by nobody there.
             budget = self.config.private_budget
         return lore_layout(
-            self.visible_lore(),
+            self.visible_lore(path),
             budget=budget or self.story.defaults.context_token_budget,
             share=self.config.lore_whole_share,
             count_tokens=self._count_lore_tokens,
@@ -1888,14 +1901,20 @@ class StorySession(
         return turn.user_text
 
     def _retrieve_for_turn(
-        self, turn: TurnRequest, history: Sequence[Node], *, trigger: Sequence[str] = NEW_TURN
+        self,
+        turn: TurnRequest,
+        history: Sequence[Node],
+        *,
+        trigger: Sequence[str] = NEW_TURN,
+        path: Sequence[Node] | None = None,
     ) -> tuple[LoreEntry, ...]:
         """Retrieve for a turn about to be sent, and keep the report for the UI.
-        `trigger`: the kind of turn, for lore fired as SillyTavern fires it."""
+        `trigger`: the kind of turn, for lore fired as SillyTavern fires it.
+        `path`: as `assemble`'s."""
         if self.story.chat:  # a simple chat has no lore
             self.last_retrieval = None
             return ()
-        report = self.retrieve(turn, history, trigger=trigger)
+        report = self.retrieve(turn, history, trigger=trigger, path=path)
         self._tavern_pending = None
         if tuple(trigger) == NEW_TURN:
             self.record_tavern(turn, report)
@@ -2646,9 +2665,12 @@ class StorySession(
             for text in self._adopt_at_turn():
                 yield SessionNotice(text)
             yield from self.archive_if_due(turn, history)
-            lore = self._retrieve_for_turn(turn, history, trigger=RETAKE)
+            as_of = self._as_of(user_node, previous)
+            lore = self._retrieve_for_turn(turn, history, trigger=RETAKE, path=as_of)
             recall = self._recall_for_turn(self._recall_query(turn, history), history)
-            prompt = self.assemble(turn, history_nodes=history, lore=lore, recall=recall)
+            prompt = self.assemble(
+                turn, history_nodes=history, lore=lore, recall=recall, path=as_of
+            )
             yield from self._generate(prompt, turn, parent=user_node)
         finally:
             if self.story.active_leaf_id == standing:
@@ -2690,6 +2712,14 @@ class StorySession(
         self.start_background_merge()
         self.start_condensing()
         self.start_lore_vectors()
+
+    def _as_of(self, user_node: Node, passage: Node | None) -> list[Node]:
+        """How far the story had come when `passage`, being written again,
+        was written: whom the plot had brought in by its end, and which lore
+        the author had named. Read from the end of the story, a passage far
+        back was given people and secrets it only comes to later. For the
+        latest passage that is the end of the story."""
+        return self._path_to((passage or user_node).id)
 
     def _round_owed(self, user_node: Node, history: Sequence[Node]) -> bool:
         """Whether another take of this turn's passage asks the characters
@@ -2949,9 +2979,12 @@ class StorySession(
                 provider, model = self.private_provider, span.model
             else:
                 turn = self._directed(turn, user_node.meta.direction, [*history, user_node])
-                lore = self._retrieve_for_turn(turn, history, trigger=RETAKE)
+                as_of = self._as_of(user_node, original)
+                lore = self._retrieve_for_turn(turn, history, trigger=RETAKE, path=as_of)
                 recall = self._recall_for_turn(self._recall_query(turn, history), history)
-                prompt = self.assemble(turn, history_nodes=history, lore=lore, recall=recall)
+                prompt = self.assemble(
+                    turn, history_nodes=history, lore=lore, recall=recall, path=as_of
+                )
                 provider, model = None, None
             reminder = prompt.section(SECTION_REMINDER)
             request = revise_request(
@@ -3034,9 +3067,12 @@ class StorySession(
             else:
                 turn = self._directed(turn, user_node.meta.direction, [*history, user_node])
                 turn = yield from self._answered_first(turn, user_node, history)
-                lore = self._retrieve_for_turn(turn, history, trigger=RETAKE)
+                as_of = self._as_of(user_node, carrier)
+                lore = self._retrieve_for_turn(turn, history, trigger=RETAKE, path=as_of)
                 recall = self._recall_for_turn(self._recall_query(turn, history), history)
-                prompt = self.assemble(turn, history_nodes=history, lore=lore, recall=recall)
+                prompt = self.assemble(
+                    turn, history_nodes=history, lore=lore, recall=recall, path=as_of
+                )
                 yield from self._generate(prompt, turn, parent=user_node)
         finally:
             index = index_nodes(self.nodes)
@@ -3978,20 +4014,24 @@ class StorySession(
     def character_suggestions(self) -> list[CharacterSuggestion]:
         return self.bundle.supporting.suggestions
 
-    def supporting_for(self, text: str, history: Sequence[Node]) -> list[Character]:
-        """Supporting cards for this turn's tail — no network, ever.
+    def supporting_for(
+        self, text: str, history: Sequence[Node], *, path: Sequence[Node] | None = None
+    ) -> list[Character]:
+        """Supporting cards for this turn's tail — no network, ever. `path`:
+        as `assemble`'s.
 
         Those named in this turn or the recent ones, and everyone the scene
         says is here: someone standing in the room belongs in the prompt
         whether or not the last ten passages happened to say their name.
         """
-        if not self.visible_supporting():
+        visible = self.visible_supporting(path)
+        if not visible:
             return []
         query = query_text(text, history, turns=self.config.supporting_recall_turns)
-        cards = mentioned(self.visible_supporting(), query, limit=self.config.supporting_limit)
+        cards = mentioned(visible, query, limit=self.config.supporting_limit)
         here = [
             card
-            for card in self.visible_supporting()
+            for card in visible
             if card not in cards
             and any(same_person(name, card) for name in self.story.scene.present_others)
         ]

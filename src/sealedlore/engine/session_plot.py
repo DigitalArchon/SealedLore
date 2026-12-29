@@ -304,25 +304,25 @@ class PlotRuntime:
                 found.add(place.name)
         return found
 
-    def visible_supporting(self) -> list[Character]:
-        hidden = self.hidden_ids(pending=True)
+    def visible_supporting(self, path: Sequence[Node] | None = None) -> list[Character]:
+        hidden = self.hidden_ids(path, pending=True)
         return [c for c in self.supporting if c.id not in hidden] if hidden else self.supporting
 
-    def visible_lore(self) -> list[LoreEntry]:
-        hidden = self.hidden_ids() | self.held_back_ids()
+    def visible_lore(self, path: Sequence[Node] | None = None) -> list[LoreEntry]:
+        hidden = self.hidden_ids(path) | self.held_back_ids(path)
         return [e for e in self.bundle.lore if e.id not in hidden] if hidden else self.bundle.lore
 
     def held_back_ids(self, path: Sequence[Node] | None = None) -> set[str]:
         """Lore marked "until mentioned" that the author hasn't named on this
         path yet. Not the plot's, but kept from the models the same way.
 
-        Read from `path()`, so a mention inside a private scene reveals
-        nothing, there or after: that it was named would be scene text."""
+        A mention inside a private scene reveals nothing, there or after:
+        that it was named would be scene text."""
         # Named by a title or keyword as it reads with the names in
         # ("{{user}}'s farm" is named by "Rowan's farm").
         names = self.placeholder_names()
         lore = [names.entry(e) if e.until_mentioned else e for e in self.bundle.lore]
-        return held_back(lore, self.path() if path is None else path)
+        return held_back(lore, self.path() if path is None else self.model_nodes(path))
 
     @property
     def plot_model(self) -> str:

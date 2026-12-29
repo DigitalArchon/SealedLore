@@ -90,10 +90,10 @@ class TavernRuntime:
             # as one written in SealedLore does, and the story goes on.
             return fire_entry(**own, raw=None)
 
-    def tavern_layout(self) -> LoreLayout:
+    def tavern_layout(self, path: Sequence[Node] | None = None) -> LoreLayout:
         """Standing: the constant entries nothing can stop, cached with the
-        world; the rest fire each turn."""
-        live = [entry for entry in self.visible_lore() if entry.enabled]
+        world; the rest fire each turn. `path`: as `lore_layout`."""
+        live = [entry for entry in self.visible_lore(path) if entry.enabled]
         standing_ids = {f.id for f in self._fire_entries(live) if f.standing}
         total = sum(self._count_lore_tokens(render_entry(entry)) for entry in live)
         return LoreLayout(

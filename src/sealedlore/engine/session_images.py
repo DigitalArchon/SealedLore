@@ -198,14 +198,14 @@ class ImageRuntime:
         present_names = {name.lower() for name in scene.present_others}
         looks = looks_at(path)
         uses: list[tuple[RefUse, bool]] = []
-        for character in [*self.visible_cast(path), *self.visible_supporting()]:
+        for character in [*self.visible_cast(path), *self.visible_supporting(path)]:
             present = character.id in present_ids or character.name.lower() in present_names
             now = looks.get(character.id)
             refs = sorted(character.reference_images, key=lambda ref: ref.id != now)
             for ref in refs:
                 use = _use("character", character.id, character.name, ref, now=ref.id == now)
                 uses.append((use, present))
-        for entry in self.visible_lore():
+        for entry in self.visible_lore(path):
             if entry.enabled:
                 for ref in entry.reference_images:
                     uses.append((_use("lore", entry.id, entry.title, ref), False))
@@ -338,6 +338,7 @@ class ImageRuntime:
                     self._question_as_turn(direction or (path[-1].content if path else "")),
                     path,
                     allow_network=False,
+                    path=path,
                 ).entries
             prompt = assemble_question(
                 story=self.story,
@@ -347,10 +348,10 @@ class ImageRuntime:
                 summaries=summaries,
                 lore=lore,
                 standing_lore=self.lore_layout(
-                    self.config.private_budget if span is not None else None
+                    self.config.private_budget if span is not None else None, path=path
                 ).standing,
-                supporting=self.supporting_for(path[-1].content if path else "", path),
-                on_file=self.visible_supporting(),
+                supporting=self.supporting_for(path[-1].content if path else "", path, path=path),
+                on_file=self.visible_supporting(path),
                 scene_log=log_on_path(self.story.scene_log, path),
                 estimator=self.estimator,
                 # Without the storyteller's notes: nothing in them is to be

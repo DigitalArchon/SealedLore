@@ -23,6 +23,7 @@ from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.engine.retrieval import fitted_entry
 from sealedlore.engine.session import SessionNotice, StorySession, TurnRequest
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.models.character import Character
 from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.image import ImageRef
 from sealedlore.models.lore import LoreEntry
@@ -73,6 +74,8 @@ The gate.
 
 Ada stands before the gate.
 """
+# Bram comes only when he is called for, or the author brings him in.
+CALLED = GATE.replace("- pacing: any time\n", "- pacing: any time\n- trigger: Ada calls out.\n")
 COMES = "Bram comes out of the gatehouse with a lantern"
 
 
@@ -445,6 +448,65 @@ def test_what_had_come_back_when_the_reads_are_stopped_is_on_record(tmp_path: Pa
     passage = session.full_path()[-1]
     assert passage.meta.chronicle is None
     assert passage.meta.lore_picks == [session.bundle.lore[0].id]
+
+
+# --- an older passage written again knows no more than it did (finding 4) ---------------
+
+
+@pytest.mark.parametrize("way", ["regenerated", "changed", "pictured"])
+@pytest.mark.parametrize("whole", [True, False])
+def test_an_older_passage_written_again_is_not_told_what_comes_later(
+    tmp_path: Path, way: str, whole: bool
+):
+    share = {} if whole else {"lore_whole_share": 0.0}
+    session, provider, _ = gate(tmp_path, plot=CALLED, **share)
+    well = LoreEntry(
+        title="The old well",
+        content="SOMETHING-LIVES-IN-IT",
+        keywords=["well"],
+        until_mentioned=True,
+        always_on=True,
+    )
+    session.bundle.lore.append(well)
+    keeper = Character(name="Old Marta", full_description="MARTA-IS-A-SPY", plot_hidden=True)
+    session.supporting.append(keeper)
+
+    def told(sent: str) -> list[bool]:
+        """Bram's card, the well, and old Marta by name."""
+        return ["A gatekeeper with a lantern." in sent, "SOMETHING" in sent, "Marta" in sent]
+
+    say(session, "I walk up the road.")
+    first, [as_sent] = session.full_path()[-1], provider.sent_to("m-story")
+    assert told(as_sent) == [False, False, False]
+    say(session, "I wait.")
+    session.bring_in(session.cast[1].id)
+    session.bring_in(keeper.id)
+    say(session, "I look down the well.")
+    say(session, "I ask old Marta about it.")
+    assert told(provider.sent_to("m-story")[-1]) == [True, True, True]
+
+    if way == "regenerated":
+        list(session.regenerate(first.id))
+        assert provider.sent_to("m-story")[-1] == as_sent
+    elif way == "changed":
+        list(session.revise_passage(first.id, "Say more of the wind."))
+        assert provider.sent_to("m-story")[-1].startswith(as_sent)
+    else:
+        session.config.image_prompt_model = "m-pictures"
+        with pytest.raises(ValueError):
+            session.write_image_prompt("the moment", anchor_id=first.id)
+        assert told(provider.sent_to("m-pictures")[-1]) == [False, False, False]
+    # And the story goes on knowing what it knew.
+    say(session, "I ask old Marta again.")
+    assert told(provider.sent_to("m-story")[-1]) == [True, True, True]
+
+
+def test_the_latest_passage_written_again_knows_whom_the_author_just_brought_in(tmp_path: Path):
+    session, provider, _ = gate(tmp_path, plot=CALLED)
+    say(session, "I walk up the road.")
+    session.bring_in(session.cast[1].id)
+    list(session.regenerate())
+    assert "A gatekeeper with a lantern." in provider.sent_to("m-story")[-1]
 
 
 # --- a long entry cut to the room it has -----------------------------------------------
