@@ -28,7 +28,7 @@ from sealedlore.engine.usage import usage_report
 from sealedlore.models.character import Character
 from sealedlore.models.config import Config
 from sealedlore.models.image import GeneratedImage, ImageRef
-from sealedlore.models.node import Node, Usage
+from sealedlore.models.lore import LoreEntry, TavernEntry
 from sealedlore.models.plot import EventDef, Plot
 from sealedlore.models.story import BUDGET_MOST, Story, StoryDefaults
 from sealedlore.models.tavern import CardAsset, TavernFields
@@ -690,13 +690,14 @@ def test_a_card_and_a_lorebook_go_out_as_json_any_program_reads(tmp_path: Path):
 
 def test_the_apps_own_files_keep_such_a_number_and_load_again(tmp_path: Path):
     """Its own files are read by Python, which takes the words back: written
-    as null there, a cost that is no number would be a story that can't load."""
-    node = Node(kind="assistant", speaker_id="__narrator__", content="The road is empty.")
-    node.meta.usage = Usage(prompt_tokens=5, cost=float("inf"))
-    story = Story(title="Doomsville", active_leaf_id=node.id)
-    save_story_bundle(StoryBundle(story=story, nodes=[node]), root=tmp_path)
+    as null there, a setting an entry came with would be another. (A cost that
+    is no number is none at all: `Usage` reads it as 0.)"""
+    story = Story(title="Doomsville")
+    came = TavernEntry(fields={"depth": float("inf")})
+    entry = LoreEntry(title="The farm", content="Snowed in.", tavern=came)
+    save_story_bundle(StoryBundle(story=story, lore=[entry]), root=tmp_path)
     loaded = load_story_bundle(story.id, root=tmp_path)
-    assert loaded.nodes[0].meta.usage.cost == float("inf")
+    assert loaded.lore[0].tavern.fields == came.fields == {"depth": float("inf")}
     assert json_for_others({"a": float("nan"), "b": [float("inf"), 1.5]}) == (
         '{"a": null, "b": [null, 1.5]}'
     )
