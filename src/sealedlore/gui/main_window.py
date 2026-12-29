@@ -2811,8 +2811,15 @@ class MainWindow(
         ]
 
     def save_story(self) -> None:
-        if self.session is not None:
-            self.session.save()
+        session = self.session
+        if session is not None and self._story_in_use(session):
+            # A thread has the story (a turn being played, a dialog's call):
+            # it is saved once that is done. Saved here beside it, a
+            # memory-only scene's first turn, attached between this save's
+            # look at the story and its writing of it, went to the disk.
+            self._wait_for_story(session, "save")
+        elif session is not None:
+            session.save()
         self._save_config()
         self.stories.refresh(selected_id=self.session.story.id if self.session else None)
 
@@ -5139,7 +5146,10 @@ class MainWindow(
         elif self.session is not None and self.session.story.defaults.own_model(role):
             # A route goes with its model, here this story's own.
             self.session.story.defaults.model_routes[role] = route
-            self.session.save()
+            if self._story_in_use():
+                self._wait_for_story(self.session, "save")  # as `save_story`
+            else:
+                self.session.save()
         else:
             self.config.model_routes[role] = route
             self._save_config()

@@ -1607,39 +1607,56 @@ class PrivateRuntime:
         summary; a branch rewritten from it; a scene begun after one ended
         with no summary) hangs from the nearest message above them that is
         written, as do the leaf and a scene's start: the path as it stands,
-        so a take swapped in under the scene's start since is the one saved."""
-        memory = {span.id: span for span in self.story.private_spans if span.keep == "memory"}
-        doomed = (
-            {node.id for node in self.nodes if node.meta.private_span in memory}
-            if memory
-            else set()
-        )
-        private_asides = any(a.private_span in memory for a in self.bundle.asides)
-        condensed = any(span.scene_summary for span in memory.values())
-        if not doomed and not private_asides and not condensed:
-            return self.bundle
+        so a take swapped in under the scene's start since is the one saved.
+
+        Worked out from one look at the story's lists, and what is handed
+        back holds nothing that can change afterwards while a memory-only
+        scene is open: the lists are written a moment later, and a turn of
+        the scene attached in between (a save from the window's thread while
+        the job's thread plays the scene's first turn) went to nodes.json in
+        clear, then to nodes.json.bak, where it stayed after the scene."""
         bundle = self.bundle
+        story = bundle.story
+        memory = {span.id: span for span in story.private_spans if span.keep == "memory"}
+        listed = list(bundle.nodes)
+        asides = list(bundle.asides)
+        doomed = (
+            {node.id for node in listed if node.meta.private_span in memory} if memory else set()
+        )
+        private_asides = any(a.private_span in memory for a in asides)
+        condensed = any(span.scene_summary for span in memory.values())
+        # While one is open anything may join it before the lists are written.
+        open_now = any(span.status == "open" for span in memory.values())
+        if not doomed and not private_asides and not condensed and not open_now:
+            return self.bundle
+        known = {node.id for node in listed}
         index = {node.id: node for node in bundle.nodes}
+
+        def unwritten(node_id: str | None) -> bool:
+            """A memory-only scene's message, or one attached since the look
+            (it isn't in what is written, whoever's it is)."""
+            return node_id in doomed or (node_id not in known and node_id in index)
 
         def kept_above(node_id: str | None) -> str | None:
             """`node_id`, or its nearest ancestor that is written."""
             seen: set[str] = set()
-            while node_id is not None and node_id in doomed and node_id not in seen:
+            while node_id is not None and unwritten(node_id) and node_id not in seen:
                 seen.add(node_id)
-                node_id = index[node_id].parent_id
-            return None if node_id in doomed else node_id
+                above = index.get(node_id)
+                node_id = above.parent_id if above is not None else None
+            return None if unwritten(node_id) else node_id
 
         moved = {
             node.id: kept_above(node.parent_id)
-            for node in bundle.nodes
-            if node.id not in doomed and node.parent_id in doomed
+            for node in listed
+            if node.id not in doomed and unwritten(node.parent_id)
         }
         nodes: list[Node] = []
-        for node in bundle.nodes:
+        for node in listed:
             if node.id in doomed:
                 continue
             changed: dict[str, Any] = {}
-            children = [child for child in node.children if child not in doomed]
+            children = [child for child in list(node.children) if not unwritten(child)]
             children += [
                 child
                 for child, parent in moved.items()
@@ -1650,20 +1667,22 @@ class PrivateRuntime:
             if node.id in moved:
                 changed["parent_id"] = moved[node.id]
             nodes.append(node.model_copy(update=changed) if changed else node)
-        story = bundle.story
         story_update: dict[str, Any] = {}
-        if story.active_leaf_id in doomed:
+        if unwritten(story.active_leaf_id):
             # Whether its scene is still open or was closed with the messages
             # left in memory: a leaf that isn't in the file can't be opened.
             story_update["active_leaf_id"] = kept_above(story.active_leaf_id)
-        kept_log = [entry for entry in story.scene_log if entry.closed_at_node_id not in doomed]
-        if len(kept_log) != len(story.scene_log):
+        log = list(story.scene_log)
+        kept_log = [entry for entry in log if not unwritten(entry.closed_at_node_id)]
+        if len(kept_log) != len(log) or open_now:
             story_update["scene_log"] = kept_log
         spans: list[PrivateSpan] = []
-        for span in story.private_spans:
-            update = self._span_as_saved(span, memory, doomed, kept_above)
+        for span in list(story.private_spans):
+            update = self._span_as_saved(span, memory, unwritten, kept_above)
             spans.append(span.model_copy(update=update) if update else span)
-        if any(saved is not span for saved, span in zip(spans, story.private_spans, strict=True)):
+        if open_now or any(
+            saved is not span for saved, span in zip(spans, story.private_spans, strict=False)
+        ):
             story_update["private_spans"] = spans
         if story_update:
             story = story.model_copy(update=story_update)
@@ -1676,9 +1695,9 @@ class PrivateRuntime:
                 # one above that is written.
                 "asides": [
                     a.model_copy(update={"anchor_node_id": kept_above(a.anchor_node_id)})
-                    if a.anchor_node_id in doomed
+                    if unwritten(a.anchor_node_id)
                     else a
-                    for a in bundle.asides
+                    for a in asides
                     if a.private_span not in memory
                 ],
             }
@@ -1686,15 +1705,19 @@ class PrivateRuntime:
 
     @staticmethod
     def _span_as_saved(
-        span: PrivateSpan, memory: dict[str, PrivateSpan], doomed: set[str], kept_above
+        span: PrivateSpan, memory: dict[str, PrivateSpan], unwritten, kept_above
     ) -> dict[str, Any]:
         """What changes in a span as it is written: a memory span's rolling
         summary goes (it is scene text), and a start among messages that
-        aren't written moves to the nearest one above them that is."""
+        aren't written moves to the nearest one above them that is. An open
+        memory span is always written as a copy of itself: its summary may
+        be made between this look and the write."""
         update: dict[str, Any] = {}
-        if span.id in memory and (span.scene_summary or span.scene_summary_through):
+        if span.id in memory and (
+            span.status == "open" or span.scene_summary or span.scene_summary_through
+        ):
             update.update(scene_summary=None, scene_summary_through=None, scene_summary_of=None)
-        if span.start_parent_id in doomed:
+        if unwritten(span.start_parent_id):
             update["start_parent_id"] = kept_above(span.start_parent_id)
         return update
 
