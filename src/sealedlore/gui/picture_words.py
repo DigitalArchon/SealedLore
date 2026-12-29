@@ -24,3 +24,5 @@ FROM_WORDS = "From words:"
 SENDS_PICTURE = "Sends this picture:"
 # What a dialog says goes with its prompt.
 WORDS_ONLY = "Sent with the prompt: no picture, only the words."
+# Write prompt, once the private scene it was opened in has ended below it.
+SCENE_OVER = "The private scene this was opened in has ended: close this and open it again."

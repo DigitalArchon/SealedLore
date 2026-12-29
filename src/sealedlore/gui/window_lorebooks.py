@@ -759,7 +759,9 @@ class LorebooksWindow:
         if session is None or self.in_chat:
             return
         hidden = set() if self.config.show_plot_spoilers else session.hidden_ids()
-        entries = [e for e in session.bundle.lore if e.id not in hidden]
+        # {{char}} as whoever it means here: another story has another.
+        names = session.placeholder_names()
+        entries = [names.whose_it_is(e) for e in session.bundle.lore if e.id not in hidden]
         if not entries:
             self.statusBar().showMessage("The story has no lore to keep.", 6000)
             return

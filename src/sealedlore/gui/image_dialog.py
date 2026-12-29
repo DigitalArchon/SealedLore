@@ -68,7 +68,7 @@ from sealedlore.gui.picture_style import (
     WRITER_CHOOSES_TIP,
     PictureStyleField,
 )
-from sealedlore.gui.picture_words import WORDS_ONLY
+from sealedlore.gui.picture_words import SCENE_OVER, WORDS_ONLY
 from sealedlore.gui.plain_text import literal, plain_tip
 from sealedlore.gui.ref_images import (
     PICTURE_FILTER,
@@ -157,6 +157,8 @@ class ImageDialog(QDialog):
         self.setMinimumWidth(720)
         size_to_screen(self, 0.55, 0.88)
         self.session = session
+        # The private scene this is opened in: what is typed here is its.
+        self._scene = session.open_span
         # The references' thumbnails, each read once while the dialog lives,
         # a few a tick (a list made again as they change read them all).
         self._thumbs = Thumbs(lambda: session.pictures, lambda: None, self, shape=FIT)
@@ -766,6 +768,9 @@ class ImageDialog(QDialog):
     def _write(self) -> None:
         if self._worker is not None:
             return
+        if self.session.open_span is not self._scene:
+            self._show_status(SCENE_OVER)  # never to the story's own model
+            return
         direction = self.direction.toPlainText().strip()
         fixed = list(self._refs) if self._refs_edited else None
         max_refs = self._max_refs()
@@ -1018,11 +1023,9 @@ class ImageDialog(QDialog):
             ),
             direction=self.direction.toPlainText().strip(),
             listed_price=info.price(size) if info is not None else None,
-            private_span=self.session.open_span.id if self.session.in_private else None,
+            private_span=self._scene.id if self._scene is not None else None,
             # A memory-only scene's direction describes the scene: not written down.
-            direction_kept=not (
-                self.session.in_private and self.session.open_span.keep == "memory"
-            ),
+            direction_kept=not (self._scene is not None and self._scene.keep == "memory"),
             card_id=card_id,
             card_first=card_first,
             card_caption=card_caption,

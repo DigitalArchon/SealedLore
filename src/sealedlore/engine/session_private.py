@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlparse
@@ -103,6 +103,13 @@ HANDOFF_MAX_TOKENS = 6000
 # rolled into `span.scene_summary` until the prompt is at or below the target.
 PRIVATE_CONDENSE_AT = 0.9
 PRIVATE_CONDENSE_TARGET = 0.6
+# The most of the budget one condensing request takes of the scene's messages: a
+# scene whose condensed part no longer stands (a message of it edited) is all
+# to be condensed again, and in one request it was more than the model takes.
+PRIVATE_CONDENSE_MOST = 0.5
+# And how many are made before one turn; what is left falls out of its window,
+# and the next turn goes on from there.
+PRIVATE_CONDENSE_ROUNDS = 12
 PRIVATE_CONDENSE_MAX_TOKENS = 4000
 PRIVATE_CONDENSE_WORDS = 600
 # How the condensed part reads where it stands in the history.
@@ -317,7 +324,7 @@ class PrivateRuntime:
                     if not waiting[0]:
                         # Let go of by a Stop: what it found isn't used.
                         tee.stopped = None
-                        if self.tee_block == attesting:
+                        if self.private_tee is tee and self.tee_block == attesting:
                             self.tee_block = None
                         self.tee_attesting = False
 
@@ -827,6 +834,19 @@ class PrivateRuntime:
                     node.id == self.story.active_leaf_id for node in self.nodes
                 ):
                     self.story.active_leaf_id = span.start_parent_id
+            elif span.status == "open" and span.scene_summary and span.scene_summary_of is None:
+                # Condensed by a version that didn't record what it was written
+                # from: what those messages say now is the best there is.
+                # Thrown away instead, a long scene had to be condensed again
+                # from its first message.
+                with suppress(KeyError, ValueError):
+                    span.scene_summary_of = _as_condensed(
+                        self._scene_through(span, span.scene_summary_through or "")
+                    )
+
+    def _scene_through(self, span: PrivateSpan, node_id: str) -> list[Node]:
+        """The scene's own messages down to this one."""
+        return [n for n in path_to(self.nodes, node_id) if n.meta.private_span == span.id]
 
     def _refuse_in_private(self, what: str) -> None:
         """For calls that would send the story to another model."""
@@ -1010,7 +1030,7 @@ class PrivateRuntime:
         private budget, the oldest whole exchanges are condensed, on the
         private model, until the prompt is at or below the target."""
         budget = self.config.private_budget
-        for _round in range(4):
+        for _round in range(PRIVATE_CONDENSE_ROUNDS):
             prompt = self.private_assemble(turn, history, span)
             covered = set(self._condensed_ids(span, history))
             scene = [n for n in history if n.meta.private_span == span.id and n.id not in covered]
@@ -1029,7 +1049,9 @@ class PrivateRuntime:
 
     def _oldest_exchanges(self, scene: Sequence[Node], excess: int, model: str) -> list[Node]:
         """The oldest whole exchanges worth at least `excess` tokens, always
-        leaving the newest exchange as it is."""
+        leaving the newest exchange as it is; no more than one request can
+        hold (`PRIVATE_CONDENSE_MOST`), but at least one exchange."""
+        excess = min(excess, max(int(self.config.private_budget * PRIVATE_CONDENSE_MOST), 1))
         chunk: list[Node] = []
         taken = 0
         last_reply = max(
@@ -1055,7 +1077,9 @@ class PrivateRuntime:
         5.3 Flash spent its 2,000 on reasoning and a summary stopped
         mid-sentence, standing in for the messages it had lost): the scene
         stays as it was, and its oldest messages fall out of this turn's
-        window instead. Returns whether the summary was kept."""
+        window instead. Nor does a request that fails cost the turn, which
+        says for itself what is wrong if it can't be sent either. Returns
+        whether the summary was kept."""
         if self.private_provider is None:
             raise ValueError("the private scene has no model to condense with")
         self._tee_guard()
@@ -1069,7 +1093,16 @@ class PrivateRuntime:
             {"condense": True, "payload": self.private_provider.build_payload(request)},
             span,
         )
-        text, completed = self.private_provider.complete(request)
+        try:
+            text, completed = self.private_provider.complete(request)
+        except StreamCancelled:
+            raise
+        except ProviderError as exc:
+            yield self._kept_notice(
+                "The private scene outgrew the private model's context, and its oldest "
+                f"messages couldn't be condensed ({exc}): they fall out of this turn's window."
+            )
+            return False
         self._log_turn(
             "response",
             {"request_log_ref": log_ref, "text": text, "usage": completed.raw_usage},
@@ -1092,13 +1125,7 @@ class PrivateRuntime:
             return False
         span.scene_summary = text
         span.scene_summary_through = chunk[-1].id
-        span.scene_summary_of = _as_condensed(
-            [
-                node
-                for node in path_to(self.nodes, chunk[-1].id)
-                if node.meta.private_span == span.id
-            ]
-        )
+        span.scene_summary_of = _as_condensed(self._scene_through(span, chunk[-1].id))
         self.save()
         yield SessionNotice(
             f"The private scene outgrew the private model's context: its oldest "
@@ -1455,9 +1482,10 @@ class PrivateRuntime:
     def _scene_text_for_summary(self, span: PrivateSpan, nodes: Sequence[Node]) -> str:
         """The scene as the exit summary reads it: the condensed part, then
         the rest verbatim. A scene too long even for that is condensed
-        further first, so the summary request fits the private model."""
+        further first, as many times as it takes, so the summary request fits
+        the private model."""
         limit = int(self.config.private_budget * PRIVATE_CONDENSE_AT)
-        for _round in range(4):
+        while True:
             covered = set(self._condensed_ids(span, nodes))
             rest = [node for node in nodes if node.id not in covered]
             text = self._private_text(rest)
@@ -1475,7 +1503,6 @@ class PrivateRuntime:
                 pass
             if span.scene_summary_of == before:
                 return text  # not kept: the summary reads the scene as it is
-        return text
 
     def close_private(self, summary: str) -> Iterator:
         """End the scene with the author's approved summary.

@@ -56,7 +56,7 @@ from sealedlore.models.plot_file import (
 )
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
-from sealedlore.models.story import NotesBy, Story
+from sealedlore.models.story import NotesBy, Story, StorySetup
 from sealedlore.storage.image_meta import picture_kind
 from sealedlore.storage.images import IMAGES_DIR, REFS_DIR
 from sealedlore.storage.repository import StoryBundle
@@ -188,7 +188,9 @@ def entry_doc(entry: LoreEntry, *, pictures: bool = False) -> EntryDoc:
     )
 
 
-def _condition_doc(condition: Condition, plot: Plot, names: dict[str, str]) -> ConditionDoc:
+def _condition_doc(
+    condition: Condition, plot: Plot, names: dict[str, str], called: dict[str, str]
+) -> ConditionDoc:
     if condition.event_id is not None:
         event = plot.event(condition.event_id)
         return ConditionDoc(
@@ -200,7 +202,7 @@ def _condition_doc(condition: Condition, plot: Plot, names: dict[str, str]) -> C
         return ConditionDoc(
             kind=condition.place_test,
             negated=condition.op == "!=",
-            place=condition.place,
+            place=called.get(condition.place, condition.place),
             # Someone no longer in the story is named by their id, which the
             # importer then says it can't read: never the held character's
             # test in their place.
@@ -216,19 +218,24 @@ def _way(
     plot: Plot,
     names: dict[str, str],
     titles: dict[str, str],
+    called: dict[str, str],
 ) -> dict:
     return {
-        "requires": [_condition_doc(condition, plot, names) for condition in way.requires],
+        "requires": [_condition_doc(condition, plot, names, called) for condition in way.requires],
         "trigger": way.trigger,
         "tell": way.tell,
         "brings": [names.get(item_id, item_id) for item_id in way.brings],
         "reveals": [titles.get(item_id, item_id) for item_id in way.reveals],
-        "at": way.place or "",
+        "at": called.get(way.place, way.place) if way.place else "",
     }
 
 
 def event_doc(
-    event: EventDef, plot: Plot, names: dict[str, str], titles: dict[str, str]
+    event: EventDef,
+    plot: Plot,
+    names: dict[str, str],
+    titles: dict[str, str],
+    called: dict[str, str],
 ) -> EventDoc:
     """A parsed event as the file wrote it. The importer folds an event's
     shared `sets:` into each way it goes; a single untitled way is the event
@@ -241,7 +248,7 @@ def event_doc(
         lead_in=event.lead_in,
         aftermath=event.aftermath,
         must_happen=event.must_happen,
-        **_way(event, plot, names, titles),
+        **_way(event, plot, names, titles, called),
     )
     variants = event.variants
     if len(variants) == 1 and not variants[0].title:
@@ -254,14 +261,17 @@ def event_doc(
             title=variant.title,
             sets=[AssignmentDoc(fact=a.fact, value=a.value) for a in variant.sets],
             offscreen=True if variant.offscreen else None,
-            **_way(variant, plot, names, titles),
+            **_way(variant, plot, names, titles, called),
         )
         doc.variants.append(way)
     return doc
 
 
-def plot_parts(plot: Plot, names: dict[str, str], titles: dict[str, str]) -> PlotDocument:
-    """A parsed plot's facts and events, with names where it holds ids."""
+def plot_parts(
+    plot: Plot, names: dict[str, str], titles: dict[str, str], called: dict[str, str]
+) -> PlotDocument:
+    """A parsed plot's facts and events, with names where it holds ids.
+    `called`: a place's name in the plot → the document's, where they differ."""
     document = PlotDocument(
         start_day=plot.start_minutes // MINUTES_PER_DAY + 1,
         start_time=(
@@ -281,15 +291,13 @@ def plot_parts(plot: Plot, names: dict[str, str], titles: dict[str, str]) -> Plo
                 meaning=fact.meaning,
             )
         )
-    document.events = [event_doc(event, plot, names, titles) for event in plot.events]
+    document.events = [event_doc(event, plot, names, titles, called) for event in plot.events]
     return document
 
 
-def _start_location(bundle: StoryBundle) -> str:
+def _start_location(setup: StorySetup, titles: dict[str, str]) -> str:
     """The places a story offers to begin at, as a plot file's Opening says
     them (`one of A, B, C`), the one chosen first; "" when it offers none."""
-    setup = bundle.story.setup
-    titles = {entry.id: entry.title for entry in bundle.lore}
     starts = [i for i in setup.start_places if i in titles]
     if len(starts) < 2:
         return ""
@@ -321,6 +329,11 @@ def document_from_story(
     # Once play has begun, the plot writer sees only the chosen starting place.
     aside = setup.starts_set_aside() if for_model and bundle.nodes else set()
     style = story.style
+    # {{char}} in an entry that came with someone's card means them, and in
+    # the story's own texts its card, which a file has no place to say: their
+    # name, wherever it stands (an entry's title is what the plot calls it).
+    names = names_for(story, [*bundle.cast, *bundle.supporting.characters, *setup.set_aside])
+    lore = [names.whose_it_is(entry) for entry in bundle.lore]
     document = PlotDocument(
         story_id=story.id,
         title=story.title,
@@ -333,13 +346,13 @@ def document_from_story(
         length=None if style.response_style == "custom" else style.response_style,
         picture_style=write_style(story.picture_style, story.image_style),
         background=(story.background_image or "") if whole else "",
-        world=story.world_bible or "",
-        storyteller_notes=story.storyteller_notes or "",
+        world=names.whose_is(story.world_bible) or "",
+        storyteller_notes=names.whose_is(story.storyteller_notes) or "",
         opening=OpeningDoc(
             mode=setup.opening_mode,
             time=_line(scene.time_of_day),
-            situation=_line(scene.situation),
-            notes=setup.opening_text,
+            situation=_line(names.whose_is(scene.situation) or ""),
+            notes=names.whose_is(setup.opening_text) or "",
         ),
     )
     present = set(scene.present_character_ids)
@@ -371,24 +384,28 @@ def document_from_story(
             )
         )
 
-    start = "" if aside else _start_location(bundle)
+    titles = {entry.id: entry.title for entry in lore}
+    start = "" if aside else _start_location(setup, titles)
     plot = without_start_places(story.plot, aside)
-    # {{char}} in an entry that came with someone's card means them, which a
-    # file has no place to say: their name.
-    names = names_for(story, [*bundle.cast, *bundle.supporting.characters])
-    lore = [names.whose_it_is(entry) for entry in bundle.lore]
     entries = {entry.id: entry for entry in lore}
     # Two entries of one title would be one name to the importer (it refuses
     # them): the first stands for both.
     seen: set[str] = set()
+    called: dict[str, str] = {}
     for place in plot.places if plot is not None else []:
         entry = entries.get(place.lore_id) if place.lore_id else None
-        if _norm(place.name) in seen:
+        name = entry.title if entry is not None and entry.title.strip() else place.name
+        if name != place.name:
+            # Renamed since, or its {{char}} was: the plot follows it.
+            called[place.name] = name
+        if _norm(name) in seen:
             continue
-        seen.add(_norm(place.name))
+        seen.add(_norm(name))
         # A place whose entry is gone is one the document adds back.
         document.places.append(
-            entry_doc(entry, pictures=whole) if entry is not None else EntryDoc(name=place.name)
+            entry_doc(entry, pictures=whole).model_copy(update={"name": name})
+            if entry is not None
+            else EntryDoc(name=name)
         )
     start_ids = set(setup.start_places)
     for entry in lore:
@@ -400,7 +417,7 @@ def document_from_story(
         target = document.places if entry.id in start_ids else document.lore
         target.append(entry_doc(entry, pictures=whole))
     document.opening.location = start or as_location(
-        _line(scene.location), [place.name for place in document.places]
+        _line(names.whose_is(scene.location) or ""), [place.name for place in document.places]
     )
 
     if plot is None and not bundle.nodes:
@@ -411,9 +428,8 @@ def document_from_story(
         if minutes is not None:
             document.start_time = f"{minutes // 60:02d}:{minutes % 60:02d}"
     if plot is not None:
-        names = {c.id: c.name for c in (*bundle.cast, *bundle.supporting.characters)}
-        titles = {entry.id: entry.title for entry in bundle.lore}
-        parts = plot_parts(plot, names, titles)
+        people = {c.id: c.name for c in (*bundle.cast, *bundle.supporting.characters)}
+        parts = plot_parts(plot, people, titles, called)
         document.start_day, document.start_time = parts.start_day, parts.start_time
         document.facts, document.events = parts.facts, parts.events
     return document

@@ -790,6 +790,7 @@ class StorySession(
         self.rng = random.Random()
         # A memory-only private scene the app closed in the middle of is gone.
         self.recover_private_spans()
+        self._settle_first_scenes()
         # A chat's privacy as it is now, if it has none recorded yet: made
         # just now, or before Nov 14 2026.
         self.settle_chat_privacy()
@@ -4237,6 +4238,24 @@ class StorySession(
             ]
         if save:
             self.save()
+
+    def _settle_first_scenes(self) -> None:
+        """A story that opens with a private scene, saved before `_attach`
+        stamped its first public message: the scene card it began with, there
+        too. Taking that turn back, or another take of its passage, was told
+        the scene of what followed."""
+        by_id = {node.id: node for node in self.nodes}
+        for node in self.nodes:
+            above = by_id.get(node.parent_id or "")
+            if node.meta.private_span or node.meta.scene is not None or above is None:
+                continue
+            if above.meta.private_span is None:
+                continue
+            path = path_to(self.nodes, above.id)
+            first = path[0].meta.scene
+            if first is not None and all(n.meta.private_span for n in path):
+                start = {"set_at_node_id": None}
+                node.meta.scene = first.model_copy(deep=True, update=start)
 
     def _sync_scene(self, path: Sequence[Node] | None = None) -> None:
         """Point the live scene at the one standing at the end of `path`.

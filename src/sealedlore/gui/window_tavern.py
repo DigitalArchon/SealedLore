@@ -436,12 +436,21 @@ class TavernWindow:
         hidden = set() if self.config.show_plot_spoilers else session.hidden_ids()
         return [c for c in (*session.cast, *session.supporting) if c.id not in hidden]
 
-    def _shown_lore(self) -> list[LoreEntry]:
+    def _shown_lore(self, card_id: str | None = None) -> list[LoreEntry]:
+        """The story's lore as it leaves it, in a lorebook file or on the card
+        `card_id`: the entries the Lore page shows, {{char}} written out as
+        whoever it means here (there it would mean whoever has the card, or
+        the next story's), but for what came with that card: its own."""
         session = self.session
         if session is None:
             return []
         hidden = set() if self.config.show_plot_spoilers else session.hidden_ids()
-        return [entry for entry in session.bundle.lore if entry.id not in hidden]
+        names = session.placeholder_names()
+        return [
+            entry if card_id and entry.of_character == card_id else names.whose_it_is(entry)
+            for entry in session.bundle.lore
+            if entry.id not in hidden
+        ]
 
     def export_card(self, character_id: str | None = None) -> None:
         """A character as a SillyTavern card: a PNG with their portrait when
@@ -470,7 +479,7 @@ class TavernWindow:
         if character is None:
             return
         png = self._portrait_png(character)
-        lore = self._shown_lore()
+        lore = self._shown_lore(character.id)
         with_lore = False
         if lore:
             answer = QMessageBox.question(

@@ -35,6 +35,7 @@ from sealedlore.models.authoring import ReviewRecord, SettingsChange, SettingsRe
 from sealedlore.models.character import Character
 from sealedlore.models.config import ProviderConfig
 from sealedlore.models.image import GeneratedImage, ImageRef
+from sealedlore.models.lore import LoreEntry
 from sealedlore.models.plot_file import CharacterDoc, PlotDocument
 from sealedlore.models.private import Attestation
 from sealedlore.providers.base import ProviderError
@@ -278,6 +279,7 @@ def test_a_file_a_card_still_names_on_the_disk_is_kept(
     no_room.full = False
     elenas._save_again()
     assert not elenas._unsaved
+    assert not kept.exists(), "gone with the save that no longer names it"
 
 
 @pytest.mark.parametrize("pictured", [False, True])
@@ -510,6 +512,7 @@ def test_a_close_called_off_offers_what_the_stopped_job_left(app, scene, monkeyp
     app.processEvents()
     assert scene.isVisible() and scene.session.in_private
     assert asked == ["now"] and not scene._summarising
+    assert scene.statusBar().currentMessage().startswith("Not closed.")
     scene.private_mock.responses, scene.private_mock.delay = ["She nods."], 0
     private_send(app, scene, "We talk on.")
     app.processEvents()
@@ -587,7 +590,102 @@ def test_a_refused_enclave_is_said_once_no_dialog_is_open(app, window, monkeypat
     assert offered == []
 
 
+def test_a_scene_its_new_model_was_to_end_waits_for_the_dialog_over_it(app, scene, monkeypatch):  # noqa: F811
+    """An attestation that ends the scene, under Draw a picture…: what was
+    typed there for the scene went to the story's own model."""
+    monkeypatch.setattr(window_private, "DIALOG_OPEN_POLL_MS", 10, raising=False)
+    scene.composer.private_toggle.click()
+    private_send(app, scene, "I whisper.")
+    ended: list[bool] = []
+    dialog, loop = QDialog(scene), QEventLoop()
+    monkeypatch.setattr(scene, "end_private", lambda: ended.append(dialog.isVisible()))
+    attested = Attestation(verified=True, detail="attested", encrypted=True)
+
+    def opened() -> None:
+        QTimer.singleShot(0, dialog, attest)
+        dialog.exec()
+        ended.append("closed")
+        QTimer.singleShot(200, loop, loop.quit)
+
+    def attest() -> None:
+        scene._summarise_after_attest = True
+        scene._on_encryption_attested(attested, [], False)
+        QTimer.singleShot(80, dialog, dialog.accept)
+
+    QTimer.singleShot(0, scene, opened)
+    loop.exec()
+    assert ended == ["closed", False], "the scene ends once the dialog has gone, and is not lost"
+
+
+def test_a_refusal_the_author_has_met_isnt_said_again(app, window, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(window_private, "DIALOG_OPEN_POLL_MS", 40, raising=False)
+    make_chat(window, monkeypatch, model="TEE/first")
+    session, boxes = window.session, []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: (boxes.append(box.windowTitle()), 0)[1])
+    dialog = QDialog(window)
+    dialog.open()
+    tee = Enclaves("TEE/first").client()("", "", "TEE/first")
+    window._on_attested(None, tee, [], ["for another nonce"], session=session)
+    assert boxes == []
+    dialog.accept()
+    assert not window._tee_allows_send()  # Send, before the box that waits comes up
+    QTest.qWait(150)
+    assert boxes == ["Enclave refused"]
+
+
+def test_the_tooltip_says_nothing_of_the_model_before(app, moved, window):  # noqa: F811
+    enclaves, _offered = moved("TEE/none")
+    answered(app, window, enclaves, "TEE/second")
+    session = window.session
+    session.story.chat_attestation = Attestation(
+        verified=True, attested="gateway", shortfalls=["no GPU evidence"]
+    )
+    session.save()
+    window._browse_models = lambda *_a, **_k: "TEE/first"
+    window.choose_story_model()
+    assert session.model == "TEE/first"
+    assert session.story.chat_attestation is None and "Attested" not in window._tee_tip()
+    answered(app, window, enclaves, "TEE/first")
+    assert session.story.chat_attestation is not None
+
+
 # --- the picture dialogs ------------------------------------------------------------------
+
+
+def test_what_was_typed_for_a_scene_stays_with_it_once_it_has_ended(app, scene):  # noqa: F811
+    scene.composer.private_toggle.click()
+    private_send(app, scene, "I whisper.")
+    session = scene.session
+    span = session.open_span
+    dialog = ImageDialog(session, catalog=scene.image_catalog, parent=scene)
+    dialog.direction.setPlainText("The two of them, as the scene left them.")
+    list(session.close_private(""))
+    assert not session.in_private
+    sent = len(session.provider.payloads)
+    dialog._write()
+    wait_for(app, lambda: dialog._thread is None)
+    assert len(session.provider.payloads) == sent, "it never reaches the story's own model"
+    assert "has ended" in dialog.status.text()
+    dialog.prompt.setPlainText("A quay at night.")
+    dialog.size_choice.setCurrentText("1024x1024")
+    dialog.model.setText("m")
+    dialog._approve()
+    assert dialog.request.private_span == span.id
+    assert dialog.request.direction_kept is (span.keep != "memory")
+
+
+def test_and_so_for_a_video(app, scene):  # noqa: F811
+    scene.composer.private_toggle.click()
+    private_send(app, scene, "I whisper.")
+    session = scene.session
+    dialog = VideoDialog(session, catalog=scene.video_catalog, parent=scene)
+    dialog.direction.setPlainText("The two of them, as the scene left them.")
+    list(session.close_private(""))
+    sent = len(session.provider.payloads)
+    dialog._write()
+    wait_for(app, lambda: dialog._thread is None)
+    assert len(session.provider.payloads) == sent, "it never reaches the story's own model"
+    assert "has ended" in dialog.status.text()
 
 
 def test_a_pictures_references_wait_for_the_prompt_being_written(app, pictured):  # noqa: F811
@@ -710,6 +808,70 @@ def test_a_full_disk_as_a_story_opens_is_no_damaged_story(farm, disk_, monkeypat
     assert not farm._unsaved
     card = next(c for c in farm.session.cast if c.id == serrik)
     assert card.reference_images and card.reference_images[0].drawn_as
+
+
+@pytest.mark.parametrize("how", ["as it lands", "as the story opens"])
+def test_a_background_drawn_on_a_full_disk_is_put_up_once_there_is_room(farm, disk_, how):  # noqa: F811
+    store, story_id = farm.session.pictures, farm.session.story.id
+    store.write("images/bg.png", PNG)
+    store.add_images(
+        [
+            GeneratedImage(
+                file="images/bg.png", prompt="A quay.", model="m", size="1k", background=True
+            )
+        ]
+    )
+    if how == "as it lands":
+        disk_.full = True
+        farm._take_card_pictures()
+    else:
+        farm.close_story()
+        disk_.full = True
+        farm.open_story(story_id)
+    assert farm.session.story.background_image is None
+    assert window_saves.PICTURES in farm._unsaved
+    disk_.full = False
+    farm._save_again()
+    assert not farm._unsaved
+    assert farm.session.story.background_image
+    saved = load_story_bundle(story_id, root=farm.root).story
+    assert saved.background_image and len(saved.backgrounds_taken) == 1
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_turn_left_out_is_not_said_to_be_in_the_box(farm, monkeypatch, replace):  # noqa: F811
+    session = farm.session
+    review = SettingsReview(
+        summary="Timid.", changes=[], director_turn="Let the rain stop.", history_bound=True
+    )
+    session.bundle.reviews.append(ReviewRecord(model="m", complaint="Timid.", review=review))
+    farm._pending_review, farm._review_request = review, ("Timid.", "m")
+    said: list[str] = []
+    answer = QMessageBox.Yes if replace else QMessageBox.No
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a: answer)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: (said.append(box.informativeText()), 0)[1])
+    monkeypatch.setattr(ReviewResultDialog, "exec", lambda _dialog: QDialog.Accepted)
+    farm.composer.input.setPlainText("I was in the middle of")
+    farm._offer_pending_review()
+    assert ("The Director turn in the composer" in said[0]) is replace
+    assert ("Last review" in farm.statusBar().currentMessage()) is not replace
+
+
+def test_lore_leaves_a_story_saying_whose_it_is(elenas, tmp_path, monkeypatch):  # noqa: F811
+    session = elenas.session
+    elena = added_elena(elenas, monkeypatch)
+    john = next(c for c in session.cast if c.id != elena.id)
+    session.bundle.lore = [
+        LoreEntry(title="The mill", content="{{char}} runs it.", of_character=elena.id)
+    ]
+    named = f"{elena.name} runs it."
+    assert [e.content for e in elenas._shown_lore()] == [named]
+    assert [e.content for e in elenas._shown_lore(john.id)] == [named]
+    assert [e.content for e in elenas._shown_lore(elena.id)] == ["{{char}} runs it."], "her own"
+    elenas.story_lore_to_lorebooks()
+    (entry,) = elenas._lorebooks()[-1].book["entries"].values()
+    assert entry["content"] == named
+    assert session.bundle.lore[0].content == "{{char}} runs it.", "a guard: the story's own"
 
 
 def test_the_people_page_reads_a_cards_names_as_they_are_sent(farm):  # noqa: F811

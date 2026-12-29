@@ -165,6 +165,8 @@ class CollectionWindow:
         # their folder couldn't be read, when it couldn't.
         self._collection: StorySession | None = None
         self._collection_problem = ""
+        # Files no card has any more, for the save that says so to remove.
+        self._card_files_gone: set[str] = set()
         self.collection_page = CollectionPage(self._collection_pictures)
         self.centre_stack.addWidget(self.collection_page)
         page = self.collection_page
@@ -306,6 +308,7 @@ class CollectionWindow:
                 )
             return False
         self._forget_unused_pictures()
+        self._forget_card_files()
         return True
 
     def _collection_unwritable(self) -> bool:
@@ -766,6 +769,20 @@ class CollectionWindow:
             if file.startswith(f"{REFS_DIR}/"):
                 session.pictures.remove(file)
 
+    def _forget_card_files(self) -> None:
+        """The files taken off a card or replaced, and those of a card
+        deleted, removed now that what is on the disk no longer names them:
+        with the first save that works, if the one made then didn't (one that
+        failed left a card on the disk with its pictures gone)."""
+        gone, self._card_files_gone = self._card_files_gone, set()
+        used = {
+            file
+            for card in self._kept()
+            for file in (*collection.files_of(card), *(ref.file for ref in card.reference_images))
+        }
+        for file in gone - used:
+            self._collection_store().remove(file)
+
     def _added_to_collection(self, characters: list[Character], notes: list[str], lead: str):
         session = self._collection_session()
         if self._collection_problem and characters:
@@ -921,7 +938,6 @@ class CollectionWindow:
         )
         if answer != QMessageBox.Yes:
             return
-        store = self._collection_store()
         trashed = self._to_trash(card)
         if not trashed:
             answer = QMessageBox.warning(
@@ -933,12 +949,8 @@ class CollectionWindow:
             )
             if answer != QMessageBox.Yes:
                 return
-        files = collection.forget(self._collection_session().bundle, card)
-        # Their files go only once the folder no longer names them: a save
-        # that failed left a card on disk with its pictures gone.
-        if self._save_collection():
-            for file in files:
-                store.remove(file)
+        self._card_files_gone.update(collection.forget(self._collection_session().bundle, card))
+        self._save_collection()
         # A main card's heir, or a version's main card: never back to everyone.
         if main:
             self.collection_page.show_character(family[1].id if len(family) > 1 else None)
@@ -1029,15 +1041,9 @@ class CollectionWindow:
                 return
         bundle = self._collection_session().bundle
         # Versions before their main card, so no heir is made of one going too.
-        files = [
-            file
-            for card in sorted(cards, key=lambda c: collection.is_main(c, bundle.cast))
-            for file in collection.forget(bundle, card)
-        ]
-        if self._save_collection():
-            store = self._collection_store()
-            for file in files:
-                store.remove(file)
+        for card in sorted(cards, key=lambda c: collection.is_main(c, bundle.cast)):
+            self._card_files_gone.update(collection.forget(bundle, card))
+        self._save_collection()
         self.collection_page.show_character(None)
         self._refresh_collection()
         self.statusBar().showMessage(
@@ -1424,11 +1430,10 @@ class CollectionWindow:
                 f"{asset.name or 'The picture'} is one of {card.name}'s pictures now.", 8000
             )
 
-    def _files_changed(self, card: Character, chosen: int | None = None) -> bool:
-        """A card's files as they stand now, kept and shown; whether they
-        were kept."""
+    def _files_changed(self, card: Character, chosen: int | None = None) -> None:
+        """A card's files as they stand now, kept and shown."""
         collection.touch(card)
-        saved = self._save_collection()
+        self._save_collection()
         # Read again before they show: one added under the name of a file
         # taken off showed the old one's picture.
         for asset in card.tavern.assets if card.tavern else ():
@@ -1436,7 +1441,6 @@ class CollectionWindow:
                 self.collection_page.forget_file(asset.file)
         self.collection_page.show_files(chosen)
         self._refresh_collection()
-        return saved
 
     def _add_card_files(self, card: Character | None, chosen: list[str] | None = None) -> None:
         """Files from disk onto their card (chosen, or dropped on the Files
@@ -1529,8 +1533,9 @@ class CollectionWindow:
             self._warn_plain("Not replaced", str(exc))
             return
         collection.touch(card)
-        if self._save_collection() and old is not None:
-            store.remove(old)
+        if old is not None:
+            self._card_files_gone.add(old)
+        self._save_collection()
         for file in (old, asset.file):
             if file:
                 self.collection_page.forget_file(file)
@@ -1570,11 +1575,9 @@ class CollectionWindow:
             return
         row = card.tavern.assets.index(asset)
         card.tavern.assets.remove(asset)
-        saved = self._files_changed(card, min(row, len(card.tavern.assets) - 1))
-        used = {file for other in self._kept() for file in collection.files_of(other)}
-        # Not saved, the card on the disk still names it.
-        if saved and asset.held and asset.file not in used:
-            self._collection_store().remove(asset.file)
+        if asset.held:
+            self._card_files_gone.add(asset.file)
+        self._files_changed(card, min(row, len(card.tavern.assets) - 1))
 
     def _collection_expressions(self, card_id: str) -> None:
         card = self._kept_card(card_id)

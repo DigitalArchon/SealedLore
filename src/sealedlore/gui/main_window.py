@@ -2661,7 +2661,9 @@ class MainWindow(
     def _take_background(self) -> None:
         try:
             self.session.take_background_pictures()
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
+            self._write_later("cards", self._take_card_pictures, exc)
+        except ValueError as exc:
             self.statusBar().showMessage(f"Couldn't use the new background: {exc}", 12000)
 
     def _refresh_cast_list(self) -> set[str]:
@@ -5399,12 +5401,14 @@ class MainWindow(
                 f"changes puts them back.{left}",
                 15000,
             )
+        elif left:
+            self.statusBar().showMessage(left.strip(), 15000)
         if problems:
             self._warn_plain(
                 "Some changes weren't applied",
                 "\n".join(f"• {problem}" for problem in problems),
             )
-        self._offer_restart_after_review(review, applied)
+        self._offer_restart_after_review(review, applied, directed=send_direction)
 
     def _characters_changed_by(self, changes: Sequence[SettingsChange]) -> list[Character]:
         """The cards a review touched, for the branch offer."""
@@ -5426,11 +5430,12 @@ class MainWindow(
         ]
 
     def _offer_restart_after_review(
-        self, review: SettingsReview, applied: Sequence[SettingsChange]
+        self, review: SettingsReview, applied: Sequence[SettingsChange], *, directed: bool
     ) -> None:
         """The story so far is the strongest signal the storyteller has, so a
         changed card may not take against it: offer a fresh start or a branch
-        from before the character's first appearance."""
+        from before the character's first appearance. `directed`: the
+        review's Director turn is in the composer."""
         assert self.session is not None
         changed = self._characters_changed_by(applied)
         if not (review.history_bound or changed) or not self.session.nodes:
@@ -5456,7 +5461,7 @@ class MainWindow(
             "signal it has: a character written one way for many passages tends to stay "
             "that way whatever their card now says."
         ]
-        if review.director_turn:
+        if directed:
             details.append("The Director turn in the composer tells it what changes from here.")
         details.append(
             "To have things be as they should from the start, you can restart the story "
@@ -6829,6 +6834,8 @@ class MainWindow(
             # as nothing more of the story would be kept.
             self._close_when_idle = False
             event.ignore()
+            # In place of "Stopping — closes when…", which it won't now.
+            self.statusBar().showMessage("Not closed. What was being written was stopped.", 8000)
             QTimer.singleShot(0, self, self._offer_what_came)
             return
         # From here on it closes, and every step is taken whatever another

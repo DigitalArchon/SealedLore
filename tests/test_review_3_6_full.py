@@ -19,7 +19,7 @@ from sealedlore.engine.plot_file import render_plot_markdown
 from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.engine.prompt import TurnRequest
 from sealedlore.engine.session import StorySession
-from sealedlore.engine.story_plot import document_from_story
+from sealedlore.engine.story_plot import apply_document, document_from_story, plot_changes
 from sealedlore.engine.swap import swap_in, swappable
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.authoring import SettingsChange
@@ -27,7 +27,7 @@ from sealedlore.models.character import Character
 from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.node import Node, Usage
-from sealedlore.models.plot_file import CharacterDoc, PlotDocument
+from sealedlore.models.plot_file import CharacterDoc, EventDoc, PlotDocument
 from sealedlore.models.scene import SceneState
 from sealedlore.models.story import Story
 from sealedlore.models.tavern import TavernFields
@@ -39,6 +39,7 @@ from sealedlore.storage import tavern_cards
 from sealedlore.storage.repository import (
     StoryBundle,
     load_config,
+    load_story_bundle,
     read_api_log,
     save_story_bundle,
 )
@@ -241,6 +242,84 @@ def test_a_scenes_condensed_part_goes_when_a_message_of_it_reads_otherwise(tmp_p
     assert not any(gone in body for body in near.sent[before:])
 
 
+class Small(Teller):
+    """A model that refuses a request over `most` tokens, and says how long
+    each it was sent was."""
+
+    def __init__(self, most: int) -> None:
+        super().__init__()
+        self.most, self.sizes = most, []
+        self.text = "Something happens here. " + "The rain went on against the shutters. " * 20
+
+    def stream(self, request):
+        body = "\n".join(part.text for message in request.messages for part in message.parts)
+        self.sizes.append(fallback_counter(body))
+        if self.sizes[-1] > self.most:
+            raise ProviderError(f"HTTP 400: at most {self.most} tokens")
+        yield from super().stream(request)
+
+
+def a_long_scene(tmp_path, most: int = 4_000, turns: int = 30) -> tuple[StorySession, Small]:
+    session, _teller = a_story(tmp_path, private_budget=3_000, scene_reads="manual")
+    says(session, "Before the scene.")
+    near = Small(most)
+    session.enter_private(keep="disk", provider=near, model="near")
+    for turn in range(turns):
+        says(session, f"Turn {turn}.")
+    assert session.open_span.scene_summary
+    return session, near
+
+
+def test_a_long_scene_goes_on_after_an_edit_in_its_condensed_part(tmp_path):
+    session, near = a_long_scene(tmp_path)
+    first = next(n for n in session.span_nodes(session.open_span) if n.kind == "assistant")
+    session.edit_node(first.id, first.content.replace("Something", "Nothing"))
+    for turn in ("After.", "And after that."):
+        says(session, turn)
+        assert session.full_path()[-1].kind == "assistant"
+    assert session.summarise_private()
+    assert max(near.sizes) <= near.most, "condensed again a part at a time"
+
+
+def test_a_scene_condensed_by_an_earlier_version_keeps_what_was_written(tmp_path):
+    session, near = a_long_scene(tmp_path)
+    span = session.open_span
+    span.scene_summary, span.scene_summary_of = "Written by an earlier version.", None
+    session.save()
+    bundle = load_story_bundle(session.story.id, root=tmp_path)
+    again = StorySession(
+        bundle, session.config, Teller(), root=tmp_path, estimator=session.estimator
+    )
+    again.private_provider = near
+    span, sent = again.open_span, len(near.sent)
+    assert again._condensed_ids(span, again.private_history(span))
+    says(again, "Later.")
+    assert "Written by an earlier version." in near.sent[sent]
+    # And from then on an edit in it counts, as in any other.
+    first = next(n for n in again.span_nodes(span) if n.kind == "assistant")
+    again.edit_node(first.id, "Nothing happens at all.")
+    assert not again._condensed_ids(span, again.private_history(span))
+
+
+def test_a_condensing_that_fails_costs_no_turn(tmp_path):
+    session, _teller = a_story(tmp_path, private_budget=3_000, scene_reads="manual")
+    near = Teller()
+    near.text = "It rains. " * 150
+
+    def answer(body: str) -> str | None:
+        if "THE SUMMARY SO FAR" in body:
+            raise ProviderError("HTTP 500: try later")
+        return None
+
+    near.answer = answer
+    session.enter_private(keep="disk", provider=near, model="near")
+    for turn in range(8):
+        says(session, f"Turn {turn}.")
+        assert session.full_path()[-1].kind == "assistant", "every turn has its passage"
+    notes = [note for node in session.full_path() for note in node.meta.notes]
+    assert any("couldn't be condensed (HTTP 500: try later)" in note for note in notes)
+
+
 def test_undo_on_an_opening_puts_the_starting_scene_back(tmp_path):
     session, teller = a_story(tmp_path)
     story, orla = session.story, session.cast[0]
@@ -319,6 +398,24 @@ def test_a_story_that_opens_with_a_private_scene_steps_back_to_its_start(tmp_pat
     else:
         list(session.rewrite_from(first.id, "I stay up here."))
     assert "Location: The forge" in scene_told(teller, sent)
+
+
+def test_and_so_does_one_an_earlier_version_saved(tmp_path):
+    session, teller = a_story(tmp_path)
+    session.set_scene(SceneState(location="The forge", present_character_ids=[session.cast[0].id]))
+    session.enter_private(keep="disk", provider=Teller(), model="near")
+    says(session, "Between us.")
+    list(session.close_private(""))
+    teller.scene = {"location": "The cellar", "situation": "They hide from the raid."}
+    says(session, "I go down.")
+    first = next(n for n in session.path() if n.kind == "user")
+    first.meta.scene = None  # as it was saved
+    session.save()
+    bundle = load_story_bundle(session.story.id, root=tmp_path)
+    again = StorySession(bundle, session.config, teller, root=tmp_path, estimator=session.estimator)
+    assert again.story.scene.location == "The cellar", "where it stands"
+    again.delete_from(first.id, take_back=True)
+    assert again.story.scene.location == "The forge"
 
 
 def test_undo_review_leaves_a_scene_card_changed_since(tmp_path):
@@ -613,6 +710,70 @@ def test_a_cards_lore_keeps_whose_it_is_in_a_plot_file():
     other.story.setup.opening_text = "Ann comes to the mill."
     assert as_played(document_from_story(other, whole=True)) == said
     assert other.lore[0].content == MILL, "a guard: the story's own entry is as it was"
+
+
+def errors_of(document: PlotDocument) -> list[str]:
+    parsed = parse_plot_markdown(render_plot_markdown(document).text)
+    return [problem.describe() for problem in parsed.problems if problem.error]
+
+
+@pytest.mark.parametrize("use", ["revealed", "a place"])
+def test_an_entry_titled_after_its_owner_is_called_one_name_in_a_plot(use):
+    ann = Character(id="c-ann", name="Ann Vale", is_player_available=True)
+    mira = Character(id="c-mira", name="Mira Kest")
+    ledger = LoreEntry(title="{{char}}'s ledger", content=MILL, of_character="c-mira")
+    bundle = StoryBundle(story=Story(title="The mill"), cast=[ann, mira], lore=[ledger])
+    bundle.story.held_character_id = "c-ann"
+    bundle.story.setup.opening_text = "{{char}} opens the door."
+    bundle.story.world_bible = "{{char}} runs the only mill."
+    bundle.story.setup.placeholders.char_id = "c-mira"
+
+    def saved(document: PlotDocument) -> StoryBundle:
+        """As the plot editor saves it: a new story, the plot read back."""
+        before = document_from_story(bundle, whole=True)
+        assert errors_of(document) == []
+        made = fresh_playthrough(bundle, title="The mill, again")
+        apply_document(document, made, before=before)
+        return made
+
+    document = document_from_story(bundle, whole=True)
+    entry = document.lore[0]
+    assert entry.name == "Mira Kest's ledger"
+    event = EventDoc(title="The ledger", trigger="Ann looks.", tell="It is there.")
+    if use == "revealed":
+        event.reveals = [entry.name]
+    else:
+        document.lore.remove(entry)
+        document.places.append(entry)
+        event.at = entry.name
+    document.events.append(event)
+    made = saved(document)
+    assert made.lore[0].title == "{{char}}'s ledger", "a guard: untouched, it is as it was"
+    assert errors_of(document_from_story(made, whole=True)) == []
+    assert plot_changes(document_from_story(made), made, begun=False).plot is not None
+    # Renamed since: the plot calls it what it is called now.
+    next(c for c in made.cast if c.name == "Mira Kest").name = "Mira Voss"
+    again = document_from_story(made, whole=True)
+    assert errors_of(again) == []
+    named = again.events[0].reveals if use == "revealed" else [again.events[0].at]
+    assert named == ["Mira Voss's ledger"]
+    # And the story's own {{char}}, which a plot file has no card for.
+    assert again.world == "Mira Voss runs the only mill."
+    assert again.opening.notes == "Mira Voss opens the door."
+
+
+def test_a_place_renamed_on_the_lore_page_is_renamed_in_its_plot():
+    parsed = parse_plot_markdown(
+        "---\ntitle: The mill\n---\n# World\nA river.\n\n# Characters\n## Ann Vale\n- role: "
+        "player\n\nA.\n\n# Places\n## The old mill\nIt leans.\n\n# Optional events\n"
+        "## The wheel\n- at: The old mill\n- trigger: Ann looks.\n\nIt turns.\n"
+    )
+    bundle = bundle_from_scenario(parsed.scenario)
+    bundle.lore[0].title = "The new mill"
+    document = document_from_story(bundle, whole=True)
+    assert errors_of(document) == []
+    assert [place.name for place in document.places] == ["The new mill"]
+    assert document.lore == [] and document.events[0].at == "The new mill"
 
 
 def test_a_new_playthrough_keeps_the_storys_private_rules(tmp_path):

@@ -281,6 +281,8 @@ class ChatWindow:
         # before the new model was attested left the new model beside the old
         # one's record: the chat came back refusing everything.
         self.session.adopt_chat_privacy()
+        # The last model's: the button's tooltip went on saying it of this one.
+        self.session.story.chat_attestation = None
         self.session.save()
         old, self.session.private_tee = self.session.private_tee, None
         if old is not None:

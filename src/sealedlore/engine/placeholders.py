@@ -189,6 +189,11 @@ class Names:
             return entry
         return self.entry(entry, keep_user=True)
 
+    def whose_is(self, text: str | None) -> str | None:
+        """A text of the story's own (its world, its opening) leaving for
+        where nothing says whose card it is: as `whose_it_is`."""
+        return text if self.char == NO_CHAR else self.char_only(text)
+
     def entries(self, entries: Sequence[LoreEntry]) -> list[LoreEntry]:
         return [self.entry(entry) for entry in entries]
 

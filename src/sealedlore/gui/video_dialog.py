@@ -63,6 +63,7 @@ from sealedlore.gui.picture_style import (
     WRITER_CHOOSES_TIP,
     PictureStyleField,
 )
+from sealedlore.gui.picture_words import SCENE_OVER
 from sealedlore.gui.plain_text import literal
 from sealedlore.gui.ref_images import PICTURE_FILTER, THUMB, store_reference
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
@@ -117,6 +118,8 @@ class VideoDialog(QDialog):
         self.setMinimumWidth(760)
         size_to_screen(self, 0.55, 0.88)
         self.session = session
+        # The private scene this is opened in: what is typed here is its.
+        self._scene = session.open_span
         # The frames' thumbnails, each read once while the dialog lives.
         self._thumbs = Thumbs(lambda: session.pictures, lambda: None, self, shape=FIT)
         self.catalog = catalog
@@ -600,6 +603,9 @@ class VideoDialog(QDialog):
     def _write(self) -> None:
         if self._worker is not None:
             return
+        if self.session.open_span is not self._scene:
+            self._show_status(SCENE_OVER)  # never to the story's own model
+            return
         info = self._info()
         settings = self.sent_settings()
         audio_key = info.audio_key if info is not None else None
@@ -774,7 +780,7 @@ class VideoDialog(QDialog):
             self._sync()
             if not self.accept_cost.isChecked():
                 return
-        in_private = self.session.in_private
+        scene = self._scene
         self.request = VideoRequest(
             story_id=self.session.story.id,
             model=info,
@@ -786,8 +792,8 @@ class VideoDialog(QDialog):
             end_frame=self.frame(self.end_choice),
             direction=self.direction.toPlainText().strip(),
             quote=self.quote().amount,
-            private_span=self.session.open_span.id if in_private else None,
-            direction_kept=not (in_private and self.session.open_span.keep == "memory"),
+            private_span=scene.id if scene is not None else None,
+            direction_kept=not (scene is not None and scene.keep == "memory"),
         )
         self.accept()
 

@@ -722,6 +722,7 @@ class ImageRuntime:
         fresh = [i for i in self.generated_images() if i.background and i.id not in taken]
         if not fresh:
             return False
+        before = list(self.story.backgrounds_taken)
         self.story.backgrounds_taken.extend(image.id for image in fresh)
         latest = max(fresh, key=lambda image: image.created_at)
         data = self.pictures.read(latest.file)
@@ -729,7 +730,12 @@ class ImageRuntime:
             self.save()
             return False
         suffix = latest.file[latest.file.rfind(".") :] if "." in latest.file else ".png"
-        self.set_background(data, suffix, drawn_as=latest.id)
+        try:
+            self.set_background(data, suffix, drawn_as=latest.id)
+        except OSError:
+            # Not written: still to be taken, once there is room.
+            self.story.backgrounds_taken = before
+            raise
         return True
 
     def background_picture(self) -> GeneratedImage | None:

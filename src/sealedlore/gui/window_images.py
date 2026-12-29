@@ -703,7 +703,10 @@ class ImagesWindow:
             self._refresh_board()
         try:
             changed = self.session.take_background_pictures()
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
+            self._write_later("cards", self._take_card_pictures, exc)
+            return rebuilt
+        except ValueError as exc:
             self._warn_plain("Couldn't use the new background", str(exc))
             return rebuilt
         if changed:

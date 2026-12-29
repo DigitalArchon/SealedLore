@@ -182,6 +182,8 @@ class PrivateWindow:
         # The private/ model nano-gpt no longer offers, found when it was
         # attested: sends then say so, not "enclave refused".
         self._retired_model: str | None = None
+        # What `tee_block` said when its box last came up (`_once_no_dialog_is_open`).
+        self._block_said: str | None = None
         # What nano-gpt offers instead (the list the retired check read), and
         # whether the scene's summary waits on the chosen model's attestation.
         self._offered_instead: list[str] = []
@@ -657,10 +659,13 @@ class PrivateWindow:
         go on (Setup's Save): the loop it ran in still counts, above the
         application's own."""
         session, block = self.session, self.session.tee_block
+        self._block_said = None
 
         def when_free() -> None:
             if self.session is not session or session.tee_block != block:
                 return  # closed, moved to another model, or being checked again
+            if block and self._block_said == block:
+                return  # said since, by a message the author tried to send
             up = QApplication.activeModalWidget() is not None
             if up or QThread.currentThread().loopLevel() > 1:
                 QTimer.singleShot(DIALOG_OPEN_POLL_MS, self, when_free)
@@ -706,6 +711,7 @@ class PrivateWindow:
 
     def _offer_reattest(self, reason: str, for_chat: bool) -> None:
         """A refused enclave: nothing is sent to it. Try again, leave, or stay."""
+        self._block_said = self.session.tee_block
         box = QMessageBox(
             QMessageBox.Warning,
             "Enclave refused",
@@ -897,6 +903,7 @@ class PrivateWindow:
         self._once_no_dialog_is_open(lambda: self._say_model_retired(model, for_chat))
 
     def _say_model_retired(self, model: str, for_chat: bool, *, ending: bool = False) -> None:
+        self._block_said = self.session.tee_block
         if for_chat:
             QMessageBox.warning(
                 self,
@@ -1057,7 +1064,10 @@ class PrivateWindow:
             self._refresh_model_button()
             self.statusBar().showMessage(said, 15000)
             if summarise and not for_chat and not self._busy:
-                self.end_private()  # the author was ending the scene
+                # The author was ending the scene. Not under Draw a picture…,
+                # say: what was typed there for the scene went to the story's
+                # own model once the scene had ended below it.
+                self._once_no_dialog_is_open(self.end_private)
             return
         self._tee_state = "⚠ not attested"
         self._refresh_model_button()
