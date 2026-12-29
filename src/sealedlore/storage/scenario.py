@@ -14,6 +14,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from sealedlore.models.character import Character
+from sealedlore.models.lore import LoreEntry
 from sealedlore.models.scenario import SCENARIO_FORMAT, SCENARIO_VERSION, Scenario
 from sealedlore.models.scene import SceneState
 from sealedlore.models.story import Story, StorySetup
@@ -30,6 +31,7 @@ from sealedlore.storage.atomic import (
 from sealedlore.storage.image_meta import MetadataError, strip_metadata, stripped_or_same
 from sealedlore.storage.images import is_safe_relative
 from sealedlore.storage.repository import StoryBundle
+from sealedlore.storage.tavern_lore import clean_title, is_pattern, split_keys
 
 SCENARIO_SUFFIX = ".sealedlore-scenario.json"
 
@@ -266,6 +268,32 @@ def _first_swaps(swaps: Sequence[Swap]) -> list[Swap]:
     return list(first.values())
 
 
+def _as_it_reads(entry: LoreEntry) -> None:
+    """An entry about to be shared, without the words it had before the author
+    changed it: a condensed version of them, and the text, title and keywords
+    it was brought in with (`LoreEntry.tavern`), which nothing reads or shows
+    once they have been changed. A key that is a pattern stays: it is still
+    what the entry fires by."""
+    if entry.condensed and entry.condensed_now() is None:
+        entry.condensed = entry.condensed_from = None
+    if entry.tavern is None:
+        return
+    fields = entry.tavern.fields
+    if "content" in fields:
+        fields["content"] = entry.content
+    for name in ("comment", "name"):
+        if isinstance(fields.get(name), str) and clean_title(fields[name]) != entry.title:
+            fields[name] = entry.title
+    for name in ("key", "keys"):
+        brought = fields.get(name)
+        if not isinstance(brought, (list, str)):
+            continue
+        keys = [str(key) for key in (split_keys(brought) if isinstance(brought, str) else brought)]
+        now = [key for key in keys if key.strip() in entry.keywords or is_pattern(key.strip())]
+        if len(now) != len(keys):
+            fields[name] = ", ".join(now) if isinstance(brought, str) else now
+
+
 def write_scenario(path: Path, scenario: Scenario) -> None:
     """A scenario is made to be shared: every picture goes with its hidden
     data removed, and one that can't have it removed stops the export.
@@ -276,6 +304,10 @@ def write_scenario(path: Path, scenario: Scenario) -> None:
 def scenario_bytes(scenario: Scenario) -> bytes:
     """The file `write_scenario` writes, as bytes: for a folder on a network
     share, written there off the window's thread (gui/user_files.py)."""
+    # The story's own rules for both, which are built on this package.
+    from sealedlore.engine.cast_fit import has_condensed  # noqa: PLC0415
+    from sealedlore.engine.swap import shared_templates  # noqa: PLC0415
+
     files: dict[str, str] = {}
     for relative, text in scenario.reference_files.items():
         try:
@@ -296,6 +328,13 @@ def scenario_bytes(scenario: Scenario) -> bytes:
         # story's copy as it last was: words taken out of the story's copy
         # before it was shared went along in it.
         character.linked = None
+        if character.condensed and not has_condensed(character):
+            character.condensed = character.condensed_from = None  # of the words before
+    for entry in shared.lore:
+        _as_it_reads(entry)
+    shared.part_templates = shared_templates(
+        bundle_from_scenario(shared.model_copy(update={"reference_files": {}}))
+    )
     data = shared.model_dump()
     data["reference_files"] = files
     return utf8(json.dumps(data, indent=2, ensure_ascii=False))

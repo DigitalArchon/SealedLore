@@ -440,6 +440,29 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
     return found
 
 
+def shared_templates(bundle: StoryBundle) -> dict[str, str]:
+    """The story's templates as a file made to be shared may carry them: each
+    says what its text says now and no more. One whose text the author has
+    changed since still held the words they took out; where someone has been
+    swapped in, whose names the new words say is marked in its place, as the
+    next swap would."""
+    story = bundle.story
+    texts, who = story_texts(bundle), players(bundle)
+    kept: dict[str, str] = {}
+    stale: dict[str, Text] = {}
+    for key, template in story.part_templates.items():
+        if key not in texts:
+            continue
+        if fill(template, who) == (texts[key][0]() or ""):
+            kept[key] = template
+        else:
+            stale[key] = texts[key]
+    if story.swaps and stale:
+        marked = _as_templates(bundle, stale)
+        kept.update((key, found) for key, found in marked.items() if TOKEN.search(found))
+    return kept
+
+
 def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
     """Put `newcomer` (already the story's: a linked copy, its pictures in)
     in the place of the story's card `original_id`, under its id. It keeps
