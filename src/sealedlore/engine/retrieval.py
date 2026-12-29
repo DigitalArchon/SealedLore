@@ -602,29 +602,39 @@ def entry_parts(content: str) -> list[str]:
     return [part for part in parts if part]
 
 
-def _cut(text: str, budget: int, count_tokens: Callable[[str], int]) -> str:
-    """As much of `text` as `budget` tokens hold, ending at a sentence, else
-    at a word, its own line breaks kept; "" when not even a word fits."""
-    ends = [match.end() for match in re.finditer(r"[.!?](?=\s)|[.!?]$", text)]
-    for stops in (ends, [match.end() for match in re.finditer(r"\S+", text)]):
-        best = ""
-        for stop in stops:
-            piece = text[:stop].rstrip()
-            if count_tokens(piece) > budget:
-                break
-            best = piece
-        if best:
-            return best
-    # No sentence or word fits: text with no spaces in it (Chinese, Japanese),
-    # cut at a character, where it used to be left out altogether.
-    low, high = 0, len(text) if budget > 0 else 0
+def _most(total: int, fits: Callable[[int], bool]) -> int:
+    """The most of `total` that fits, found by halving: 0 when not even one."""
+    low, high = 0, total
     while low < high:
         middle = (low + high + 1) // 2
-        if count_tokens(text[:middle]) <= budget:
+        if fits(middle):
             low = middle
         else:
             high = middle - 1
-    return text[:low].rstrip()
+    return low
+
+
+def _cut(text: str, budget: int, count_tokens: Callable[[str], int]) -> str:
+    """As much of `text` as `budget` tokens hold, ending at a sentence, else
+    at a word, its own line breaks kept; "" when not even a word fits."""
+    best = ""
+    for match in re.finditer(r"[.!?](?=\s)|[.!?]$", text):
+        piece = text[: match.end()].rstrip()
+        if count_tokens(piece) > budget:
+            break
+        best = piece
+    if best:
+        return best
+    # At a word. Not one after another, as the sentences are: each count reads
+    # the text from its start, and a long entry of list lines took seconds.
+    words = [match.end() for match in re.finditer(r"\S+", text)]
+    fit = _most(len(words), lambda n: count_tokens(text[: words[n - 1]]) <= budget)
+    if fit:
+        return text[: words[fit - 1]]
+    # No sentence or word fits: text with no spaces in it (Chinese, Japanese),
+    # cut at a character, where it used to be left out altogether.
+    fit = _most(len(text) if budget > 0 else 0, lambda n: count_tokens(text[:n]) <= budget)
+    return text[:fit].rstrip()
 
 
 def fitted_entry(

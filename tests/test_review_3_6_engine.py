@@ -20,6 +20,7 @@ import pytest
 
 from sealedlore.engine.plot_draft import PlotWishes
 from sealedlore.engine.plot_md import parse_plot_markdown
+from sealedlore.engine.retrieval import fitted_entry
 from sealedlore.engine.session import SessionNotice, StorySession, TurnRequest
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.config import Config, ProviderConfig
@@ -444,3 +445,26 @@ def test_what_had_come_back_when_the_reads_are_stopped_is_on_record(tmp_path: Pa
     passage = session.full_path()[-1]
     assert passage.meta.chronicle is None
     assert passage.meta.lore_picks == [session.bundle.lore[0].id]
+
+
+# --- a long entry cut to the room it has -----------------------------------------------
+
+
+def test_a_long_list_is_cut_without_being_read_over_and_over():
+    """Each count reads its text from the start: a word at a time, a long
+    entry with no full stop took seconds before a turn and in its preview."""
+    sheet = "\n".join(f"- blade {n}, shield {n}, mail {n}" for n in range(3000))
+    read = 0
+
+    def count(text: str) -> int:
+        nonlocal read
+        read += len(text)
+        return len(text.split())
+
+    entry = LoreEntry(title="The armoury", content=sheet)
+    cut = fitted_entry(entry, 4000, "a blade", count)
+    assert cut is not None
+    # As much as fits, to the word: the title's line and the two gap marks aside.
+    kept = cut.content.removesuffix(" […]")
+    assert sheet.startswith(kept) and len(kept.split()) == 4000 - 3 - 2
+    assert read < 20 * len(sheet)
