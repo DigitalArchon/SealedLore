@@ -112,9 +112,7 @@ def _check(settings: ProviderConfig) -> AttestationCheck:
                 )
             attestation = provider.attest()
         except ProviderError as exc:
-            return AttestationCheck(
-                "refused", f"✗ Refused: {failure_words(exc)}", "Nothing would be sent to it."
-            )
+            return _refused(exc)
         finally:
             provider.close()
         older = attestation.latest_release

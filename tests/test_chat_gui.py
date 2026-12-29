@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -746,6 +747,8 @@ def test_a_tee_chat_attested_again_before_a_message_says_what_it_found(app, wind
 
 
 class _FakeTee:
+    model = ANY  # whichever model the chat is on
+
     def close(self):
         pass
 

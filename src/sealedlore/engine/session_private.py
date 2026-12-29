@@ -244,8 +244,21 @@ class PrivateRuntime:
         if self.tee_block:
             raise TeeRefused(f"{self.tee_block}; nothing was sent")
         tee = self.private_tee
-        if isinstance(tee, TeeClient) and tee.due():
+        if not isinstance(tee, TeeClient):
+            return
+        asked = self._tee_model()
+        if asked and tee.model != asked:
+            # Never on another model's word: each is attested for itself.
+            raise TeeRefused(f"{asked}'s enclave hasn't been attested; nothing was sent")
+        if tee.due():
             self._attest_again(tee)
+
+    def _tee_model(self) -> str:
+        """The TEE/ model an open private scene, or a chat, sends to, as its
+        attestation names it (without the endpoint's name)."""
+        span = self.open_span
+        model = span.model if span is not None else self.model
+        return split_model(model)[1] if model else ""
 
     def _tee_waits(self) -> bool:
         """Whether nothing may go to the TEE/ model until it is attested: it
@@ -256,7 +269,9 @@ class PrivateRuntime:
         from sealedlore.providers.tee import TeeClient
 
         tee = self.private_tee
-        return bool(self.tee_block) or (isinstance(tee, TeeClient) and tee.due())
+        if self.tee_block:
+            return True
+        return isinstance(tee, TeeClient) and (tee.due() or tee.model != self._tee_model())
 
     def _attest_again(self, tee: Any) -> None:
         """Attest a TEE/ model again before the request that found its
@@ -1292,7 +1307,9 @@ class PrivateRuntime:
             return
         if node is None or self.private_tee is None:
             return
-        mark, upstream = self._tee_check(getattr(self, "_last_completed", None), name=True)
+        mark, upstream = self._tee_check(
+            getattr(self, "_last_completed", None), node.meta.model, name=True
+        )
         mark = mark or "unchecked"
         node.meta.tee = self._with_carried(node, mark)
         node.meta.tee_upstream = self._upstream_carried(node, upstream)
@@ -1416,7 +1433,7 @@ class PrivateRuntime:
         elif self.private_tee is not None:
             # The summary is the one reply that goes back into the story: was
             # it signed by the enclave that was attested?
-            span.summary_tee = self._tee_mark(completed) or "unchecked"
+            span.summary_tee = self._tee_mark(completed, span.model) or "unchecked"
         return text
 
     def _scene_text_for_summary(self, span: PrivateSpan, nodes: Sequence[Node]) -> str:

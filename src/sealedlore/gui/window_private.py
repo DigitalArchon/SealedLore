@@ -574,8 +574,14 @@ class PrivateWindow:
     ) -> None:
         if thread in self._attesting:
             self._attesting.remove(thread)
-        if thread is None or self._tee_thread is thread:
-            self._tee_thread = None
+        if thread is not None and self._tee_thread is not thread:
+            # Another has been asked for since, or none is needed: the chat was
+            # moved to another model. This one's answer says nothing of that
+            # model, and taken as its own it opened a refused enclave.
+            if tee is not None:
+                tee.close()
+            return
+        self._tee_thread = None
         if session is not None and self.session is not session:
             if tee is not None:
                 tee.close()

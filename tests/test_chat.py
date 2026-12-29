@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -262,6 +263,8 @@ def test_a_tee_chat_keeps_its_summaries_on_its_own_model(tmp_path):
 
 
 class FakeTee:
+    model = ANY  # whichever model the chat is on
+
     def __init__(self, signed: bool = False, *, unchecked: bool = False) -> None:
         self.signed = signed
         # As TeeClient raises when no record can be read (Chutes signs none).

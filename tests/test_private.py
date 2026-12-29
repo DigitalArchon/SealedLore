@@ -1011,7 +1011,7 @@ class AttestedTee:
         self.client = Client(
             "https://nano-gpt.com/api/v1",
             "k",
-            "TEE/x",
+            session._tee_model(),
             client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404))),
             clock=lambda: clock[0],
         )
@@ -1054,8 +1054,8 @@ def test_a_tee_model_is_attested_again_once_its_attestation_is_fifteen_minutes_o
     clock[0] += 1
     play(session, turn(held, "Three."))
     assert tee.attested == [first, again] and len(private.payloads) == 3
-    assert tee.blocks == ["TEE/x's enclave is still being attested"]
-    assert tee.meanwhile == ["TEE/x's enclave is still being attested; nothing was sent"]
+    assert tee.blocks == ["local/model's enclave is still being attested"]
+    assert tee.meanwhile == ["local/model's enclave is still being attested; nothing was sent"]
     assert session.tee_block is None and not session.tee_attesting
     assert session.open_span.attestation is again
     assert session.take_reattestation() == ("attested", again)

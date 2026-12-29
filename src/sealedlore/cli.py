@@ -240,6 +240,13 @@ def cmd_configure(args: argparse.Namespace) -> int:
     # A key given now is for this address; one kept from before stays for the
     # place it was saved for, and goes nowhere else (no question here).
     moves = rebind_keys(saved, config)
+    if args.api_key:
+        # Given again as it was, it is for this address all the same: told from
+        # a kept one by its text alone, it was held back for good.
+        for move in moves:
+            if move.holder is provider:
+                move.allow()
+        moves = [move for move in moves if move.holder is not provider]
     # A key, or a password in the address, given now beside a plain http
     # address on another machine is confirmed for it (`warn_if_plain` says
     # so); one kept from before is sent there only once confirmed.
