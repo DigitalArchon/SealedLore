@@ -87,3 +87,42 @@ def test_taking_away_one_of_two_rows_alike_leaves_the_others_to_the_file(app, li
     fact.setCurrentIndex(1)
     value.setEditText("out")
     assert f"- {line}: lamp = out\n" in render_plot_markdown(document).text
+
+
+# --- the Start dialog ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("count", [1, 6, 40])
+def test_the_start_dialog_fits_the_smallest_screen_whoever_is_in_the_story(app, count):
+    from PySide6.QtCore import QPoint
+
+    from sealedlore.gui import text_size
+    from sealedlore.gui.start_dialog import StartDialog
+    from sealedlore.models.character import Character
+    from sealedlore.models.story import Story
+
+    text_size.apply(app, 1.0)
+    story = Story(title="The Harbour")
+    story.setup.description = "A town by the sea, and what came out of it. " * 20
+    cast = [Character(name=f"Person {index}", part="a sailor") for index in range(count)]
+    dialog = StartDialog(
+        story,
+        cast,
+        without_pictures=(cast, ()),
+        swappable=[(card, card.name) for card in cast],
+        choose_swap=lambda *_: None,
+    )
+    dialog.show()
+    app.processEvents()
+    least = dialog.minimumSizeHint()
+    # A full screen of 1280 x 800, less the desktop's panel and the title bar.
+    assert least.width() <= 1000 and least.height() <= 400
+    assert dialog.height() <= dialog.screen().availableGeometry().height()
+    bottom = dialog.start_button.mapTo(dialog, QPoint(0, dialog.start_button.height())).y()
+    assert bottom <= dialog.height()
+    # Everything on the page can be reached.
+    bar = dialog._scroll.verticalScrollBar()
+    assert dialog._page.height() - dialog._scroll.viewport().height() <= bar.maximum()
+    assert dialog.pictures.height() >= dialog.pictures.sizeHint().height()
+    dialog.close()
+    dialog.deleteLater()

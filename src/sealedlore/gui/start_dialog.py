@@ -18,8 +18,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.gui.fields import FormScroll
 from sealedlore.gui.plain_text import short
-from sealedlore.gui.sizing import size_to_screen
+from sealedlore.gui.sizing import MOST_OF_SCREEN, size_to_screen
 from sealedlore.gui.start_players import StartPlayers
 from sealedlore.gui.start_presence import StartPresence
 from sealedlore.models.character import Character
@@ -105,6 +106,7 @@ class StartDialog(QDialog):
         self.setWindowTitle(f"Start — {story.title}")
         self.setMinimumWidth(460)
         size_to_screen(self, 0.4, 0.7)
+        self._fitted = False
         self._choose_one_of = list(story.setup.choose_one_of)
         # The pins as Setup left them, for whoever isn't offered here (`pinned`).
         self._setup = story.setup
@@ -142,7 +144,11 @@ class StartDialog(QDialog):
             form.addRow("", self.begin_about)
             self._sync_begin()
 
-        layout = QVBoxLayout(self)
+        # All but the buttons on a page that scrolls: with a few rows for each
+        # character the dialog was taller than the screen, and Start and
+        # Cancel were below it.
+        self._page = QWidget()
+        layout = QVBoxLayout(self._page)
         if story.setup.description:
             description = QLabel(story.setup.description)
             description.setWordWrap(True)
@@ -186,11 +192,9 @@ class StartDialog(QDialog):
                 cast,
                 story.setup.starting_scene.present_character_ids,
                 story.setup.absent_at_start,
-                max_height=None,
+                scrolls=False,
             )
-            # The roster takes the spare height (it scrolled in a small box
-            # over an empty half of the dialog).
-            layout.addWidget(self.presence, 1)
+            layout.addWidget(self.presence)
             self.play_as.currentIndexChanged.connect(self._lock_rows)
             self._lock_rows()
         # A picture of each card (the author, Oct 15 2026): ticked here, the
@@ -223,8 +227,10 @@ class StartDialog(QDialog):
         note.setObjectName("hintLabel")
         note.setWordWrap(True)
         layout.addWidget(note)
-        if self.presence is None:
-            layout.addStretch(1)
+        layout.addStretch(1)
+        self._scroll = FormScroll(self._page)
+        whole = QVBoxLayout(self)
+        whole.addWidget(self._scroll, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         start = buttons.addButton("Start", QDialogButtonBox.AcceptRole)
@@ -235,7 +241,20 @@ class StartDialog(QDialog):
             self._lock_players()
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        whole.addWidget(buttons)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        """Opened as tall as its page, as far as the screen goes."""
+        if not self._fitted:
+            self._fitted = True
+            self.ensurePolished()
+            self.layout().activate()
+            view = self._scroll.viewport().size()
+            more = self._page.heightForWidth(view.width()) - view.height()
+            if more > 0 and (screen := self.screen()) is not None:
+                most = int(screen.availableGeometry().height() * MOST_OF_SCREEN)
+                self.resize(self.width(), max(self.height(), min(self.height() + more, most)))
+        super().showEvent(event)
 
     def _sync_begin(self) -> None:
         if self.begin_at is not None and self.begin_about is not None:

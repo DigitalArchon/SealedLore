@@ -49,9 +49,11 @@ class StartPresence(QWidget):
         parent: QWidget | None = None,
         *,
         max_height: int | None = 200,
+        scrolls: bool = True,
     ) -> None:
         """`max_height` caps the list before it scrolls (a dialog of its own);
-        None lets it take the room it is given (Setup's tab)."""
+        None lets it take the room it is given (Setup's tab). `scrolls`: off
+        in a page that scrolls itself (the Start dialog)."""
         super().__init__(parent)
         rows = QWidget()
         grid = QGridLayout(rows)
@@ -78,18 +80,20 @@ class StartPresence(QWidget):
             self._choices[character.id] = combo
             self._labels[character.id] = label
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(rows)
-        # A cast of three shouldn't sit in a tall empty box.
-        fits = rows.sizeHint().height() + 4
-        scroll.setMaximumHeight(fits if max_height is None else min(fits, max_height))
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(scroll, 1)
+        if scrolls:
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setWidget(rows)
+            # A cast of three shouldn't sit in a tall empty box.
+            fits = rows.sizeHint().height() + 4
+            scroll.setMaximumHeight(fits if max_height is None else min(fits, max_height))
+            layout.addWidget(scroll, 1)
+        else:
+            layout.addWidget(rows)
         hint = QLabel(HINT)
         hint.setObjectName("hintLabel")
         hint.setWordWrap(True)
