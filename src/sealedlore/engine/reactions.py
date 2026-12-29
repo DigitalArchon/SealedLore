@@ -473,7 +473,10 @@ def seen_part(node: Node, character: Character) -> str | None:
     if wanted is None or node.meta.seen_parts_of != content_sha(node.content):
         return None
     parts = paragraphs(node.content)
-    return "\n\n".join(parts[n - 1] for n in sorted(set(wanted)) if 1 <= n <= len(parts))
+    numbers = sorted({n for n in wanted if 1 <= n <= len(parts)})
+    if len(numbers) == len(parts):
+        return None  # all of it: the passage as it is written
+    return "\n\n".join(parts[n - 1] for n in numbers)
 
 
 def passage_views(
@@ -530,28 +533,38 @@ def view_prompt(
 
 def apply_views(reply: str, node: Node, ask: Sequence[Character]) -> bool:
     """Keep what the reply says each was there for; False when it can't be
-    read (the passage then counts whole for them, as before)."""
+    read. Whoever was asked about and isn't in it (the reply left them out,
+    named them another way, or couldn't be read at all) is kept as there for
+    all of it, as before, and that is kept too: the passage has been read
+    for them. Left unkept, it was asked about again at every round for as
+    long as it was among the newest (`passage_views`): with a scene model
+    that leaves out whoever saw nothing, up to two dozen calls a turn."""
     from sealedlore.engine.jsonreply import extract_json
 
     try:
         data = extract_json(reply, dict, "views")
     except ValueError:
-        return False
+        data = None
     count = len(paragraphs(node.content))
     sha = content_sha(node.content)
     kept = dict(node.meta.seen_parts or {}) if node.meta.seen_parts_of == sha else {}
     got = False
     for character in ask:
-        numbers = next(
-            (v for k, v in data.items() if isinstance(k, str) and named_only(k, character)), None
+        numbers = (
+            None
+            if data is None
+            else next(
+                (v for k, v in data.items() if isinstance(k, str) and named_only(k, character)),
+                None,
+            )
         )
         if not isinstance(numbers, list) or not all(
             isinstance(n, int) and not isinstance(n, bool) for n in numbers
         ):
+            kept.setdefault(character.id, list(range(1, count + 1)))
             continue
         kept[character.id] = sorted({n for n in numbers if 1 <= n <= count})
         got = True
-    if got:
-        node.meta.seen_parts = kept
-        node.meta.seen_parts_of = sha
+    node.meta.seen_parts = kept
+    node.meta.seen_parts_of = sha
     return got

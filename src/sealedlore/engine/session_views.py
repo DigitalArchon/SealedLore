@@ -3,8 +3,10 @@
 public record, each passage of the newest `VIEW_CATCH_UP` that moves for a
 character played by their own model (in the scene at one end only, or cut
 away inside) is read once on the scene model, and the paragraphs each was
-there for kept on it. A failed or unreadable reply leaves the passage whole
-for them, as before, and says so. Never in a chat or a private scene.
+there for kept on it. An unreadable reply leaves the passage whole for them,
+as before, and says so; that is kept as well, so the passage isn't asked
+about again (a call that fails is: nothing came). Never in a chat or a
+private scene.
 """
 
 from __future__ import annotations
@@ -70,11 +72,13 @@ class ViewsRuntime:
                 },
             )
             self.unreported_usage.append(self.priced(completed.usage, model))
-            if completed.finish_reason == "length" or not apply_views(text, node, ask):
+            # A reply cut short is read as one that can't be: nothing of it is used.
+            cut_off = completed.finish_reason == "length"
+            if not apply_views("" if cut_off else text, node, ask):
                 yield SessionNotice(
                     "Who saw which part of a passage couldn't be read; "
                     "it counts whole for those in it."
                 )
-            else:
-                # Paid for, and often the last thing a turn does: kept at once.
-                self.save()
+            # Paid for, and often the last thing a turn does: kept at once,
+            # read or not, so that it isn't asked again.
+            self.save()

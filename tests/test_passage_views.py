@@ -77,7 +77,9 @@ def test_none_of_it_is_nothing_and_an_unread_reply_leaves_it_whole() -> None:
     other = passage()
     for bad in ("no json", '{"Maela Orr": "1"}', '{"Somebody Else": [1]}', '{"Maela Orr": [true]}'):
         assert not apply_views(bad, other, [maela()])
-    assert other.meta.seen_parts is None and seen_part(other, maela()) is None
+    # Whole, as before; and read, so not asked about again (the review of Dec 30 2026).
+    assert seen_part(other, maela()) is None
+    assert passage_views([other], [maela()], start=BOTH) == []
 
 
 def test_an_edited_passage_counts_whole_again_and_is_asked_again() -> None:
@@ -157,7 +159,7 @@ def test_a_failed_reading_leaves_it_whole_and_says_so(tmp_path: Path) -> None:
     session.provider.responses = ["not json"]
     notices = [getattr(n, "text", "") for n in session.mark_views(session.path())]
     assert any("counts whole" in n for n in notices)
-    assert node.meta.seen_parts is None
+    assert seen_part(node, session.cast[1]) is None
 
 
 def test_no_reading_without_a_character_on_their_own_model(tmp_path: Path) -> None:
