@@ -925,12 +925,16 @@ def test_fact_lines_and_starts_read_as_the_patterns_before_read_them():
 
 
 def test_the_editor_says_a_plot_is_too_large_to_be_opened_as_a_file():
-    from sealedlore.engine.plot_file import check_plot_document
+    from sealedlore.engine.plot_file import check_plot_document, render_plot_markdown
     from sealedlore.models.plot_file import PlotDocument
 
     document = PlotDocument(title="Long", world="The valley is wide. " * 110_000)
     said = [p.message for p in check_plot_document(document)[1]]
-    assert said[0] == "As a file this is 2.1 MB, and SealedLore opens plot files up to 2 MB."
+    size = len(render_plot_markdown(document).text.encode())
+    assert said[0] == (
+        f"As a file this is {size:,} bytes, and SealedLore opens plot files of up to 2,097,152: "
+        f"take out {size - 2_097_152:,} bytes or more to save it as one."
+    )
 
 
 # --- a card's text through the plot editor ----------------------------------------

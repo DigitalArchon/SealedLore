@@ -900,6 +900,17 @@ def _document_problems(document: PlotDocument) -> list[DocProblem]:
     return problems
 
 
+def too_large(size: int) -> str:
+    """Why a document of `size` bytes as a file isn't one that can be saved:
+    nothing here would open it again (`PLOT_FILE_MOST`)."""
+    over = size - PLOT_FILE_MOST
+    return (
+        f"As a file this is {size:,} bytes, and SealedLore opens plot files of up to "
+        f"{PLOT_FILE_MOST:,}: take out {over:,} byte{'' if over == 1 else 's'} or more to save it "
+        "as one."
+    )
+
+
 def check_plot_document(document: PlotDocument) -> tuple[RenderedPlot, list[DocProblem]]:
     """Render the document and run the importer over it.
 
@@ -912,13 +923,7 @@ def check_plot_document(document: PlotDocument) -> tuple[RenderedPlot, list[DocP
     rendered.scenario = parsed.scenario
     size = len(rendered.text.encode("utf-8", "replace"))
     if size > PLOT_FILE_MOST:
-        problems.append(
-            DocProblem(
-                None,
-                f"As a file this is {size / 2**20:.1f} MB, and SealedLore opens plot files up to "
-                f"{PLOT_FILE_MOST // 2**20} MB.",
-            )
-        )
+        problems.append(DocProblem(None, too_large(size)))
     for problem in parsed.problems:
         problems.append(DocProblem(rendered.owner(problem.line), problem.message, problem.error))
     errors = [p for p in problems if p.error]
@@ -989,6 +994,7 @@ __all__ = [
     "render_condition",
     "render_fact",
     "render_plot_markdown",
+    "too_large",
     "safe_prose",
     "tidy_prose",
 ]

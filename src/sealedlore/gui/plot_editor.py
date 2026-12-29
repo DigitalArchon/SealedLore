@@ -92,6 +92,7 @@ from sealedlore.engine.plot_file import (
     describe_where,
     read_plot_document,
     render_plot_markdown,
+    too_large,
 )
 from sealedlore.engine.plot_md import PLOT_FILE_MOST, PLOT_SUFFIX, start_overview
 from sealedlore.engine.story_plot import PictureReader, document_from_story
@@ -143,6 +144,7 @@ from sealedlore.models.plot_file import (
     VariantDoc,
 )
 from sealedlore.storage import disk
+from sealedlore.storage.atomic import utf8
 from sealedlore.storage.repository import StoryBundle
 
 REF_ROLE = Qt.UserRole + 1
@@ -1350,6 +1352,17 @@ class PlotEditorWindow(QMainWindow):
 
     def _write(self, path: Path) -> bool:
         self.check_now()
+        data = utf8(render_plot_markdown(self.document).text)
+        if len(data) > PLOT_FILE_MOST:
+            # It was written over the file it came from, and nothing here could
+            # open that again.
+            QMessageBox.warning(
+                self,
+                "Not saved",
+                f"{path.name} wasn't saved, and what is on the disk is as it was. "
+                f"{too_large(len(data))}",
+            )
+            return False
         errors = sum(1 for p in self.problems if p.error)
         if errors:
             answer = QMessageBox.question(
@@ -1362,11 +1375,10 @@ class PlotEditorWindow(QMainWindow):
             )
             if answer != QMessageBox.Save:
                 return False
-        text = render_plot_markdown(self.document).text
         try:
             # Whole or not at all; off this thread when it is on a network
             # share (gui/user_files.py).
-            user_files.write_bytes(path, text.encode("utf-8"), parent=self)
+            user_files.write_bytes(path, data, parent=self)
         except user_files.Cancelled:
             return False
         except OSError as exc:

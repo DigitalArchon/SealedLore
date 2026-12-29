@@ -13,9 +13,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QMessageBox
 
+from sealedlore.engine.plot_md import PLOT_FILE_MOST
 from sealedlore.gui import window_saves
 from sealedlore.gui.main_window import MainWindow
+from sealedlore.gui.plot_editor import PlotEditorWindow
 from sealedlore.providers import images as images_module
 from sealedlore.storage.images import load_generated_images
 from sealedlore.storage.repository import CONFIG_LOCK, load_config, read_api_log
@@ -111,3 +114,40 @@ def test_the_charge_of_a_picture_that_never_came_is_counted_once_there_is_room(
     assert [entry["kind"] for entry in log][-2:] == ["image_request", "image_response"]
     assert log[-1]["usage"]["cost"] == 0.04
     assert load_generated_images(story_id, window.root) == []
+
+
+# --- 7: a plot larger than one may be ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("letter", ["x", "é"])
+def test_a_plot_the_editor_couldnt_open_again_is_never_written_over_one_it_can(
+    app,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    letter: str,
+):
+    said: list[str] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text, *_: said.append(text))
+    path = tmp_path / "farm.md"
+    path.write_text("---\ntitle: The Farm\n---\n# World\nA farm.\n", encoding="utf-8")
+    editor = PlotEditorWindow()
+    assert editor.open_path(path) and editor.save() and not said
+    before = path.read_bytes()
+    room = PLOT_FILE_MOST - len(before) + len("A farm.")
+    size = len(letter.encode())
+    editor.document.world = letter * (room // size) + "x" * (room % size)
+    editor._set_modified(True)
+    # To the byte: that much can be saved, and opened again.
+    assert editor.save() and not said
+    assert len(path.read_bytes()) == PLOT_FILE_MOST and not editor.modified
+    kept = path.read_bytes()
+    editor.document.world += "x"
+    editor._set_modified(True)
+    assert not editor.save()
+    assert path.read_bytes() == kept and editor.modified
+    assert len(said) == 1 and "1 byte" in said[0] and "2,097,153" in said[0]
+    again = PlotEditorWindow()
+    assert again.open_path(path)
+    editor._set_modified(False)
+    editor.close()
+    again.close()
