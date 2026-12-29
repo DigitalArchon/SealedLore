@@ -26,11 +26,22 @@ from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.ids import utc_now_iso
 from sealedlore.models.character import Character
-from sealedlore.models.config import Config, ModelReasoning, ProviderConfig
+from sealedlore.models.config import (
+    Config,
+    ModelReasoning,
+    ProviderConfig,
+    chutes_tee,
+    endpoint_service,
+    host_of,
+    media_api,
+    on_nanogpt,
+    sealed_service,
+)
 from sealedlore.models.node import Usage
 from sealedlore.models.private import Attestation
 from sealedlore.providers import http as http_module
 from sealedlore.providers import images as images_module
+from sealedlore.providers import make_chat_provider
 from sealedlore.providers import streaming as streaming_module
 from sealedlore.providers import tee as tee_module
 from sealedlore.providers import videos as videos_module
@@ -1389,3 +1400,59 @@ def test_wavespeeds_list_is_held_to_a_limit_in_all(servers, monkeypatch, listed)
     except (ProviderError, httpx.HTTPError):
         pass  # said, or no models: over, either way
     assert time.monotonic() - began < 5
+
+
+# --- N10: a host is judged as the request reaches it -------------------------------------
+
+DOTS = ["\u3002", "\uff0e", "\uff61"]  # the full stops Chinese and Japanese keyboards type
+
+
+@pytest.mark.parametrize("dot", DOTS)
+def test_a_host_typed_with_another_full_stop_is_the_host_it_reaches(dot: str):
+    """httpx turns it into the real host on the way, and nothing here did: the
+    ordinary client was made, and the key and the text went to Tinfoil's or
+    Chutes' own host unsealed."""
+
+    def at(host: str) -> str:
+        return f"https://{host.replace('.', dot)}/v1"
+
+    assert sealed_service(at("inference.tinfoil.sh")) == "tinfoil"
+    assert chutes_tee("Qwen/Q-TEE", at("llm.chutes.ai"))
+    assert on_nanogpt(at("nano-gpt.com")) and media_api(at("openrouter.ai")) == "openrouter"
+    assert endpoint_service(at("api.kitani.ai")) == "kitani"
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, text="data: [DONE]\n\n")
+
+    for host, model in (("inference.tinfoil.sh", "gpt-oss-120b"), ("llm.chutes.ai", "Q-TEE")):
+        config = ProviderConfig(name="x", base_url=at(host), api_key="k", model=model)
+        assert type(make_chat_provider(config)) is not OpenAICompatibleProvider
+        plain = OpenAICompatibleProvider(
+            config, client=httpx.Client(transport=httpx.MockTransport(answer))
+        )
+        with pytest.raises(ProviderError):
+            plain.complete(ChatRequest(model=model, messages=[]))
+    assert not sent
+    # And Tinfoil's own client holds the connection to the name it reaches.
+    tinfoil = make_chat_provider(ProviderConfig(name="x", base_url=at("inference.tinfoil.sh")))
+    assert tinfoil.host == "inference.tinfoil.sh"
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["inference\u3002tinfoil.sh", "TINFOIL\uff0eSH", "\u212aitani.ai", "m\xfcnchen.example", "a.b"],
+)
+def test_a_host_is_read_as_httpx_reads_it(host: str):
+    assert host_of(f"https://{host}/v1") == httpx.URL(f"https://{host}/v1").raw_host.decode()
+
+
+def test_a_host_no_request_can_reach_is_refused_as_it_is_typed():
+    """Full-width letters, a zero-width space: the request failed in httpx's
+    own words, long after the address was saved."""
+    for host in ("\uff49nference.tinfoil.sh", "tin\u200bfoil.sh", "a\u3002\u3002b"):
+        with pytest.raises(ValueError, match="its host has a character in it"):
+            ProviderConfig(name="x", base_url=f"https://{host}/v1")
+    # A name of its own beyond ASCII is an address like any other.
+    ProviderConfig(name="x", base_url="https://m\xfcnchen.example/v1")

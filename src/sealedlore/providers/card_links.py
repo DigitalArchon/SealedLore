@@ -39,7 +39,7 @@ from urllib.parse import quote, unquote, urlparse
 
 import httpx
 
-from sealedlore.models.config import require_https
+from sealedlore.models.config import host_of, require_https
 from sealedlore.providers.base import ProviderError
 from sealedlore.providers.http import make_client
 from sealedlore.storage.atomic import outside_json
@@ -144,7 +144,7 @@ def read_link(text: str) -> Link:
     url = text.strip()
     try:
         parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
+        host = host_of(url)
         _ = parsed.port  # a port that isn't a number, or past 65535
     except ValueError:
         # Half typed or mangled ("https://[", a port of letters): said as

@@ -327,8 +327,7 @@ def recommended_model(role: str, model: str) -> RecommendedModel | None:
 
 def on_nanogpt(base_url: str) -> bool:
     """The endpoint is NanoGPT's (whose model ids and routes these are)."""
-    host = (urlparse(base_url.strip()).hostname or "").lower()
-    return host == RECOMMENDED_HOST or host.endswith("." + RECOMMENDED_HOST)
+    return _under(host_of(base_url), RECOMMENDED_HOST)
 
 
 def recommended_models(base_url: str, api: str = "auto") -> dict[str, str]:
@@ -576,7 +575,29 @@ def _address_problem(text: str) -> str | None:
         return f"{shown(text)!r} isn't a web address: it names no host"
     if "%" in host and ":" not in host.split("%", 1)[0]:
         return f"{shown(text)!r} isn't a web address: a host has no % escapes in it"
+    if ascii_host(host) is None:
+        return (
+            f"{shown(text)!r} isn't a web address: its host has a character in it that no "
+            "host name has"
+        )
     return None
+
+
+def ascii_host(host: str) -> str | None:
+    """`host` as a request goes to it, or None when none can: httpx turns one
+    written beyond ASCII into its ASCII form on the way, and reads the full
+    stop a Chinese or Japanese keyboard types ("。", "．", "｡") as the dot it
+    stands for. Whose host an address names is judged by this and never by
+    how it was typed: "inference。tinfoil.sh" was taken for nobody's, and the
+    key and the text then went to Tinfoil's own host, unsealed."""
+    if host.isascii():
+        return host
+    import httpx  # only for such a host: the models import no client
+
+    try:
+        return httpx.URL(f"https://{host}").raw_host.decode("ascii")
+    except (httpx.InvalidURL, ValueError):
+        return None
 
 
 def require_https(url: str) -> str:
@@ -754,13 +775,15 @@ SEALED_HOSTS: dict[str, str] = {
 _CHAT_HOSTS = {ANTHROPIC_HOST: "anthropic", "claude.chutes.ai": "anthropic"}
 
 
-def _host_of(base_url: str) -> str:
-    """An address's host as a request would reach it: lowercase, a trailing
-    dot gone ("inference.tinfoil.sh." is the same machine)."""
+def host_of(base_url: str) -> str:
+    """An address's host as a request would reach it: lowercase, in ASCII
+    (`ascii_host`), a trailing dot gone ("inference.tinfoil.sh." is the same
+    machine)."""
     try:
-        return (urlparse(str(base_url or "").strip()).hostname or "").lower().rstrip(".")
+        host = (urlparse(str(base_url or "").strip()).hostname or "").lower()
     except ValueError:
         return ""
+    return (ascii_host(host) or host).rstrip(".")
 
 
 def _under(host: str, domain: str) -> bool:
@@ -774,7 +797,7 @@ def sealed_service(base_url: str, api: str = "auto") -> str:
     "openai" on Tinfoil's host is still Tinfoil's."""
     if api in SEALED_APIS:
         return api
-    host = _host_of(base_url)
+    host = host_of(base_url)
     for domain, name in SEALED_HOSTS.items():
         if _under(host, domain):
             return name
@@ -784,7 +807,7 @@ def sealed_service(base_url: str, api: str = "auto") -> str:
 def on_chutes(base_url: str) -> bool:
     """Whether `base_url` is one of Chutes' hosts (chutes.ai, chutes.dev and
     any host under them; a trailing dot is the same machine)."""
-    host = _host_of(base_url)
+    host = host_of(base_url)
     return any(_under(host, domain) for domain in CHUTES_DOMAINS)
 
 
@@ -860,7 +883,7 @@ def endpoint_service(base_url: str, api: str = "auto") -> str:
         return "tinfoil"
     if on_chutes(base_url):
         return "chutes"
-    if _under(_host_of(base_url), KITANI_DOMAIN):
+    if _under(host_of(base_url), KITANI_DOMAIN):
         return "kitani"
     return ""
 
@@ -874,7 +897,7 @@ def chat_api(base_url: str, api: str = "auto") -> str:
     sealed = sealed_service(base_url)
     if sealed:
         return sealed
-    host = _host_of(base_url)
+    host = host_of(base_url)
     for known, name in _CHAT_HOSTS.items():
         if _under(host, known):
             return name
@@ -1053,9 +1076,9 @@ def media_api(base_url: str, api: str = "auto") -> str:
     otherwise the one its host is known for."""
     if api != "auto":
         return api
-    host = (urlparse(base_url.strip()).hostname or "").lower()
+    host = host_of(base_url)
     for known, name in _MEDIA_HOSTS.items():
-        if host == known or host.endswith("." + known):
+        if _under(host, known):
             return name
     return "openai"
 

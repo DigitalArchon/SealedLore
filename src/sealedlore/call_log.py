@@ -23,6 +23,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from sealedlore.models.config import ascii_host
+
 KEPT = 5000
 
 # What kind of call.
@@ -200,10 +202,13 @@ def bare(model: str) -> str:
 
 
 def host_of(address: str) -> str:
+    """Where a call goes, as the log shows it: the host the request reaches,
+    however it was typed."""
     try:
-        return (urlparse(address).hostname or "").lower()
+        host = (urlparse(address).hostname or "").lower()
     except ValueError:
         return ""
+    return ascii_host(host) or host
 
 
 def plain_protection(address: str) -> str:

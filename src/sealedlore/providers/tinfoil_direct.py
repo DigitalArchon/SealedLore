@@ -75,7 +75,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from sealedlore.models.config import ProviderConfig, require_https, shown
+from sealedlore.models.config import ProviderConfig, host_of, require_https, shown
 from sealedlore.models.generation import EFFORT_SCALE
 from sealedlore.models.private import Attestation
 from sealedlore.no_telemetry import child_environment
@@ -146,13 +146,6 @@ PIN_MISMATCH = (
 NOT_PINNED = (
     "the connection to Tinfoil wasn't checked against the attested TLS key, so nothing was sent"
 )
-
-
-def _host(url: str) -> str:
-    try:
-        return (urlparse(str(url or "").strip()).hostname or "").lower().rstrip(".")
-    except ValueError:
-        return ""
 
 
 # --- the attestation -------------------------------------------------------------------
@@ -577,7 +570,7 @@ class TinfoilDirect(SealedEhbpProvider):
         if not urlparse(base).path.strip("/"):
             base += "/v1"  # Tinfoil's API is under /v1
         self.base = base
-        self.host = _host(base)
+        self.host = host_of(base)
         super().__init__(
             config,
             enclave=enclave or Enclave(origin_of(base), verifier=partial(v3_verify, self.host)),
