@@ -935,12 +935,19 @@ class _Backend:
 
     def state(self) -> dict:
         window = self.window
+        span = window.session.open_span if window.session is not None else None
         return {
             "busy": window._busy,
             "background": window._background,
             "queued": window._queued is not None,
             "desktop_waiting": QApplication.activeModalWidget() is not None,
             "private": window._phone_private_tag(),
+            # Which private scene is open, if one is: the page lets go of
+            # what it holds of a scene (its model's suggestions, a turn that
+            # came back, what was typed in it) once this is another, or none.
+            # The tag alone can't say: a memory-only chat's is "memory" in a
+            # scene and out of it.
+            "scene": span.id if span is not None else None,
             "version": self.service.version,
             "stage": self.service.stage,
         }

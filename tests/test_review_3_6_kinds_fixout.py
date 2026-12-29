@@ -195,3 +195,101 @@ def test_the_page_says_story_of_a_story_and_chat_of_a_chat():
     assert said("scene", "{chat: false}") == "a scene"
     # Where a story's words are a chat's too, there is one entry.
     assert said("tee", "{chat: false}", '{tee: "on a private model"}') == "on a private model"
+
+
+# --- what the page holds of a private scene, once the scene has ended --------------------------
+
+# The page's own functions with stand-ins for what they touch: a box to type
+# in, a note open under a passage, and the redraws they ask for.
+_PAGE_HOLDING_A_SCENE = """
+const box = { value: "typed in the scene" };
+const redrawn = [];
+const S = {
+  state: null,
+  suggestions: { options: ["its model's words"], private: "scene" },
+  returned: { text: "a turn written in the scene", private: "scene" },
+  noting: { field: { value: "a note typed in the scene" } },
+};
+const $ = (id) => (id === "turn" ? box : null);
+function renderSuggestions() { redrawn.push("suggestions"); }
+function renderMessages() { redrawn.push("messages"); }
+function syncSendButton() { redrawn.push("send"); }
+const said = [];
+function toast(text) { said.push(text); }
+const held = () => ({
+  suggestions: S.suggestions, returned: S.returned, box: box.value, noting: S.noting,
+  said: said.length,
+});
+"""
+
+
+def _scene_page(steps: str):
+    """What the page holds after it takes in these states, one after another."""
+    script = _page_script()
+    functions = [
+        re.search(rf"^  function {name}\(.*?^  }}$", script, re.S | re.M).group(0)
+        for name in ("leftScene", "dropSceneText", "takeState")
+    ]
+    done = subprocess.run(
+        [
+            "node",
+            "-e",
+            _PAGE_HOLDING_A_SCENE
+            + "\n".join(functions)
+            + f"\n{steps}\nconsole.log(JSON.stringify(held()))",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@needs_node
+def test_the_page_lets_go_of_a_private_scene_s_text_when_the_scene_ends():
+    """Suggestions asked for in a private scene, a turn of the scene's that
+    came back, and whatever was typed in the box while it was open stayed on
+    the page after the scene ended: sent then, they went to the story's own
+    model, as the desktop's own draft and choices no longer do."""
+    # All of it gone, and the page says so, once.
+    nothing = {"suggestions": None, "returned": None, "box": "", "noting": None, "said": 1}
+    in_scene = '{story: {id: "s"}, shared: true, private: "scene", scene: "span-1"}'
+    ended = '{story: {id: "s"}, shared: true, private: null, scene: null}'
+    kept = _scene_page(f"takeState({in_scene});")
+    assert kept["box"] == "typed in the scene" and kept["suggestions"] and kept["returned"]
+    assert kept["noting"] and kept["said"] == 0
+    assert _scene_page(f"takeState({in_scene}); takeState({in_scene});") == kept
+    assert _scene_page(f"takeState({in_scene}); takeState({ended});") == nothing
+    # A memory-only chat's own tag is "memory" in a scene and out of it: told
+    # by the scene, not by the tag.
+    memory_in = '{shared: true, private: "memory", scene: "span-1"}'
+    memory_out = '{shared: true, private: "memory", scene: null}'
+    assert _scene_page(f"takeState({memory_in}); takeState({memory_out});") == nothing
+    # Another scene is another model's: nothing of the first goes to it.
+    another = '{shared: true, private: "scene", scene: "span-2"}'
+    assert _scene_page(f"takeState({in_scene}); takeState({another});") == nothing
+    # The story no longer shared, or closed, while its scene was open.
+    gone = "{story: null, shared: false}"
+    assert _scene_page(f"takeState({in_scene}); takeState({gone});") == nothing
+    # A guard: outside a scene nothing typed is ever dropped by a state.
+    public = "{shared: true, private: null, scene: null}"
+    assert _scene_page(f"takeState({public}); takeState({in_scene});") == kept
+    assert _scene_page(f"takeState({public}); takeState({public});") == kept
+
+
+def test_every_state_the_page_takes_in_goes_through_the_scene_s_check():
+    """Read from the page (a browser drive is the real check): the state is
+    set in one place, which lets go of a scene's text when the scene is left."""
+    script = _page_script()
+    taking = _function(script, "takeState")
+    assert script.count("S.state = ") == 1 and "S.state = state" in taking
+    assert "if (leftScene(before, state)) dropSceneText();" in taking
+    dropping = _function(script, "dropSceneText")
+    for gone in ("S.suggestions = null", "S.returned = null", 'box.value = ""', "S.noting = null"):
+        assert gone in dropping, gone
+    events = _function(script, "onEvent")
+    assert (
+        "takeState(data)" in events[events.index('case "state"') : events.index('case "changed"')]
+    )
+    assert "takeState(answer.data)" in _function(script, "refreshAll")

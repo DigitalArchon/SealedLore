@@ -271,7 +271,7 @@
     S.asking = null;
     try {
       const answer = await call("GET", "/api/state");
-      S.state = answer.data;
+      takeState(answer.data);
       if (S.state.shared) {
         await Promise.all([loadComposer(), loadLatest()]);
       } else {
@@ -284,6 +284,46 @@
     } catch (e) {
       if (!S.ended) setStatus("The desktop can't be reached. Is SealedLore running with Phone access on?");
     }
+  }
+
+  // The state as the desktop gives it, by route or by event; what it was
+  // before. When it leaves a private scene, what this page holds of the
+  // scene goes with it.
+  function takeState(state) {
+    const before = S.state;
+    S.state = state;
+    if (leftScene(before, state)) dropSceneText();
+    return before || {};
+  }
+
+  // The private scene that was open is not the one open now: it ended, or
+  // another story is open, or this one is no longer shared. By the scene the
+  // state names, not its private tag: a memory-only chat's tag is "memory"
+  // in a scene and out of it.
+  function leftScene(before, now) {
+    const was = (before && before.scene) || null;
+    const is = (now && now.scene) || null;
+    return was !== null && was !== is;
+  }
+
+  // What the page holds of a private scene: the suggestions its model wrote,
+  // a turn written in it that came back, and whatever was typed while it was
+  // open, in the box or under a passage. Kept past the scene's end, the next
+  // Send took them to the story's own model (the desktop drops its own draft
+  // and the choices it offered the same way).
+  function dropSceneText() {
+    const box = $("turn");
+    const held = Boolean(S.suggestions || S.returned || S.noting || (box && box.value.trim()));
+    S.suggestions = null;
+    S.returned = null;
+    if (box) box.value = "";
+    if (S.noting) {
+      S.noting = null;
+      renderMessages();
+    }
+    renderSuggestions();
+    syncSendButton();
+    if (held) toast("The private scene has ended: what was typed or suggested in it was cleared from this page.");
   }
 
   async function loadComposer() {
@@ -1346,8 +1386,7 @@
     switch (name) {
       case "hello":
       case "state": {
-        const before = S.state || {};
-        S.state = data;
+        const before = takeState(data);
         const storyBefore = before.story ? before.story.id : null;
         const storyNow = data.story ? data.story.id : null;
         if (storyBefore !== storyNow || before.shared !== data.shared) refreshAll();

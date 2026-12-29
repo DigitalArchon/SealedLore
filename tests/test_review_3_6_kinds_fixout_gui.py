@@ -207,3 +207,30 @@ def test_a_story_wholly_on_encrypted_models_is_private_for_the_phones(
     assert {m["private"] for m in phone.ask("GET", "/api/transcript")[1]["messages"]} == {None}
     assert window.phone_confirm_share(story.id, memory=False) is True
     window.close()
+
+
+# --- which private scene is open, for the page --------------------------------------------------
+
+
+def test_the_phones_are_told_which_private_scene_is_open(app, tmp_path, sockets, story, cast):
+    """The page lets go of what it holds of a private scene when the scene is
+    left (suggestions its model wrote, a returned turn, what was typed): it
+    is told which scene is open, since a memory-only chat's own tag is the
+    same in a scene and out of it."""
+    window, phone = open_window(tmp_path, sockets, story, cast, ["The hall falls quiet."])
+    phone.ask("POST", "/api/turn", {"text": "I push.", "speaker": NARRATOR_SPEAKER_ID})
+    wait_for(app, lambda: not window._busy and window._phone.entries)
+    assert phone.ask("GET", "/api/state")[1]["scene"] is None
+    private = MockChatProvider(["A quiet reply."])
+    span = window.session.enter_private(keep="memory", provider=private, model="local/model")
+    window._sync_private_ui()
+    events = phone.stream()
+    events.wait_for("hello")
+    state = phone.ask("GET", "/api/state")[1]
+    assert (state["private"], state["scene"]) == ("memory", span.id)
+    window.session.discard_private()
+    window.reload_transcript()
+    wait_for(app, lambda: [data for name, data in events.events() if name == "state"])
+    told = [data for name, data in events.events() if name == "state"][-1]
+    assert (told["private"], told["scene"]) == (None, None)
+    window.close()
