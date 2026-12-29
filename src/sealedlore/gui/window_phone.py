@@ -52,7 +52,7 @@ from sealedlore.storage import keychain
 from sealedlore.storage.atomic import read_json
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import data_home, story_dir
-from sealedlore.storage.repository import config_newer, config_unread
+from sealedlore.storage.repository import changing_config, config_newer, config_unread
 from sealedlore.tree import path_to
 
 if TYPE_CHECKING:
@@ -372,12 +372,13 @@ class PhoneWindow:
         Started again if it was on; why not, if it can't be."""
         was_on = self._tor is not None
         self.stop_phone_access()
-        phone = self.config.phone
-        phone.onion.api_key = ""
-        phone.service_id = ""
-        phone.devices = []
-        listed = "phone" in self.config.keychain_slots
-        self.config.keychain_slots = [s for s in self.config.keychain_slots if s != "phone"]
+        with changing_config():
+            phone = self.config.phone
+            phone.onion.api_key = ""
+            phone.service_id = ""
+            phone.devices = []
+            listed = "phone" in self.config.keychain_slots
+            self.config.keychain_slots = [s for s in self.config.keychain_slots if s != "phone"]
         held = config_newer(self.root) is not None or config_unread(self.root) is not None
         # Out of the keychain only once the settings no longer name it: a save
         # that failed left them naming a key that was gone.
@@ -406,8 +407,9 @@ class PhoneWindow:
 
     def _on_tor_key(self, key: str, service_id: str) -> None:
         """A key tor made: kept (in the keychain) so the address stays."""
-        self.config.phone.onion.api_key = key
-        self.config.phone.service_id = service_id
+        with changing_config():
+            self.config.phone.onion.api_key = key
+            self.config.phone.service_id = service_id
         self._save_config()
 
     # --- the server's life ---------------------------------------------------------

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
@@ -1498,12 +1498,12 @@ class SettingsDialog(QDialog):
     def _less_its_password(saved: str, typed: str) -> bool:
         return saved != typed.strip() and without_password(saved) == typed.strip()
 
-    def _keep_read_meanwhile(self, typed: Config) -> None:
-        """A key (or an address's password) the keychain held back as the
-        dialog opened and gave since, whose field never showed it: the one in
-        use is kept. Taken as emptied, Save would have deleted it. By the name
-        each endpoint was saved under, never by the one it has now: that may
-        have been another's."""
+    def _keep_read_meanwhile(self, typed: Config, unread: Collection[str]) -> None:
+        """A key (or an address's password) of the slots `unread`, held back by
+        the keychain as the fields were read into `typed`, and given since: the
+        one in use is kept. Taken as emptied, Save would have deleted it. By
+        the name each endpoint was saved under, never by the one it has now:
+        that may have been another's."""
         was = {
             f"provider:{settings.name}": f"provider:{origin}" if origin is not None else None
             for origin, settings in zip(self._origins, typed.providers, strict=True)
@@ -1511,13 +1511,13 @@ class SettingsDialog(QDialog):
         current = dict(keychain.slots(self.config))
         for slot, holder in keychain.slots(typed):
             saved = was.get(slot, slot)
-            if saved in self._unread_at_open and not holder.api_key and saved in current:
+            if saved in unread and not holder.api_key and saved in current:
                 holder.api_key = current[saved].api_key
         addresses = dict(keychain.address_slots(self.config))
         for slot, holder in keychain.address_slots(typed):
             slot = slot.removeprefix(keychain.ADDRESS)
             saved = f"{keychain.ADDRESS}{was.get(slot, slot)}"
-            if saved in self._unread_at_open and saved in addresses:
+            if saved in unread and saved in addresses:
                 address = addresses[saved].base_url
                 if self._less_its_password(address, holder.base_url):
                     holder.base_url = address
@@ -3861,7 +3861,8 @@ class SettingsDialog(QDialog):
             self._read_for_renames(endpoints)
             embed_url = self.embed_base_url.text().strip()  # with its password, once read
             typed = self._as_typed(endpoints, embed_url)
-            self._keep_read_meanwhile(typed)
+            unread = frozenset(self._unread_at_open)
+            self._keep_read_meanwhile(typed, unread)
             self._check_keys(typed)
             # Where each key is for, and a saved key's move to an edited
             # address asked about, before asking what goes unencrypted: a key
@@ -3882,6 +3883,57 @@ class SettingsDialog(QDialog):
                     self.tabs.setCurrentIndex(index)
             return False
 
+        # All of it at once: a save another thread has begun takes the settings
+        # as they were or as they are now, never one endpoint's key with
+        # another's address.
+        with repository.changing_config():
+            # The keychain may have been unlocked while a question was up.
+            self._keep_read_meanwhile(typed, unread)
+            self._put_in_settings(typed)
+        # What is the open story's own.
+        kept, provider = self._kept, self.config.providers[self._default_index]
+        if self.story is not None and self.story.chat:
+            chosen = self.model.effective_route()
+            if chosen != self._route_at_open:
+                self.story.defaults.main_route = chosen
+        if self.story is not None:
+            defaults = self.story.defaults
+            defaults.context_token_budget = kept(
+                self.budget, self.budget.value(), defaults.context_token_budget
+            )
+            if self.story.chat and provider.model and provider.model != self._model_at_open:
+                current = self.story.defaults.main_model or ""
+                # Its own model judged as private as it was recorded: one Save
+                # that also edits the endpoint under it must not approve the move.
+                refusal = move_refusal(
+                    current,
+                    provider.model,
+                    privacy=held_judge(
+                        lambda m: privacy_of(m, self.config),
+                        current,
+                        held(self.story.chat_privacy),
+                    ),
+                )
+                if refusal:
+                    # A TEE or end-to-end encrypted chat never moves below its
+                    # level of privacy (StorySession.check_chat_model); the
+                    # endpoint's default still changes, for everything else.
+                    QMessageBox.information(
+                        self,
+                        "Kept to its privacy",
+                        f"This chat stays on {current}: {refusal} {provider.model} is the "
+                        "default for other stories.",
+                    )
+                else:
+                    self.story.defaults.main_model = provider.model
+        # A key the keychain refused (or didn't answer for) earlier is asked
+        # for once more by the save that follows, not by every save after it.
+        keychain.try_again()
+        return True
+
+    def _put_in_settings(self, typed: Config) -> None:
+        """Every field, and the endpoints as checked (`typed`), into the settings
+        in use."""
         # The list as it stands replaces the saved one: a renamed endpoint is
         # the same entry under its new name (its key with it, `_read_for_renames`),
         # a removed one is gone, key and all (storage/repository.py drops its
@@ -3922,10 +3974,6 @@ class SettingsDialog(QDialog):
                 self.config.model_routes.pop(role, None)
             else:
                 self.config.model_routes[role] = route
-        if self.story is not None and self.story.chat:
-            chosen = self.model.effective_route()
-            if chosen != self._route_at_open:
-                self.story.defaults.main_route = chosen
         self.config.private_provider = typed.private_provider
         self.config.private_budget = kept(
             self.private_budget, self.private_budget.value(), self.config.private_budget
@@ -3988,38 +4036,6 @@ class SettingsDialog(QDialog):
         self.config.reasoning_side = levels["side"]
         self.config.prose_reminders = self.prose_reminders.isChecked()
         self.config.storyteller_moves = self.storyteller_moves.isChecked()
-
-        if self.story is not None:
-            defaults = self.story.defaults
-            defaults.context_token_budget = kept(
-                self.budget, self.budget.value(), defaults.context_token_budget
-            )
-            if self.story.chat and provider.model and provider.model != self._model_at_open:
-                current = self.story.defaults.main_model or ""
-                # Its own model judged as private as it was recorded: one Save
-                # that also edits the endpoint under it must not approve the move.
-                refusal = move_refusal(
-                    current,
-                    provider.model,
-                    privacy=held_judge(
-                        lambda m: privacy_of(m, self.config),
-                        current,
-                        held(self.story.chat_privacy),
-                    ),
-                )
-                if refusal:
-                    # A TEE or end-to-end encrypted chat never moves below its
-                    # level of privacy (StorySession.check_chat_model); the
-                    # endpoint's default still changes, for everything else.
-                    QMessageBox.information(
-                        self,
-                        "Kept to its privacy",
-                        f"This chat stays on {current}: {refusal} {provider.model} is the "
-                        "default for other stories.",
-                    )
-                else:
-                    self.story.defaults.main_model = provider.model
-        # App-wide, whether or not a story is open.
         self.config.auto_archive = self.auto_archive.isChecked()
         self.config.story_ledger = self.story_ledger.isChecked()
         self.config.plot_chapter_days = self.plot_chapter_days.isChecked()
@@ -4046,7 +4062,3 @@ class SettingsDialog(QDialog):
         # Settings" for one that needs none any more, so it is no longer said
         # at every start. One it couldn't be asked about stays looked for.
         keychain.let_go_of_gone(self.config, self._root)
-        # A key the keychain refused (or didn't answer for) earlier is asked
-        # for once more by the save that follows, not by every save after it.
-        keychain.try_again()
-        return True
