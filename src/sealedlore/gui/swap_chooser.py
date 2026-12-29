@@ -50,12 +50,15 @@ BringCard = Callable[[QWidget], "Character | None"]
 
 
 def card_label(card: Character) -> str:
-    version = card.collection.version if card.collection is not None else ""
+    if card.collection is None:
+        return f"{card.name} (described here)"
+    version = card.collection.version
     return f"{card.name} — {version}" if version else card.name
 
 
 class SwapChooser(QDialog):
-    """`chosen()`: the character of Your characters chosen, or None."""
+    """`chosen()`: the character chosen, or None. `kept`: those of Your
+    characters, and whoever was described here for another part."""
 
     def __init__(
         self,

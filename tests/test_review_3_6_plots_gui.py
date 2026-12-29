@@ -183,3 +183,92 @@ def test_start_with_no_endpoint_changes_nothing(app, tmp_path: Path, monkeypatch
     assert not saved.story.setup.set_aside and len(saved.story.setup.choose_one_of) == 2
     assert [card.name for card in saved.cast] == ["John", "Jane", "The medic"]
     window.close()
+
+
+# --- whoever is described in the Start dialog ------------------------------------------
+
+
+def describing(monkeypatch, name: str, *, choose: bool = True) -> list[list[str]]:
+    """The chooser with someone described in it; whom each one offered."""
+    from PySide6.QtWidgets import QDialog
+
+    from sealedlore.gui.describe_character import DescribeCharacterDialog
+    from sealedlore.gui.swap_chooser import SwapChooser
+
+    offered: list[list[str]] = []
+
+    def write(dialog):
+        dialog.name.setText(name)
+        dialog.description.setPlainText("Three paragraphs, typed by hand.")
+        return QDialog.Accepted
+
+    def pick(chooser):
+        offered.append([chooser.list.item(i).text() for i in range(chooser.list.count())])
+        if len(offered) == 1:
+            chooser.describe_button.click()
+            return QDialog.Accepted if choose else QDialog.Rejected
+        chooser.list.setCurrentRow(0)
+        return QDialog.Accepted
+
+    monkeypatch.setattr(DescribeCharacterDialog, "exec", write)
+    monkeypatch.setattr(SwapChooser, "exec", pick)
+    return offered
+
+
+@pytest.mark.parametrize("choose", [True, False])
+def test_someone_described_at_start_can_be_chosen_again_and_is_asked_about(
+    app, tmp_path: Path, monkeypatch, choose
+):
+    from PySide6.QtWidgets import QDialog
+
+    from sealedlore.gui.start_dialog import StartDialog
+
+    bundle = story_of_parts(tmp_path)
+    ids = {card.name: card.id for card in (*bundle.cast, *bundle.supporting.characters)}
+    offered = describing(monkeypatch, "Dax Holloway", choose=choose)
+    asked: list[str] = []
+    answers = [QMessageBox.Cancel, QMessageBox.Cancel, QMessageBox.Discard]
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda _p, title, *_: asked.append(title) or answers.pop(0)
+    )
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.open_story(bundle.story.id)
+
+    def start(dialog):
+        dialog.play_as.setCurrentIndex(dialog.play_as.findData(ids["John"]))
+        dialog._swap_rows[ids["John"]][1].click()
+        assert [c.name for c in dialog.swaps().values()] == (["Dax Holloway"] if choose else [])
+        # Playing Jane sets John's part aside, and Dax with it.
+        dialog.play_as.setCurrentIndex(dialog.play_as.findData(ids["Jane"]))
+        assert not dialog.swaps()
+        dialog.accept()
+        assert asked == ["Start without them?"] and dialog.result() != QDialog.Accepted
+        dialog.reject()
+        assert asked[1:] == ["Discard what you wrote?"]
+        # Still there, for any part.
+        dialog._swap_rows[ids["The medic"]][1].click()
+        assert offered[1] == ["Dax Holloway (described here)"]
+        (chosen,) = dialog.swaps().values()
+        assert chosen.full_description == "Three paragraphs, typed by hand."
+        dialog.reject()
+        assert len(asked) == 3
+        return dialog.result()
+
+    monkeypatch.setattr(StartDialog, "exec", start)
+    window.start_story()
+    assert len(asked) == 3 and not window.session.nodes
+    window.close()
+
+
+def test_a_start_dialog_nobody_was_described_in_closes_without_a_question(app):
+    from PySide6.QtWidgets import QDialog
+
+    from sealedlore.gui.start_dialog import StartDialog
+    from sealedlore.models.character import Character
+    from sealedlore.models.story import Story
+
+    dialog = StartDialog(Story(title="The Harbour"), [Character(name="John")])
+    dialog.reject()
+    dialog.accept()
+    assert dialog.result() == QDialog.Accepted
+    dialog.deleteLater()

@@ -1542,7 +1542,9 @@ card brought in on the spot with **Import a card file…** or **From a
 link…** (kept in Your characters, as any import is), or someone you write
 there and then with **Describe them yourself…**: a name, whether they are a
 man or a woman, and a few lines on who they are. Someone described is this
-story's alone unless you tick **Keep them in Your characters too**. Where the plot speaks of
+story's alone unless you tick **Keep them in Your characters too**: until you
+press Start they can be chosen again for any part, and you are asked before
+what you wrote of them is dropped. Where the plot speaks of
 the part in placeholders (see the plot editor), the chooser also asks whether
 your character is **A man** or **A woman** ("In this story they are"), guessed
 from their card, so the story's "he" and "she" for the part are theirs; their

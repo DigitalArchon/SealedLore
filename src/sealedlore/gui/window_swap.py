@@ -75,15 +75,24 @@ class SwapWindow:
         """The chooser for one part; the character of Your characters chosen."""
         writable = not self._collection_problem
         self._collection_session()
+        # Whoever was described while this Start is open and kept nowhere
+        # else: the dialog holds them, to choose again (gui/start_dialog.py).
+        described = getattr(parent, "described", [])
+
+        def describe(over: QWidget) -> Character | None:
+            part = card.part or label if card.plot_hidden else card.name
+            character = self._describe_now(part, card.gender, over)
+            if character is not None and character.collection is None:
+                described.append(character)
+            return character
+
         chooser = SwapChooser(
             card.part or label if card.plot_hidden else card.name,
-            self._kept(),
+            [*self._kept(), *described],
             parent,
             from_file=self._card_file_now if writable else None,
             from_link=self._card_link_now if writable else None,
-            describe=lambda parent: self._describe_now(
-                card.part or label if card.plot_hidden else card.name, card.gender, parent
-            ),
+            describe=describe,
             gender=card.gender,
             asks_gender=has_placeholders_for(self.session.bundle, card),
         )

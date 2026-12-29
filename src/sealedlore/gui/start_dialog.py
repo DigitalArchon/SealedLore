@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGridLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from sealedlore.gui.fields import FormScroll
 from sealedlore.gui.plain_text import short
-from sealedlore.gui.sizing import MOST_OF_SCREEN, size_to_screen
+from sealedlore.gui.sizing import MOST_OF_SCREEN, may_discard, size_to_screen
 from sealedlore.gui.start_players import StartPlayers
 from sealedlore.gui.start_presence import StartPresence
 from sealedlore.models.character import Character
@@ -168,6 +169,10 @@ class StartDialog(QDialog):
         ]
         self._choose_swap = choose_swap
         self._swaps: dict[str, Character] = {}
+        # Whoever the player described here and kept nowhere else: this dialog
+        # has the only copy until Start puts them in the story
+        # (gui/window_swap.py adds them, and offers them again).
+        self.described: list[Character] = []
         self._swap_rows: dict[str, tuple[QLabel, QPushButton, QPushButton]] = {}
         if self._swappable and choose_swap is not None:
             layout.addWidget(self._swap_section())
@@ -255,6 +260,29 @@ class StartDialog(QDialog):
                 most = int(screen.availableGeometry().height() * MOST_OF_SCREEN)
                 self.resize(self.width(), max(self.height(), min(self.height() + more, most)))
         super().showEvent(event)
+
+    def reject(self) -> None:
+        if may_discard(self, [], self.described):
+            super().reject()
+
+    def accept(self) -> None:
+        """Start, once nobody described here is left out unasked: a part put
+        back as written, or set aside by who is played, drops them."""
+        playing = {card.id for card in self._swaps.values()}
+        left = [short(card.name) for card in self.described if card.id not in playing]
+        if left:
+            answer = QMessageBox.question(
+                self,
+                "Start without them?",
+                f"You described {' and '.join(left)}, but no part is played by "
+                f"{'them' if len(left) > 1 else left[0]}. Once the story starts, what you wrote "
+                "is gone.",
+                QMessageBox.Yes | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            if answer != QMessageBox.Yes:
+                return
+        super().accept()
 
     def _sync_begin(self) -> None:
         if self.begin_at is not None and self.begin_about is not None:
