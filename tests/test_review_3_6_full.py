@@ -400,10 +400,11 @@ def test_a_story_that_opens_with_a_private_scene_steps_back_to_its_start(tmp_pat
     assert "Location: The forge" in scene_told(teller, sent)
 
 
-def test_and_so_does_one_an_earlier_version_saved(tmp_path):
+@pytest.mark.parametrize("keep", ["disk", "memory"])
+def test_and_so_does_one_an_earlier_version_saved(tmp_path, keep):
     session, teller = a_story(tmp_path)
     session.set_scene(SceneState(location="The forge", present_character_ids=[session.cast[0].id]))
-    session.enter_private(keep="disk", provider=Teller(), model="near")
+    session.enter_private(keep=keep, provider=Teller(), model="near")
     says(session, "Between us.")
     list(session.close_private(""))
     teller.scene = {"location": "The cellar", "situation": "They hide from the raid."}
@@ -414,8 +415,33 @@ def test_and_so_does_one_an_earlier_version_saved(tmp_path):
     bundle = load_story_bundle(session.story.id, root=tmp_path)
     again = StorySession(bundle, session.config, teller, root=tmp_path, estimator=session.estimator)
     assert again.story.scene.location == "The cellar", "where it stands"
+    since = len(teller.sent)
+    list(again.regenerate())
+    assert "The forge" in scene_told(teller, since) and "cellar" not in scene_told(teller, since)
     again.delete_from(first.id, take_back=True)
     assert again.story.scene.location == "The forge"
+
+
+@pytest.mark.parametrize("keep", ["disk", "memory"])
+def test_a_card_set_by_hand_before_that_message_stands(tmp_path, keep):
+    """The scene reads off, the live card was the only place it was kept."""
+    session, teller = a_story(tmp_path)
+    session.config.scene_reads = "manual"
+    session.set_scene(SceneState(location="The forge", present_character_ids=[session.cast[0].id]))
+    session.enter_private(keep=keep, provider=Teller(), model="near")
+    says(session, "Between us.")
+    list(session.close_private(""))
+    session.set_scene(SceneState(location="The harbour wall", situation="Night."))
+    says(session, "I wait.")
+    for node in session.path():
+        node.meta.scene = None  # as it was saved
+    session.save()
+    bundle = load_story_bundle(session.story.id, root=tmp_path)
+    again = StorySession(bundle, session.config, teller, root=tmp_path, estimator=session.estimator)
+    assert again.story.scene.location == "The harbour wall"
+    since = len(teller.sent)
+    says(again, "And then?")
+    assert "The harbour wall" in scene_told(teller, since)
 
 
 def test_undo_review_leaves_a_scene_card_changed_since(tmp_path):

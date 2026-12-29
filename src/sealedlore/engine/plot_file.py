@@ -630,17 +630,22 @@ class _Reader:
         """Every name the file declares, by how an event may write it, made
         once everything but the events has been read. An event names things
         as they are declared from here on: written another way ("elena ruiz"),
-        a rename in the editor didn't reach it. Returns the people."""
+        a rename in the editor didn't reach it. Found as the importer finds
+        them (plot_md.py): a character's own name before anyone's alias, or
+        saving the file would have an event bring somebody else. Returns the
+        people."""
         if self.people is None:
             self.people = {}
             for character in self.document.characters:
-                for name in (character.name, *character.aliases):
-                    if name.strip():
-                        self.people.setdefault(_norm(name), character.name)
+                if character.name.strip():
+                    self.people[_norm(character.name)] = character.name
+                for alias in character.aliases:
+                    if alias.strip():
+                        self.people.setdefault(_norm(alias), character.name)
             for place in self.document.places:
-                self.places.setdefault(_norm(place.name), place.name)
+                self.places[_norm(place.name)] = place.name
             for entry in (*self.document.places, *self.document.lore):
-                self.entries.setdefault(_norm(entry.name), entry.name)
+                self.entries[_norm(entry.name)] = entry.name
             for index, event in enumerate(self.document.events):
                 for key in (_norm(event.title), f"\n{_slug(event.title)}"):
                     self.titles.setdefault(key, (index, event.title))

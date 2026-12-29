@@ -558,7 +558,8 @@ class ModelPickerDialog(QDialog):
                 text += f" ({self.allowed_note})"
             if self.catalog.error:
                 # The list from before still stands, but isn't this answer.
-                text = f"{COULDNT_LOAD}: {self.catalog.error} Listed before: {text}."
+                why = self.catalog.error.rstrip(" .")
+                text = f"{COULDNT_LOAD}: {why}. Listed before: {text}."
             self.status.setText(text)
         current = self.table.currentItem()
         if current is None or current.isHidden():

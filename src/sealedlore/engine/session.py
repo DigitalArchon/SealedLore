@@ -4245,17 +4245,30 @@ class StorySession(
         too. Taking that turn back, or another take of its passage, was told
         the scene of what followed."""
         by_id = {node.id: node for node in self.nodes}
+        line = self.path()
+        # A memory-only scene's messages are in no file: what followed it
+        # stands there with nothing above.
+        opened_private = any(s.start_parent_id is None for s in self.story.private_spans)
         for node in self.nodes:
+            if node.meta.private_span or node.meta.scene is not None:
+                continue
             above = by_id.get(node.parent_id or "")
-            if node.meta.private_span or node.meta.scene is not None or above is None:
+            if above is None:
+                began = self.story.setup.starting_scene if opened_private else None
+            elif above.meta.private_span is None:
                 continue
-            if above.meta.private_span is None:
+            else:
+                path = path_to(self.nodes, above.id)
+                private = all(n.meta.private_span for n in path)
+                began = path[0].meta.scene if private else None
+            if began is None:
                 continue
-            path = path_to(self.nodes, above.id)
-            first = path[0].meta.scene
-            if first is not None and all(n.meta.private_span for n in path):
-                start = {"set_at_node_id": None}
-                node.meta.scene = first.model_copy(deep=True, update=start)
+            here = next((i for i, n in enumerate(line) if n.id == node.id), None)
+            if here is not None and not any(n.meta.scene for n in line[here + 1 :]):
+                # Nothing has moved the card since: the live one is it, set by
+                # hand before this message, perhaps, and kept nowhere else.
+                began = self.story.scene
+            node.meta.scene = began.model_copy(deep=True, update={"set_at_node_id": None})
 
     def _sync_scene(self, path: Sequence[Node] | None = None) -> None:
         """Point the live scene at the one standing at the end of `path`.

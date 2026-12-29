@@ -123,6 +123,19 @@ def test_an_event_names_people_and_places_as_the_file_declares_them(tmp_path: Pa
     assert "brings: Elena Marsh" in render_plot_markdown(document).text
 
 
+def test_a_characters_own_name_comes_before_another_ones_alias():
+    """As the importer has it: saved unchanged, an event brought someone else."""
+    text = PLOT.replace("- aliases: the surgeon", "- aliases: the surgeon, Harl").replace(
+        "# Places", "## Harl\n- hidden: yes\n\nHer brother.\n\n# Places", 1
+    )
+    text = text.replace("brings: elena ruiz", "brings: harl").replace(
+        "- tell: She steps", "- requires: Harl at The quay\n- tell: She steps"
+    )
+    document = read_plot_document(text).document
+    assert document.events[0].brings == ["Harl"]
+    assert document.events[0].requires[0].who == "Harl"
+
+
 def test_a_name_nobody_has_is_kept_as_it_was_written():
     text = PLOT.replace("brings: elena ruiz", "brings: old Bram")
     assert read_plot_document(text).document.events[0].brings == ["old Bram"]
