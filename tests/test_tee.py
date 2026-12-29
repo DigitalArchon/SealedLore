@@ -189,7 +189,8 @@ def test_a_bound_quote_intel_and_nvidia_vouch_for_is_attested_its_receipt_keys_n
     # No gateway report: the machine whose key signs, not known to be a gateway.
     assert result.attested == "enclave"
     assert "Whether that machine runs the model itself" in what_was_attested(result)
-    assert client.check_reply("req_1") == "signed", "no bytes to compare"
+    with pytest.raises(ProviderError, match="no receipt"):
+        client.check_reply("req_1")
 
 
 def test_a_nonce_merely_echoed_back_is_refused():
@@ -1084,8 +1085,10 @@ def test_a_keyset_the_quote_binds_itself_is_taken_and_one_tied_neither_way_is_no
     assert result.attested == "gateway", "the keyset is the gateway's"
     loose = receipt_client(tied="none")
     assert loose.keyset is None
-    # Still signed by the attested key, for these bytes: the receipt goes unread.
-    assert loose.check_reply("req_9", sent_at=SENT, body_hash=streamed()) == "verified"
+    # Signed by the attested key, for these bytes, but its receipt goes unread:
+    # nothing says when it was served, so it isn't verified.
+    with pytest.raises(ProviderError, match="no attested key signs receipts"):
+        loose.check_reply("req_9", sent_at=SENT, body_hash=streamed())
 
 
 def test_a_stream_just_ended_waits_for_its_receipt(monkeypatch):
@@ -1214,9 +1217,10 @@ def test_a_receipt_with_no_time_its_request_was_sent_is_unchecked():
     client = receipt_client()
     with pytest.raises(ProviderError, match="request was sent isn't known"):
         client.check_reply("req_9", receipt_id="rcpt-1", body_hash=streamed())
-    # Nothing to date: a record with no receipt reads as before.
+    # Nothing to date it by either: a record with no receipt.
     bare = receipt_client(with_receipt=False)
-    assert bare.check_reply("req_9", body_hash=streamed()) == "verified"
+    with pytest.raises(ProviderError, match="no receipt"):
+        bare.check_reply("req_9", body_hash=streamed())
 
 
 def test_a_stream_is_dated_by_when_its_request_went_and_its_receipt_held_to_it():
@@ -1397,10 +1401,11 @@ def test_through_the_gateway_alone_a_reply_without_a_receipt_is_not_verified():
     assert bare.attest().shortfalls == ["no GPU evidence", OWN_ENCLAVE_UNCHECKED]
     with pytest.raises(ProviderError, match="no receipt"):
         bare.check_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
-    # A model attested itself needs none: its own key signed the reply.
+    # A model attested itself needs one too: its own key signed the reply, but
+    # not for this request (tests/test_review_3_6_network.py).
     itself = receipt_client(with_receipt=False)
-    assert not itself.receipt_required
-    assert itself.check_reply("req_9", sent_at=SENT, body_hash=streamed()) == "verified"
+    with pytest.raises(ProviderError, match="no receipt"):
+        itself.check_reply("req_9", sent_at=SENT, body_hash=streamed())
 
 
 def test_a_slow_attestation_is_asked_again_with_a_new_nonce_then_the_gateway_stands_in():
@@ -1620,10 +1625,10 @@ def test_a_model_chutes_serves_is_never_looked_up(no_records_kept):
 def test_a_session_named_by_a_receipt_not_read_is_never_looked_up(no_records_kept):
     seen: list = []
     client = receipt_client(tied="none", session=TINFOIL, seen=seen)
-    found = client.check(
-        "req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(), name_upstream=True
-    )
-    assert found.mark == "verified" and "wasn't read under the attested keys" in found.upstream.note
+    with pytest.raises(ProviderError, match="no attested key signs receipts"):
+        client.check(
+            "req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(), name_upstream=True
+        )
     assert redpill_asked(seen) == []
 
 

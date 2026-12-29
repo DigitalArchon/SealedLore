@@ -68,3 +68,15 @@ def test_a_stop_pressed_for_a_turn_isnt_the_windows_own_check(
     finally:
         window._chat_allows_close = lambda: True
         window.close()
+
+
+def test_what_a_tee_mark_says_of_a_receipt_is_true():
+    """The tooltips said a receipt was read whatever the check had read."""
+    from sealedlore.gui.transcript import TEE_MARK_TIPS
+
+    assert "receipt says it was served after this request was sent" in TEE_MARK_TIPS["verified"]
+    assert "its receipt was read" in TEE_MARK_TIPS["signed"]
+    assert "came with no receipt this app could check" in TEE_MARK_TIPS["unchecked"]
+    # A mark saved by an earlier version may stand for a reply without one.
+    for mark in ("verified", "signed", "received"):
+        assert "before SealedLore 3.6.0, the receipt may have been missing" in TEE_MARK_TIPS[mark]

@@ -53,7 +53,6 @@ from sealedlore.providers.tee import (
     what_was_attested,
 )
 from sealedlore.providers.tinfoil_v3 import MLKEM768_X25519, X25519
-from sealedlore.storage.repository import save_config
 from sealedlore.threads import BackgroundThread
 
 # Why the Lore page's Re-embed lorebook is off in a private scene, and what
@@ -91,7 +90,8 @@ SHORTFALL_TIPS = {
     ),
     "receipt keys expired": (
         "Receipt keys expired: the gateway's keyset names no time its keys hold until, so "
-        "its receipts aren't read. (Keys past their time are refused.)"
+        "its receipts aren't read, and no reply reads as verified. (Keys past their time are "
+        "refused.)"
     ),
     "no GPU evidence": (
         "No GPU evidence: none was offered, so no GPU was checked. For a model attested "
@@ -394,7 +394,7 @@ class PrivateWindow:
         # A choice the author made, remembered; not one a memory chat made for them.
         if keep != self.config.private_keep and not self.composer.keep_fixed:
             self.config.private_keep = keep
-            save_config(self.config, root=self.root)
+            self._save_config()
         provider = self._make_private_provider(settings)
         # What was typed on the pages a moment ago is the story's, kept
         # before a scene that may never reach the disk.
@@ -455,7 +455,7 @@ class PrivateWindow:
         box.deleteLater()
         if seen:
             self.config.private_intro_seen = True
-            save_config(self.config, root=self.root)
+            self._save_config()
 
     def _settings_paused(self) -> bool:
         """Settings during a scene: say why not, rather than grey it out unexplained."""
@@ -1101,16 +1101,17 @@ class PrivateWindow:
             return
         notes = {
             "failed": (
-                "This summary doesn't match its record: not signed by the attested key, or "
-                "not the text that was signed."
+                "This summary doesn't match its record: not signed by the attested key, not "
+                "the text that was signed, or its receipt doesn't hold."
             ),
             "signed": (
                 "This summary's record was signed by the attested key, but its text "
                 "couldn't be compared with the record."
             ),
             "unchecked": (
-                "⚠ This summary isn't verified: no signed record of it could be read, so "
-                "nothing shows it came from the attested enclave."
+                "⚠ This summary isn't verified: no signed record of it could be read, or its "
+                "record came with no receipt this app could check, so nothing shows that the "
+                "attested enclave wrote it for this scene."
             ),
         }
         dialog = PrivateSummaryDialog(

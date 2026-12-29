@@ -1642,8 +1642,9 @@ class _FaceLabel(QLabel):
 
 
 # The reply's mark (providers/tee.py `check_reply`: "verified" when the
-# attested key's record is for the exact bytes received, "signed" when they
-# couldn't be compared, "unchecked" when no record could be read; the manual,
+# attested key's record is for the exact bytes received and its receipt holds,
+# "signed" when the bytes couldn't be compared, "unchecked" when no record, or
+# none with a receipt that could be held to it, could be read; the manual,
 # "Private scenes") and the author's message's (how it was sent, and whether a
 # reply's record shows the attested enclave received it). Anything short of
 # verified says so in the mark itself (the author, Nov 2026: warn wherever it
@@ -1664,20 +1665,28 @@ _CLEAR = (
     " The text passed NanoGPT's servers in the clear. A private/ model is end-to-end "
     "encrypted instead."
 )
+# A saved mark doesn't say which version checked the reply: until 3.6.0 a record
+# that came with no receipt read the same.
+_BEFORE_RECEIPTS = (
+    " (In a message from before SealedLore 3.6.0, the receipt may have been missing: it "
+    "wasn't always asked for.)"
+)
 TEE_MARK_TIPS = {
     "verified": (
-        "TEE verified: the attested enclave's key signed this reply's record, and the "
-        "record is for the exact text this app received. For a model RedPill serves, "
-        "that enclave is RedPill's gateway, which passed the request on to the machine "
-        "running the model: the gateway's signed receipt, read too, says that machine "
-        "was verified, which is the gateway's word, not checked by this app (the model "
-        "button says what was attested)." + _CLEAR
+        "TEE verified: the attested enclave's key signed this reply's record, the record "
+        "is for the exact text this app received, and its signed receipt says it was "
+        "served after this request was sent. For a model RedPill serves, that enclave is "
+        "RedPill's gateway, which passed the request on to the machine running the model: "
+        "the receipt says that machine was verified too, which is the gateway's word, not "
+        "checked by this app (the model button says what was attested)." + _BEFORE_RECEIPTS + _CLEAR
     ),
     "signed": (
         "TEE signed: the attested enclave's key signed this reply's record, but the "
         "reply's text can't be compared with it (NanoGPT rebuilds this model's replies), "
-        "so a change on the way here wouldn't show. As for a verified reply, the machine "
-        "running the model is the gateway's word." + _CLEAR
+        "so a change on the way here wouldn't show. As for a verified reply, its receipt "
+        "was read, and the machine running the model is the gateway's word."
+        + _BEFORE_RECEIPTS
+        + _CLEAR
     ),
     "failed": (
         "This reply doesn't match its record: not signed by the attested key, not the "
@@ -1687,10 +1696,11 @@ TEE_MARK_TIPS = {
     ),
     "unchecked": (
         "Not verified: no signed record of this reply could be read (this model's "
-        "provider keeps none, as Chutes doesn't, or the check couldn't be reached), so "
-        "nothing shows it came from the enclave attested for this chat or scene. "
-        "NanoGPT routes each request, and a model may be served elsewhere when its "
-        "provider is busy." + _CLEAR
+        "provider keeps none, as Chutes doesn't, or the check couldn't be reached), or its "
+        "record came with no receipt this app could check, which is what says when a reply "
+        "was served. So nothing shows that the enclave attested for this chat or scene "
+        "answered this request. NanoGPT routes each request, and a model may be served "
+        "elsewhere when its provider is busy." + _CLEAR
     ),
     "encrypted": (
         "End-to-end encrypted: sealed on this machine to the attested enclave's key, and "
@@ -1698,13 +1708,15 @@ TEE_MARK_TIPS = {
     ),
     "received": (
         "Received by the attested TEE: sent while the model's attestation held, and a "
-        "reply's record, signed by the attested key, names this exchange." + _CLEAR
+        "reply's record, signed by the attested key, and its receipt name this exchange."
+        + _BEFORE_RECEIPTS
+        + _CLEAR
     ),
     "unproven": (
         "Sent to the TEE model while its attestation held, but no reply's signed record "
-        "shows the attested enclave received it: NanoGPT routes each request, and this "
-        "model's provider signs no replies (Chutes) or the check couldn't be made. A "
-        "model may be served elsewhere when its provider is busy." + _CLEAR
+        "and receipt show the attested enclave received it: NanoGPT routes each request, "
+        "and this model's provider signs no replies (Chutes) or the check couldn't be made. "
+        "A model may be served elsewhere when its provider is busy." + _CLEAR
     ),
 }
 

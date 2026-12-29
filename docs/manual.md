@@ -3851,26 +3851,29 @@ the attested key. The record holds a hash of the reply as the enclave's
 gateway sent it, which for most models is the exact text the app received.
 Each reply is marked with what its check showed:
 
-- **TEE verified**: the record is for the exact text the app received. Where
-  the gateway also keeps a signed receipt (NanoGPT's TEE models served
-  through RedPill), that is checked too: for the same reply, served after
-  this request was sent (so not an earlier reply handed back), and saying the
-  machine it came from was verified. That last part is the gateway's word.
+- **TEE verified**: the record is for the exact text the app received, and
+  the signed receipt that comes with it (NanoGPT's TEE models served through
+  RedPill have one) holds: for the same reply, served after this request was
+  sent (so not an earlier reply handed back), and saying the machine it came
+  from was verified. That last part is the gateway's word.
   The receipt's time is held to this computer's clock, give or take five
   minutes, so a clock that is far out makes replies fail their check.
 - **TEE signed, text not compared**: the record was signed by the attested
-  key, but NanoGPT rebuilds this model's replies, so the text can't be
-  compared with it.
+  key and its receipt holds, but NanoGPT rebuilds this model's replies, so
+  the text can't be compared with it.
 - **TEE ⚠ reply not verified**: no record of the reply could be read (the
   provider keeps none for this model, as Chutes doesn't, or the check
-  couldn't be reached), so nothing shows it came from the attested enclave.
+  couldn't be reached), or the record came with no receipt the app could
+  check, so nothing shows that the attested enclave answered this request.
+  Until 3.6.0 a reply whose record came without a receipt could be marked
+  verified; marks in older stories stay as they were given.
   A reply's receipt is waited for up to 20 seconds after it ends; Stop ends
   the wait, and the reply is then marked this way.
 - **TEE ⚠ check failed**: the reply doesn't match its record.
 
 Your own messages are marked with what their replies showed: **received by
-the attested TEE** when a reply's record, signed by the attested key, names
-the exchange; **TEE ⚠ not shown to reach the attested enclave** when no
+the attested TEE** when a reply's record, signed by the attested key, and its
+receipt name the exchange; **TEE ⚠ not shown to reach the attested enclave** when no
 reply's record does (Chutes signs none, or the check couldn't be made); or
 "end-to-end encrypted" on a `private/` model. Messages in stories from
 before November 11 2026 read "sent to the attested TEE" whatever their
@@ -3893,9 +3896,7 @@ word that the model was verified then rests on NanoGPT's relay. A model whose
 own attestation is relayed for a nonce that isn't ours, or times out twice,
 but which the gateway answers, is attested through the gateway: the model
 button says "no GPU evidence" and "the model's own enclave unchecked", since
-its own enclave is then the gateway's word in each receipt, and a reply of it
-is verified only with a receipt that holds (one without shows as not
-verified). Any other
+its own enclave is then the gateway's word in each receipt. Any other
 failure (a rate limit, an outage) refuses the model as before, so that a
 model Chutes answers first is never sent to instances that weren't attested
 this time. Models Chutes answers (several Kimi, GLM and

@@ -52,6 +52,7 @@ from sealedlore.providers.tinfoil_direct import Listing
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
 from tests import test_chutes_provider as chutes_tests
 from tests import test_private_mode as private_tests
+from tests import test_tee as tee_tests
 from tests.test_chat import chat_session, say
 from tests.test_looks import pick_reply, with_pictures
 from tests.test_private import _long_scene, build, enter, play
@@ -1064,3 +1065,51 @@ def test_a_pictures_style_is_asked_of_an_attested_model_only(tmp_path: Path):
     provider.responses = ["[]"]
     session.write_card_prompts(session.cast)
     assert len(due) > 2 and not any(due), "each batch of cards too"
+
+
+# --- N3: a reply is "verified" only with its receipt read --------------------------------
+
+# How the keys that sign receipts come to be known: the gateway's own report, a
+# quote that binds them, or published beside a key the quote binds.
+KEYS_KNOWN = [{"aci": "bound"}, {"tied": "statement"}, {"tied": "e2ee"}]
+
+
+def reply_mark(body: bytes = tee_tests.STREAM, **server) -> str:
+    """The mark a reply gets, as the session gives it: "unchecked" when its
+    check couldn't be made."""
+    client = tee_tests.receipt_client(**server)
+    try:
+        return client.check_reply(
+            "req_9",
+            sent_at=tee_tests.SENT,
+            receipt_id="rcpt-1",
+            body_hash=tee_tests.streamed(body),
+        )
+    except ProviderError:
+        return "unchecked"
+
+
+@pytest.mark.parametrize("known", KEYS_KNOWN, ids=["report", "statement", "published"])
+def test_leaving_a_replys_receipt_out_never_reads_better_than_sending_it(known: dict):
+    """The receipt is what dates a reply and says that the model's machine was
+    verified. An earlier reply handed back, or one whose machine wasn't
+    verified, failed with its receipt and was "verified" with it cut."""
+    assert reply_mark(**known) == "verified"
+    for bad in ({"served_at": tee_tests.SERVED - 86_400}, {"upstream": "failed"}):
+        assert reply_mark(**known, **bad) == "failed"
+        assert reply_mark(**known, **bad, with_receipt=False) == "unchecked"
+    assert reply_mark(**known, with_receipt=False) == "unchecked"
+    # What the record itself shows false still fails, receipt or none.
+    assert reply_mark(b"other bytes", **known, with_receipt=False) == "failed"
+
+
+def test_a_receipt_no_attested_key_can_be_held_to_is_no_receipt():
+    for unread in ({"tied": "none"}, {"tied": "statement", "not_after": None}):
+        assert reply_mark(**unread) == "unchecked"
+        assert reply_mark(**unread, with_receipt=False) == "unchecked"
+
+
+def test_a_rebuilt_reply_needs_its_receipt_too():
+    client = tee_tests.receipt_client(model="TEE/gemma-4-31b-it", with_receipt=False)
+    with pytest.raises(ProviderError, match="no receipt"):
+        client.check_reply("req_9", sent_at=tee_tests.SENT, body_hash=tee_tests.streamed())

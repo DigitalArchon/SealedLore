@@ -813,7 +813,7 @@ def test_an_older_sent_mark_is_read_by_the_reply_shown_with_it(app, window, monk
     assert "not shown to reach the attested enclave" in header(second)
     assert "sent to the attested TEE" not in header(first) + header(second)
     tip = window.transcript.message_widget(second.id).toolTip()
-    assert "no reply's signed record shows the attested enclave received it" in tip
+    assert "no reply's signed record and receipt show the attested enclave received it" in tip
 
 
 def test_the_model_button_says_what_was_attested(app, window, monkeypatch):
