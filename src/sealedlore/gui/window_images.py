@@ -786,8 +786,9 @@ class ImagesWindow:
         if failure is not None and not in_story:
             # A card's picture or a background has no place in the story to
             # be marked in: the notice is all there is, but for one that was
-            # made already, which is asked about.
-            if failure.request.made is not None:
+            # made already, which is asked about (not when it was stopped:
+            # that is the author closing the window without it).
+            if failure.request.made is not None and not failure.stopped:
                 self._unfetched.append(failure)
             self.image_jobs.dismiss(job_id)
         if self.session is not None and self.session.story.id == story_id:

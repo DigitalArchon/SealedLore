@@ -210,6 +210,8 @@ class FailedPicture:
     timed_out: bool = False
     # Others of the same request came.
     partly: bool = False
+    # Its fetching was stopped by the author, who isn't asked about it again.
+    stopped: bool = False
 
 
 class ImageJobs(QObject):
@@ -313,6 +315,7 @@ class ImageJobs(QObject):
                 message,
                 timed_out=job.timed_out,
                 partly=bool(job.records),
+                stopped=job.stopped,
             )
         if job.records:
             # Kept even when stopped: the service finished it and charged for it.

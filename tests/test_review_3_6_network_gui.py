@@ -181,3 +181,24 @@ def test_a_picture_paid_for_as_the_disk_fills_is_filed_once_there_is_room(
     assert service.paid == 1
     costs = [e["usage"]["cost"] for e in read_api_log(story_id, window.root) if "usage" in e]
     assert costs == [0.04]
+
+
+def test_a_fetch_stopped_by_closing_isnt_asked_about(app, story_window, monkeypatch):  # noqa: F811
+    """The author has just agreed to go without it: no box over a window
+    that is closing."""
+    window, service = story_window, lost_link(monkeypatch)
+    monkeypatch.setattr(window.session, "image_client", service.client)
+    request = duellist_request(window, anchor_node_id=None, background=True)
+    window.image_jobs.start(request, service.client())
+    wait_for(app, lambda: not window.image_jobs.pending())
+    (box,) = window.findChildren(QMessageBox)
+    monkeypatch.setattr(images_module, "AGAIN_SECONDS", 0.05)
+    monkeypatch.setattr(images_module, "PATIENCE_SECONDS", 60.0)
+    next(b for b in box.buttons() if b.text() == "Fetch again").click()
+    asked = len(service.asked)
+    wait_for(app, lambda: len(service.asked) > asked)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_k: QMessageBox.Yes)
+    assert window._images_allow_close()
+    wait_for(app, lambda: not window.image_jobs.pending())
+    wait_for(app, lambda: not window.findChildren(QMessageBox))
+    assert not window._unfetched
