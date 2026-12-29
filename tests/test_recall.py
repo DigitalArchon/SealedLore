@@ -306,6 +306,18 @@ def test_a_private_scenes_question_is_never_carried(session: StorySession):
     assert session.last_prompt.section(SECTION_RECALL) is None
 
 
+def test_a_question_asked_right_after_a_private_scene_is_carried(session: StorySession):
+    """It stands under the scene's last message, which is on no model's path."""
+    provider = MockChatProvider(["Whispers."])
+    session.enter_private(keep="disk", provider=provider, model="m-private")
+    list(session.send(turn("We step aside.")))
+    list(session.close_private(""))
+    carrying(session)
+    list(session.send(turn("I walk on.")))
+    section = session.last_prompt.section(SECTION_RECALL)
+    assert section is not None and "promised the ferryman's daughter" in section.text
+
+
 def test_a_chapter_back_in_the_prompt_is_not_carried(session: StorySession):
     carrying(session)
     part = next(s for s in session.bundle.summaries if s.merged_from)

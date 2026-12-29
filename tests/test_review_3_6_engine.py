@@ -20,10 +20,11 @@ from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.engine.session import StorySession, TurnRequest
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.image import ImageRef
 from sealedlore.models.lore import LoreEntry
 from sealedlore.providers.base import ChatRequest
 from sealedlore.providers.mock import MockChatProvider
-from sealedlore.storage.repository import save_story_bundle
+from sealedlore.storage.repository import load_story_bundle, save_story_bundle
 from sealedlore.storage.scenario import bundle_from_scenario
 
 GATE = """---
@@ -228,3 +229,40 @@ def test_a_branch_begun_right_after_a_private_scene_keeps_its_name(tmp_path: Pat
     session.delete_from(session.full_path()[-2].id, take_back=True)
     say(session, "I turn back at once.")
     assert [branch.name for branch in session.branch_list()] == ["Main", "The way back"]
+
+
+@pytest.mark.parametrize("keep", ["memory", "disk"])
+def test_a_look_chosen_right_after_a_private_scene_is_shown(tmp_path: Path, keep: str):
+    session, _, _ = gate(tmp_path)
+    ada = session.cast[0]
+    ada.reference_images = [ImageRef(id="p", file="a.png"), ImageRef(id="cloak", file="b.png")]
+    say(session, "I wait.")
+    a_scene_apart(session, keep)
+    session.show_look(ada.id, "cloak")
+    assert session.looks_now() == {ada.id: "cloak"}
+    say(session, "I walk on.")
+    assert session.looks_now() == {ada.id: "cloak"}
+
+
+@pytest.mark.parametrize("keep", ["memory", "disk"])
+def test_a_question_asked_right_after_a_private_scene_stands_where_the_page_ends(
+    tmp_path: Path, keep: str
+):
+    session, provider, _ = gate(tmp_path)
+    say(session, "I wait.")
+    last_public = session.full_path()[-1].id
+    a_scene_apart(session, keep)
+    ends_on = session.full_path()[-1].id
+    list(session.ask("Who keeps the gate?"))
+    assert [aside.question for aside in session.asides_at(ends_on)] == ["Who keeps the gate?"]
+    # A second one knows of the first.
+    list(session.ask("And since when?"))
+    assert "Who keeps the gate?" in provider.sent_to("m-story")[-1]
+
+    # On disk the scene's messages may be left out; the Questions never are.
+    session.save()
+    kept = load_story_bundle(session.story.id, root=tmp_path)
+    assert [aside.question for aside in kept.asides] == ["Who keeps the gate?", "And since when?"]
+    expected = last_public if keep == "memory" else ends_on
+    assert {aside.anchor_node_id for aside in kept.asides} == {expected}
+    assert expected in {node.id for node in kept.nodes}

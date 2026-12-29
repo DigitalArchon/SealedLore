@@ -1535,7 +1535,7 @@ class PrivateRuntime:
 
     def bundle_to_save(self):
         """The bundle as it may be written: a memory-only scene's messages,
-        and anything anchored to them, left out. Whatever hung from them (the
+        and the Questions asked in it, left out. Whatever hung from them (the
         summary; a branch rewritten from it; a scene begun after one ended
         with no summary) hangs from the nearest message above them that is
         written, as do the leaf and a scene's start: the path as it stands,
@@ -1603,10 +1603,15 @@ class PrivateRuntime:
             update={
                 "nodes": nodes,
                 "story": story,
+                # A Question asked after such a scene, not in it, stands under
+                # its last message on the page: in the file, under the nearest
+                # one above that is written.
                 "asides": [
-                    a
+                    a.model_copy(update={"anchor_node_id": kept_above(a.anchor_node_id)})
+                    if a.anchor_node_id in doomed
+                    else a
                     for a in bundle.asides
-                    if a.anchor_node_id not in doomed and a.private_span not in memory
+                    if a.private_span not in memory
                 ],
             }
         )

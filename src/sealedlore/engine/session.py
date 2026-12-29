@@ -5332,6 +5332,14 @@ class StorySession(
     def asides_at(self, anchor_node_id: str | None) -> list[Aside]:
         return [aside for aside in self.bundle.asides if aside.anchor_node_id == anchor_node_id]
 
+    def _asked_at(self) -> str | None:
+        """The message a Question asked now belongs under: the one the page
+        ends on. Right after a private scene that left no summary that is the
+        scene's last message, which no model is sent: anchored to the last one
+        a model reads, the Question stood above the scene."""
+        shown = self.full_path()
+        return shown[-1].id if shown else None
+
     def delete_aside(self, aside_id: str) -> None:
         self.bundle.asides[:] = [a for a in self.bundle.asides if a.id != aside_id]
         self.save()
@@ -5363,7 +5371,6 @@ class StorySession(
         history = self.path() if history is None else list(history)
         # Earlier asides from a private scene go only to that scene's model.
         span_id = self.open_span.id if self.open_span is not None else None
-        anchor = history[-1].id if history else None
         if lore is None:
             lore = self.retrieve(
                 self._question_as_turn(question), history, allow_network=False
@@ -5397,7 +5404,7 @@ class StorySession(
             ),
             earlier=[
                 (a.question, a.answer)
-                for a in self.asides_at(anchor)
+                for a in self.asides_at(self._asked_at())
                 if a.answer and a.private_span in (None, span_id)
             ],
             summaries=summaries,
@@ -5432,7 +5439,7 @@ class StorySession(
             raise ValueError("the private scene has no model to ask")
         model = span.model if span is not None else self.model
         history = self.private_history(span) if span is not None else self.path()
-        anchor = history[-1].id if history else None
+        anchor = self._asked_at()
         lore = self.retrieve(
             self._question_as_turn(question), history, allow_network=span is None
         ).entries

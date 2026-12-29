@@ -28,6 +28,7 @@ from sealedlore.models.embedding import EmbeddingCacheEntry
 from sealedlore.models.node import Node
 from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.embeddings import embed_or_stop
+from sealedlore.tree import index_nodes
 
 RECALL_KIND = "recall"
 # What one embeddings request may hold, by estimate (see `embed_in_batches`).
@@ -253,8 +254,20 @@ class RecallRuntime:
         for index in range(len(history) - 1, -1, -1):
             users_after[index] = users_after[index + 1] + (history[index].kind == "user")
         wanted: list[str] = []
+        nodes = index_nodes(self.nodes)
+
+        def asked_after(anchor: str | None) -> int | None:
+            """Where on this path a Question stands. One asked right after a
+            private scene that left no summary is under the scene's last
+            message, which is on no model's path: it stands after the last
+            message above the scene."""
+            node = nodes.get(anchor or "")
+            while node is not None and node.meta.private_span is not None:
+                node = nodes.get(node.parent_id or "")
+            return place.get(node.id) if node is not None else None
+
         for aside in reversed(self.bundle.asides):  # the most recent Question first
-            index = place.get(aside.anchor_node_id or "")
+            index = asked_after(aside.anchor_node_id)
             if index is None or aside.private_span is not None or not aside.recalled:
                 continue
             if users_after[index + 1] >= turns:

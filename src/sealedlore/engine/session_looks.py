@@ -104,7 +104,9 @@ class LooksRuntime:
         if self.story.chat:
             self._show_chat_look(character_id, ref_id)
             return
-        path = self.full_path()
+        # The path the looks are read from: written on an ended private scene's
+        # last message, which it leaves out, a look was accepted and never shown.
+        path = self._looks_path()
         if not path:
             raise ValueError("A look can be chosen once the story has begun.")
         span = self.open_span
@@ -118,7 +120,7 @@ class LooksRuntime:
             raise ValueError("That character isn't in the story.")
         if ref_id is not None and all(ref.id != ref_id for ref in character.reference_images):
             raise ValueError(f"That picture isn't one of {character.name}'s any more.")
-        looks = looks_at(self._looks_path())
+        looks = looks_at(path)
         if ref_id is None:
             looks.pop(character_id, None)
         else:
