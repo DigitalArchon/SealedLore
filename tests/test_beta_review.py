@@ -425,7 +425,19 @@ def test_an_error_dialog_carries_the_endpoints_own_words():
         ('{"message":"slow down"}', "slow down"),
         ("Bad gateway", "Bad gateway"),
         ('{"error":{"code":5}}', '{"error":{"code":5}}'),
-        ('{"detail":[{"msg":"a"}]}', '{"detail":[{"msg":"a"}]}'),
+        ('{"detail":[{"msg":"too long"}]}', "too long"),
+        # A kind of error beside its sentence: the sentence was left out.
+        ('{"error":"invalid_request","message":"No model X"}', "invalid_request: No model X"),
+        ('{"error":{"message":"No model X"},"message":"No model X"}', "No model X"),
+        # OpenRouter's: what the provider said stands behind the gateway's own words.
+        (
+            '{"error":{"message":"Provider returned error","code":400,"metadata":{"raw":'
+            '"{\\"error\\":{\\"message\\":\\"max_tokens is too large\\"}}","provider_name":"P"}}}',
+            "Provider returned error: max_tokens is too large",
+        ),
+        ('{"error":{"message":"[a, b] is no model"}}', "[a, b] is no model"),
+        # What can't be seen, and what turns the words round, goes.
+        ('{"error":"no\\u202e credit\\nleft"}', "no credit left"),
     ],
 )
 def test_an_endpoints_error_is_shown_as_its_sentence_not_its_json(body, shown):

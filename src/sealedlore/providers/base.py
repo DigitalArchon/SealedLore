@@ -452,30 +452,50 @@ def error_detail(exc: BaseException, *, body_chars: int = 300) -> str:
     "insufficient balance" or "model not found"."""
     message = str(exc) or type(exc).__name__
     body = getattr(exc, "body", None)
-    said = _said_in(body) if isinstance(body, str) else ""
+    said = relay_said(_said_in(body), body_chars) if isinstance(body, str) else ""
     if said and said not in message:
-        message += "\n\n" + said[:body_chars]
+        message += "\n\n" + said
     return message
 
 
 def _said_in(body: str) -> str:
-    """The sentence in an endpoint's error, out of the JSON it comes in
-    (`{"error": {"message": ...}}` and the shapes near it); a body in no such
-    shape, as it came. Live, a retired model's error was shown as 300
-    characters of JSON, with "You can choose TEE/deepseek-v4.1-flash" in the
-    middle of it."""
+    """What an endpoint's error says, out of the JSON it comes in; a body with
+    no words where they are known to stand, as it came. Live, a retired model's
+    error was shown as 300 characters of JSON, with "You can choose
+    TEE/deepseek-v4.1-flash" in the middle of it."""
+    said: list[str] = []
+    for words in _sentences(body, 8):
+        if not any(words in earlier for earlier in said):
+            said.append(words)
+    return ": ".join(said) or body
+
+
+def _sentences(found: Any, depth: int) -> Iterator[str]:
+    """The words in an endpoint's error, in the order they are best read:
+    `{"error": {"message": …}}` and the shapes near it, a kind of error with its
+    sentence beside it (`{"error": "invalid_request", "message": …}`), a list of
+    them, and the error behind a gateway's own ("Provider returned error", with
+    what the provider said in `metadata.raw`, as often as not JSON again)."""
     from sealedlore.storage.atomic import outside_json
 
-    body = body.strip()
-    try:
-        found = outside_json(body)
-    except (ValueError, RecursionError):
-        return body
-    for _level in range(2):
-        if not isinstance(found, dict):
-            break
-        found = next((found[k] for k in ("error", "message", "detail") if found.get(k)), None)
-    return found.strip() if isinstance(found, str) and found.strip() else body
+    if isinstance(found, str):
+        words = found.strip()
+        inside = None
+        if depth and words[:1] in ("{", "["):
+            try:
+                inside = outside_json(words)
+            except (ValueError, RecursionError):
+                pass  # words that only begin like it
+        if inside is not None:
+            yield from _sentences(inside, depth - 1)
+        elif words:
+            yield words
+    elif isinstance(found, list) and depth:
+        for item in found[:3]:
+            yield from _sentences(item, depth - 1)
+    elif isinstance(found, dict) and depth:
+        for key in ("error", "message", "msg", "detail", "metadata", "raw"):
+            yield from _sentences(found.get(key), depth - 1)
 
 
 class UnconfiguredProvider(ChatProvider):

@@ -1455,6 +1455,27 @@ def test_the_gateway_stands_in_for_nothing_else(status, body, refusal):
         receipt_client(model="TEE/glm-5.1", aci="bound", plain=lambda nonce: (status, body))
 
 
+def test_a_404_is_said_in_the_words_of_the_first_address_that_gave_any():
+    """The same service answers at more than one address: the second's bare
+    "Not found" took the place of what the first had said."""
+    said = [
+        {"error": "RedPill attestation is currently unavailable for model q."},
+        {"error": "Not found"},
+    ]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json=said.pop(0) if len(said) > 1 else said[0])
+
+    client = TeeClient(
+        "https://nano-gpt.com/api/v1",
+        "k",
+        "TEE/q",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(ProviderError, match="currently unavailable for model q"):
+        client._get("/tee/attestation", {})
+
+
 def test_a_chutes_model_with_the_gateway_checks_the_replies_redpill_answers(instances):
     """Chutes answers first and signs nothing; a reply RedPill answers instead
     names its receipt, checked against the gateway's bound keys."""

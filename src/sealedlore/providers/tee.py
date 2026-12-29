@@ -911,7 +911,7 @@ class TeeClient:
                 continue
             if response.status_code == 404:
                 last, last_status = f"{base}{path}: 404", 404
-                said = _error_text(response) if _is_json(response) else said
+                said = said or (_error_text(response) if _is_json(response) else "")
                 continue
             if response.status_code >= 400:
                 # nano-gpt's own words, when it gives any: "Unable to reach RedPill
