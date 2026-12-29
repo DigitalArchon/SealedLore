@@ -655,7 +655,7 @@ def test_the_installer_says_a_folder_it_cannot_read_and_how_to_replace_it(tmp_pa
     assert made == []
 
 
-def test_the_installer_goes_on_where_a_drive_keeps_no_access_lists(tmp_path, monkeypatch):
+def test_the_installer_goes_on_where_a_drive_keeps_no_access_lists(tmp_path, monkeypatch, capsys):
     import types
 
     import sealedlore.storage
@@ -670,6 +670,7 @@ def test_the_installer_goes_on_where_a_drive_keeps_no_access_lists(tmp_path, mon
     target = tmp_path / "tinfoil-v3"
     _install(monkeypatch, target)
     assert tinfoil_v3.folder_problem(target) is None
+    assert "couldn't be set: [Errno 1] Incorrect function" in capsys.readouterr().out
 
 
 def test_the_installer_puts_the_old_install_back_when_the_swap_fails(tmp_path, monkeypatch):

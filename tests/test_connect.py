@@ -206,8 +206,10 @@ def test_a_connection_that_opens_after_the_stop_is_closed_with_nothing_sent(look
         ask, stop = _by_the_chats_client(f"https://slow.example:{port}")
         _raised, took = _stopped(ask, stop)
         assert took < AT_ONCE
+        opened = time.monotonic()
         lookup.set()
         assert read() == b""
+        assert time.monotonic() - opened < AT_ONCE
     finally:
         listener.close()
 

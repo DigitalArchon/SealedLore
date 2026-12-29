@@ -402,6 +402,23 @@ def test_a_verifier_that_cannot_be_read_is_said_and_nothing_is_sent(tmp_path, mo
     assert seen == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="modes that keep the reader out"
+)
+@pytest.mark.parametrize("closed", ["", "tinfoil", "tinfoil/verifier"])
+def test_a_folder_that_cannot_be_read_is_not_said_to_be_missing(tmp_path, closed):
+    """From Python 3.14 `Path.is_file` answers no where it used to raise: the
+    verifier was "not installed", with nothing said of who may read it."""
+    folder = tmp_path / "v3"
+    (folder / "tinfoil" / "verifier").mkdir(parents=True)
+    (folder / closed).chmod(0)
+    try:
+        with pytest.raises(ProviderError, match="can't be read"):
+            v3_verify(HOST, ORIGIN, "s", folder=folder, client=serving(seen=[]))
+    finally:
+        (folder / closed).chmod(0o700)
+
+
 @pytest.mark.parametrize(
     ("raised", "words"),
     [

@@ -173,8 +173,10 @@ def main() -> int:
 
         try:
             winacl.restrict_to_owner(fresh)
-        except OSError:
-            pass  # a drive that keeps no access lists: anyone can read it there
+        except OSError as exc:
+            # A drive that keeps no access lists, where anyone can read it; or it
+            # couldn't be done, which the app says when it tries to.
+            print(f"(Who may read {folder} couldn't be set: {exc})")
     place(fresh, folder)
     print(f"Installed in {folder}; the recorded document verified ({facts.code_tag}).")
     if args.folder:

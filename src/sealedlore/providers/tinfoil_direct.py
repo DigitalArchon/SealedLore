@@ -263,7 +263,14 @@ def v3_verify(
     and isn't the attestation's: nothing is sent with it here."""
     folder = folder if folder is not None else verifier_folder()
     try:
+        # Looked into first: from Python 3.14 a file that can't be read is, to
+        # `folder_problem`, one that isn't there.
+        for part in (folder, folder / "tinfoil", folder / "tinfoil" / "verifier"):
+            if os.path.lexists(part):
+                os.listdir(part)
         problem = tinfoil_v3.folder_problem(folder)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        problem = str(exc)
     except OSError as exc:
         # On Windows, one installed from an administrator's window by a tool of
         # before 3.6.0 can't be read by the app (tools/install_tinfoil_v3.py).
