@@ -81,6 +81,23 @@ def test_a_reply_that_cant_be_read_says_so_in_plain_words(reply: str):
         parse_suggestions(reply)
 
 
+def test_a_list_left_open_keeps_its_whole_options():
+    """GLM 5.3 (live) wrote three good options and no closing bracket, and all
+    three were thrown away with "the reply held no list of suggestions"."""
+    left_open = REPLY.rstrip().removesuffix("]").rstrip()
+    assert parse_suggestions(left_open) == OPTIONS
+    assert parse_suggestions(f"```json\n{left_open}\n```") == OPTIONS
+    # Cut off inside an option: the ones before it are whole.
+    assert parse_suggestions(left_open[:-5]) == OPTIONS[:-1]
+    # A line break inside one, and one whose own quotes weren't escaped.
+    assert parse_suggestions('["I wait.\nThen I go.", "I say "no" and go"') == [
+        "I wait.\nThen I go."
+    ]
+    for nothing in ('["I wai', "[", '[note] "I wait."', "no list"):
+        with pytest.raises(ValueError, match="Ask again"):
+            parse_suggestions(nothing)
+
+
 def test_the_request_names_the_character_and_how_many():
     asked = suggest_request(held="Serrik Vaun", count=4, chat=False)
     assert asked == DEFAULT_TEXTS.fill("suggest.rules", held="Serrik Vaun", count="4")
