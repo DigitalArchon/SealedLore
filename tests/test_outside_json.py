@@ -155,6 +155,9 @@ HELD_OTHERWISE = {
     "storage/template_pictures.py": "the data folder's own list",
     "providers/dcap.py": "DA Toolkit's copy; refused by the TEE client",
     "providers/nras.py": "DA Toolkit's copy; refused by the TEE client",
+    # The one object after "usage": in a reply's bytes; one nested past what
+    # Python reads is a RecursionError there, and a usage that can't be read.
+    "providers/tee_price.py": "DA Assistant's copy; a RecursionError is no usage",
     # Hyprland's own answer about its windows, its size capped and its depth
     # checked first (_deepest); a GTK path SealedLore, using the Keeper alone,
     # never runs.
