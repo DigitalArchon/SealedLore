@@ -11,6 +11,8 @@ FAKE_TOR_MODE (environment):
   impostor      not tor either, but its PROTOCOLINFO names a cookie file of its
                 own, whose bytes it proves it holds
   refuse        refuses ADD_ONION
+  no_pow        tor 0.4.8: refuses ADD_ONION with PoWDefensesEnabled, which it
+                doesn't know, in that tor's words
   obsolete, unrecommended, new
                 what status/version/current says (else "recommended")
   no_version    refuses that question
@@ -184,6 +186,12 @@ def main() -> None:
         elif command == "ADD_ONION":
             if mode == "refuse":
                 send("512 Bad arguments to ADD_ONION")
+                continue
+            if mode == "no_pow" and "PoWDefensesEnabled" in rest:
+                send(
+                    "512 Bad arguments to ADD_ONION: Unrecognized keyword argument "
+                    '"PoWDefensesEnabled"'
+                )
                 continue
             key = rest.split()[0]
             if key == "NEW:ED25519-V3":

@@ -88,6 +88,20 @@ def test_no_safecookie_no_login():
         tor_control.offers_safecookie(reply)
 
 
+def test_a_tor_from_before_the_proof_of_work_defence_is_told_apart():
+    """0.4.8.10's own words, as Ubuntu 24.04 came with it; another refusal isn't it."""
+    old = Reply(
+        512, ['Bad arguments to ADD_ONION: Unrecognized keyword argument "PoWDefensesEnabled"']
+    )
+    assert tor_control.lacks_pow(old)
+    assert not tor_control.lacks_pow(Reply(512, ["Bad arguments to ADD_ONION"]))
+    assert not tor_control.lacks_pow(Reply(551, ["Failed to generate RSA key"]))
+    plain = tor_control.add_onion(None, "unix:/s", pow_defenses=False)
+    assert plain == (
+        "ADD_ONION NEW:ED25519-V3 Flags=MaxStreamsCloseCircuit MaxStreams=16 Port=80,unix:/s"
+    )
+
+
 def test_the_onion_service_command_and_answer():
     command = tor_control.add_onion(None, "unix:/run/x/phone.sock")
     assert command.startswith("ADD_ONION NEW:ED25519-V3 ")
@@ -243,6 +257,17 @@ def stopped(app, service: TorService) -> None:
 
 def commands(log: Path) -> list[str]:
     return [line.split()[0] for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_an_older_tor_publishes_the_onion_without_the_proof_of_work_defence(app, place):
+    """Sent the word it doesn't know, it refused the service each time and
+    phone access gave up. Only a source install meets one: the AppImage brings its own."""
+    service, seen, log = run(app, place, mode="no_pow")
+    wait_for(app, lambda: service.step == "ready")
+    asked = [ln for ln in log.read_text(encoding="utf-8").splitlines() if "ADD_ONION" in ln]
+    assert ["PoWDefensesEnabled=1" in line for line in asked] == [True, False]
+    assert len(seen["keys"]) == 1 and len(seen["address"]) == 1
+    stopped(app, service)
 
 
 def test_tor_is_started_logged_into_and_publishes_the_onion(app, place):

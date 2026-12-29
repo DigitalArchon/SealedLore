@@ -158,15 +158,25 @@ def authenticate(cookie: bytes, client_nonce: bytes, challenge: Reply) -> str:
     return f"AUTHENTICATE {client_hash.hex()}"
 
 
-def add_onion(key: str | None, target: str) -> str:
+_POW = "PoWDefensesEnabled"
+
+
+def add_onion(key: str | None, target: str, *, pow_defenses: bool = True) -> str:
     """The onion service on port 80 to `target` ("unix:/path"), with a key
     kept from before or a new one. Not detached: it lives as long as the
-    control connection, so it can't outlive SealedLore."""
+    control connection, so it can't outlive SealedLore. `pow_defenses`: ask
+    visitors for a proof of work while the service is flooded, which tor takes
+    here from 0.4.9.2 (`lacks_pow`)."""
     blob = key if key else "NEW:ED25519-V3"
-    return (
-        f"ADD_ONION {blob} Flags=MaxStreamsCloseCircuit MaxStreams=16 "
-        f"PoWDefensesEnabled=1 Port=80,{target}"
-    )
+    defenses = f"{_POW}=1 " if pow_defenses else ""
+    return f"ADD_ONION {blob} Flags=MaxStreamsCloseCircuit MaxStreams=16 {defenses}Port=80,{target}"
+
+
+def lacks_pow(reply: Reply) -> bool:
+    """ADD_ONION refused by a tor that doesn't know `PoWDefensesEnabled`: one
+    before 0.4.9.2 (Ubuntu 24.04 came with 0.4.8.10), which answers
+    512 naming the word. Asked again without it, it makes the service."""
+    return reply.status == 512 and _POW.lower() in reply.text().lower()
 
 
 # --- what tor says ----------------------------------------------------------------------

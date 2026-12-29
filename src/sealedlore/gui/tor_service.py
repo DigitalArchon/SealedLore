@@ -319,6 +319,13 @@ class TorService(QObject):
         self._send(tor_control.add_onion(self.key, onion_target(self.paths)), self._on_onion)
 
     def _on_onion(self, reply: Reply) -> None:
+        if tor_control.lacks_pow(reply):
+            plain = tor_control.add_onion(self.key, onion_target(self.paths), pow_defenses=False)
+            self._send(plain, self._on_plain_onion)
+            return
+        self._on_plain_onion(reply)
+
+    def _on_plain_onion(self, reply: Reply) -> None:
         onion = tor_control.onion_of(reply)
         self.service_id = onion.service_id
         if onion.private_key:
