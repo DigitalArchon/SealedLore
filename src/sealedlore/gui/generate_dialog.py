@@ -40,7 +40,7 @@ from sealedlore.gui.workers import WorkerThread, stop_then_let_go
 from sealedlore.models.character import Character
 from sealedlore.models.generation import ReasoningConfig
 from sealedlore.models.story import NEW_STORY_PERSON, NEW_STORY_TENSE
-from sealedlore.providers.base import ChatProvider
+from sealedlore.providers.base import ChatProvider, why_not_whole
 from sealedlore.storage.tavern_lore import lore_from_book
 
 PREMISE_EXAMPLE = (
@@ -435,10 +435,7 @@ class GenerateDialog(QDialog):
             _, self.warnings = parse_generated(self.draft.text)
         except ValueError as exc:
             completed = self.draft.completed
-            if completed is not None and completed.finish_reason == "length":
-                reason = "it ran past the length limit and was cut off"
-            else:
-                reason = str(exc)
+            reason = (why_not_whole(completed) if completed is not None else None) or str(exc)
             self._show_progress(
                 f"The draft couldn't be used: {reason}. Its reply is below; drafting "
                 "again usually works."

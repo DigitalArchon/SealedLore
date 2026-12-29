@@ -53,7 +53,7 @@ from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.plot import Chronicle
 from sealedlore.models.story import Story
-from sealedlore.providers.base import ChatRequest
+from sealedlore.providers.base import ChatRequest, why_not_whole
 
 # A follow-up rewrites only what it changes, but a whole cast made "more
 # badass" is every card's text again.
@@ -117,6 +117,8 @@ class FollowUpRuntime:
         )
         if completed.finish_reason == "length":
             raise ValueError("the reply was cut off before its end: ask for less at once")
+        if why := why_not_whole(completed):
+            raise ValueError(f"nothing of the reply was used: {why}")
         review = parse_review(text, self.bundle, kinds=FOLLOW_UP_KINDS)
         turn = FollowUpTurn(target=STORY, request=request.strip(), summary=review.summary)
         undo = self._kept_for_undo(turn)

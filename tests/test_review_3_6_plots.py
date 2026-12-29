@@ -1063,3 +1063,82 @@ def test_a_location_written_in_setup_stands_unless_another_start_is_chosen(tmp_p
     setup.starting_scene.location = " "
     session.choose_start(well)
     assert session.story.scene.location == "The well"
+
+
+# --- a reply the connection cut off ---------------------------------------------------
+
+
+def cut_off(replies: list[str]):
+    """A provider whose replies end as a dropped connection ends them: no
+    finish reason, and nothing to say it was the end."""
+    from dataclasses import replace
+
+    from sealedlore.providers.base import StreamCompleted
+    from sealedlore.providers.mock import MockChatProvider
+
+    class CutOff(MockChatProvider):
+        def stream(self, request):
+            for event in super().stream(request):
+                if isinstance(event, StreamCompleted):
+                    event = replace(event, finish_reason=None, unterminated=True)
+                yield event
+
+    return CutOff(replies)
+
+
+def test_a_paste_sort_cut_off_or_of_another_shape_is_not_a_sort():
+    import json
+
+    from sealedlore.engine.paste_sorting import PasteSorting
+    from sealedlore.engine.paste_start import parse_sort
+    from sealedlore.models.generation import ReasoningConfig
+    from tests.test_paste_start import PASTE, REPLY
+
+    whole = json.dumps(REPLY)
+    sorting = PasteSorting(cut_off([whole[:-40]]), PASTE, "m", reasoning=ReasoningConfig())
+    list(sorting.stream())
+    with pytest.raises(ValueError, match="the stream ended before the model said it was done"):
+        sorting.result()
+    for shape in (5, True, "Mara", {"1": "world"}):
+        assert parse_sort(json.dumps({**REPLY, "characters": shape}), 8).player == "Mara"
+        with pytest.raises(ValueError, match="it placed no paragraphs"):
+            parse_sort(json.dumps({**REPLY, "paragraphs": shape}), 8)
+
+
+def test_a_draft_cut_off_between_its_parts_says_so(tmp_path):
+    import json
+
+    from sealedlore.engine.drafting import StoryDraft
+    from sealedlore.models.generation import ReasoningConfig
+
+    reply = {"title": "The Harbour", "world": "Fog.", "cast": [{"name": "Ann", "summary": "x"}]}
+    reasoning = ReasoningConfig()
+    draft = StoryDraft(cut_off([json.dumps(reply)]), "A harbour", "m", reasoning=reasoning)
+    list(draft.stream())
+    _bundle, warnings = draft.build(root=tmp_path)
+    assert warnings[0] == (
+        "The draft may be missing its last parts: the stream ended before the model said it "
+        "was done."
+    )
+
+
+def test_a_plot_or_a_follow_up_cut_off_is_put_right_or_refused(tmp_path):
+    from sealedlore.engine.plot_draft import PlotWishes
+    from sealedlore.engine.prompt_texts import PLOT_EXAMPLE
+    from tests.test_followup import HARSHER
+    from tests.test_plot_draft import harbour, run, session_for
+
+    session = session_for(harbour(), tmp_path, [])
+    session.provider = cut_off([PLOT_EXAMPLE])
+    draft, _ = run(session.draft_plot(PlotWishes()))
+    assert len(session.provider.requests) == 2
+    again = session.provider.requests[-1].messages[-1].text
+    assert "The reply was cut off before its end: write the whole plot." in again
+    assert any(note.startswith("The plot may be missing its last part") for note in draft.notes)
+
+    session = session_for(harbour(), tmp_path / "b", [])
+    session.provider = cut_off([HARSHER])
+    world = session.story.world_bible
+    with pytest.raises(ValueError, match="nothing of the reply was used"):
+        run(session.follow_up_story("Harsher."))
+    assert session.story.world_bible == world

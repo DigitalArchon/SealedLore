@@ -109,10 +109,12 @@ def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _items(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
 def _names(value: object) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [name for name in (_text(item) for item in value) if name]
+    return [name for name in (_text(item) for item in _items(value)) if name]
 
 
 def _same(one: str, other: str) -> bool:
@@ -124,8 +126,10 @@ def parse_sort(reply: str, count: int) -> PasteSort:
     placed somewhere unknown goes to the world; a person's paragraph names
     someone of the list, or a person is added for the name it gives; the
     player and everyone present are people of the list. Raises ValueError
-    for a reply with no JSON object in it."""
+    for a reply with no JSON object in it, or none that places paragraphs."""
     data = extract_json(reply, dict, "sorted paragraphs")
+    if not _items(data.get("paragraphs")):
+        raise ValueError("it placed no paragraphs")
     people: list[Person] = []
 
     def person(name: str) -> Person | None:
@@ -139,7 +143,7 @@ def parse_sort(reply: str, count: int) -> PasteSort:
         people.append(found)
         return found
 
-    for item in data.get("characters") or []:
+    for item in _items(data.get("characters")):
         if not isinstance(item, dict) or not _text(item.get("name")):
             continue
         found = person(_text(item.get("name")))
@@ -151,7 +155,7 @@ def parse_sort(reply: str, count: int) -> PasteSort:
         found.from_work = "" if work.casefold() in ("", "null", "none") else work
 
     places: list[tuple[str, str]] = [(WORLD, "")] * count
-    for item in data.get("paragraphs") or []:
+    for item in _items(data.get("paragraphs")):
         if not isinstance(item, dict):
             continue
         number = item.get("n")

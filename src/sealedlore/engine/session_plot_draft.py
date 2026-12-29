@@ -33,7 +33,13 @@ from sealedlore.engine.session_plot import SessionNotice
 from sealedlore.engine.story_plot import document_from_story, without_plot
 from sealedlore.messages import PromptMessage
 from sealedlore.models.plot_file import PlotDocument
-from sealedlore.providers.base import ChatRequest, ReasoningDelta, StreamCompleted, TextDelta
+from sealedlore.providers.base import (
+    ChatRequest,
+    ReasoningDelta,
+    StreamCompleted,
+    TextDelta,
+    why_not_whole,
+)
 
 # How often a long reply says how far it has got.
 PROGRESS_SECONDS = 2.0
@@ -99,6 +105,8 @@ class PlotDraftRuntime:
         problems = plot_problems(merged, opening=not self.nodes, own_notes=own)
         if completed.finish_reason == "length":
             problems.insert(0, "The reply was cut off before its end: write the plot shorter.")
+        elif why_not_whole(completed):
+            problems.insert(0, "The reply was cut off before its end: write the whole plot.")
         repaired = False
         if problems:
             yield SessionNotice("Writing the plot: putting right what it can't use as written…")
@@ -121,6 +129,8 @@ class PlotDraftRuntime:
         notes += plot_problems(document, opening=not self.nodes, own_notes=own)
         if completed.finish_reason == "length":
             notes.append("The model ran out of room: the plot may be missing its last part.")
+        elif why := why_not_whole(completed):
+            notes.append(f"The plot may be missing its last part: {why}.")
         # Notes the document changed are the plot writer's: unread in Setup.
         notes += self.set_plot_document(document, notes_by="model")
         return PlotDraft(document=document_from_story(self.bundle), notes=notes, repaired=repaired)

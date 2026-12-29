@@ -34,6 +34,7 @@ from sealedlore.providers.base import (
     StreamCompleted,
     StreamEvent,
     TextDelta,
+    why_not_whole,
 )
 from sealedlore.storage.image_meta import picture_kind
 from sealedlore.storage.images import REFS_DIR
@@ -121,6 +122,9 @@ class StoryDraft:
         story is built around.
         """
         scenario, warnings = parse_generated(self.text)
+        # Cut off between two of its parts, a draft still reads as one.
+        if self.completed is not None and (why := why_not_whole(self.completed)):
+            warnings.insert(0, f"The draft may be missing its last parts: {why}.")
         self.brought = []
         if self.characters:
             put_in_characters(

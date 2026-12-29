@@ -27,6 +27,7 @@ from sealedlore.providers.base import (
     StreamCompleted,
     StreamEvent,
     TextDelta,
+    why_not_whole,
 )
 from sealedlore.storage.repository import append_api_log
 
@@ -79,10 +80,10 @@ class PasteSorting:
 
     def result(self) -> PasteSort:
         """The sort for every paragraph, those past MOST_PARAGRAPHS in the
-        world. Raises ValueError for a reply that can't be read, or one cut
-        off by its length limit."""
-        if self.completed is not None and self.completed.finish_reason == "length":
-            raise ValueError("the reply ran past its length limit and was cut off")
+        world. Raises ValueError for a reply that can't be read, or that
+        didn't come whole: what is there reads as a sort that placed little."""
+        if self.completed is not None and (why := why_not_whole(self.completed)):
+            raise ValueError(why)
         sort = parse_sort(self.text, len(self.sorted_parts))
         sort.places += [("world", "")] * (len(self.parts) - len(self.sorted_parts))
         return sort
