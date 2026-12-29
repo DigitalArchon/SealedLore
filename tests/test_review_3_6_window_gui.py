@@ -429,3 +429,33 @@ def test_the_window_uses_the_keys_a_save_read_even_when_it_isnt_saved(
     assert [p.name for p in window.config.providers] == ["default"]
     assert window.config.active_provider().api_key == KEY
     window.close()
+
+
+# --- found by the network review: an address dropped as the settings are read ---------
+
+
+def test_settings_asks_for_an_address_that_couldnt_be_read_and_then_about_its_key(
+    app, tmp_path, monkeypatch
+):
+    said = _asked(monkeypatch)
+    save_config(_two(), root=tmp_path)
+    path = tmp_path / "config.json"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("https://router.example", "https://router .example"))
+    keychain.forget()
+    config, _notice = load_config_or_recover(root=tmp_path)
+    dialog = _settings(config, tmp_path)
+    (note,) = dialog.held_back_notes
+    assert "The address for Router couldn't be read" in note.text()
+
+    # Something else saved meanwhile: there is no place to ask about yet.
+    dialog.max_tokens.setValue(dialog.max_tokens.value() + 1)
+    dialog.save_and_stay()
+    assert not said and _sent(config)["Router"][1] == ""
+
+    dialog.endpoint_list.setCurrentRow(1)
+    dialog.base_url.setText("https://router.example/v1")
+    dialog.save_and_stay()
+    assert len(said) == 1 and "Use the saved key with router.example?" in said[0]
+    assert _sent(config)["Router"] == ("https://router.example/v1", "")
+    assert config.providers[1].api_key == "sk-r"  # kept, for when Yes is said

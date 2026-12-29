@@ -97,6 +97,7 @@ from sealedlore.models.config import (
     MediaEndpoint,
     ProviderConfig,
     _same_host,
+    address_unread,
     chat_api,
     credentials,
     endpoint_service,
@@ -3527,6 +3528,8 @@ class SettingsDialog(QDialog):
         held: list[KeyMove] = []
         for slot, holder, address in self.config.key_holders():
             now = key_origin(address)
+            if address_unread(address):
+                continue  # nowhere to ask about (`_held_back_box`)
             if holder.api_key and holder.key_saved_for and now and now != holder.key_saved_for:
                 declined = holder.key_declined_for == now
                 held.append(KeyMove(slot, holder, holder.key_saved_for, now, declined))
@@ -3547,11 +3550,17 @@ class SettingsDialog(QDialog):
     def _held_back_box(self) -> QWidget | None:
         """On the Endpoints page, each saved key held back from its address's
         new place: where it is for, where it isn't sent, and Ask again…, or a
-        key typed into its field for the new address. None when none is."""
+        key typed into its field for the new address. And each address that
+        couldn't be read, to enter again. None when there is none."""
         held = self._held_back()
         in_clear = self._held_in_clear()
+        unread = [
+            slot
+            for slot, holder, _address in self.config.key_holders()
+            if address_unread(holder.base_url)
+        ]
         self.held_back_notes: list[QLabel] = []
-        if not held and not in_clear:
+        if not held and not in_clear and not unread:
             return None
         box = QWidget()
         box.setObjectName("heldBackKeys")
@@ -3560,6 +3569,15 @@ class SettingsDialog(QDialog):
         heading = QLabel("Keys held back")
         heading.setObjectName("peopleSection")
         rows.addWidget(heading)
+        for slot in unread:
+            note = _note_label()
+            note.setText(
+                f"The address for {_key_said(slot)} couldn't be read from the settings, so its "
+                "key is sent nowhere. Enter the address again: Save then asks whether the saved "
+                "key may go there."
+            )
+            rows.addWidget(note)
+            self.held_back_notes.append(note)
         for move in held:
             row = QHBoxLayout()
             note = _note_label()

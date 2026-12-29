@@ -23,7 +23,16 @@ from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.aside import Aside
 from sealedlore.models.authoring import ReviewRecord
 from sealedlore.models.character import Character
-from sealedlore.models.config import Config, bind_unbound_keys, key_withheld, without_password
+from sealedlore.models.config import (
+    UNREAD_ADDRESS,
+    UNREAD_PLACE,
+    Config,
+    address_unread,
+    bind_unbound_keys,
+    key_origin,
+    key_withheld,
+    without_password,
+)
 from sealedlore.models.embedding import EmbeddingCacheEntry
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.memory import Recollection
@@ -541,12 +550,14 @@ def _withheld_note(config: Config) -> str | None:
     """What is said of each key that isn't sent because its address names
     another place than it was saved for (config.json edited by hand, or No
     in Settings), or would go over plain http to another machine and hasn't
-    been confirmed for it: once, at start, beside the refusal each request
-    makes."""
+    been confirmed for it, and of each address that couldn't be read
+    (`_drop`; not again for one left blank to take it): once, at start,
+    beside the refusal each request makes."""
     said = [
         why
         for slot, holder, address in config.key_holders()
-        if (
+        if (holder.base_url or not address_unread(address))
+        and (
             why := key_withheld(
                 holder.api_key,
                 holder.key_saved_for,
@@ -610,6 +621,8 @@ def _fill_addresses(config: Config, root: Path | None, *, in_use: bool) -> str |
         written = holder.base_url
         if slot not in config.keychain_slots or without_password(written) != written:
             continue
+        if address_unread(written):
+            continue  # nothing to hold it to: left there, for the address entered again
         stored = keychain.read(slot, root, in_use=in_use)  # KeychainError: as for a key
         if stored is None:
             lost.append(slot.removeprefix(keychain.ADDRESS))
@@ -648,7 +661,9 @@ def load_config_or_recover(root: Path | None = None) -> tuple[Config, str | None
     doesn't validate (an older SealedLore reading a newer one's settings: a
     reasoning level or a limit it doesn't know yet, or a hand edit) goes
     back to its default alone, and everything else is kept: the prompt
-    edits, saved prompts and paired phones with it. A file that isn't JSON
+    edits, saved prompts and paired phones with it. An endpoint's address has
+    no default to go back to: nothing is sent there until it is entered again
+    (`_unread_endpoint`). A file that isn't JSON
     at all (a torn write) starts over from the defaults. Either way the file
     as it was is kept beside it first (`_set_aside`), never over an earlier
     copy, so what was dropped can be copied back by hand. A file that can't
@@ -699,12 +714,14 @@ def load_config_or_recover(root: Path | None = None) -> tuple[Config, str | None
                 "Settings couldn't be read (they may be from a newer SealedLore); starting "
                 f"with the defaults.{kept}"
             )
-        else:
+        elif defaults := [where for where in dropped if where]:
             notes.append(
                 "Some settings couldn't be read (they may be from a newer SealedLore) and are "
-                f"back to their defaults: {', '.join(dropped)}. Everything else is as it was."
+                f"back to their defaults: {', '.join(defaults)}. Everything else is as it was."
                 f"{kept}"
             )
+        else:  # only what the note on the keys says (`_withheld_note`)
+            notes.append(f"Not all of an endpoint's settings could be read.{kept}")
     config = config or Config()
     _take_listings(config, root)
     key_note = _fill_keys(config, root)
@@ -721,8 +738,9 @@ _MOST_DROPPED = 500
 
 def _what_validates(data: dict[str, Any]) -> tuple[Config | None, list[str]]:
     """The config from `data`, dropping each value validation names until
-    the rest validates, and where each was. None when even what is left
-    won't (an error naming no value)."""
+    the rest validates, and where each was ("" for one with no default to go
+    back to, `_unread_endpoint`). None when even what is left won't (an error
+    naming no value)."""
     data = copy.deepcopy(data)
     dropped: list[str] = []
     for _ in range(_MOST_DROPPED):
@@ -741,7 +759,8 @@ def _drop(data: dict[str, Any], location: tuple[Any, ...]) -> str | None:
     """The deepest value along `location` that is in `data`, taken out, so
     that its default stands in; where it was. A value inside a list (a
     provider, say) loses only its own field when the error names one.
-    None when not even the first step is there."""
+    None when not even the first step is there, and "" when its default may
+    not stand in (`_unread_endpoint`)."""
     path: list[tuple[Any, Any]] = []
     here: Any = data
     for step in location:
@@ -756,11 +775,48 @@ def _drop(data: dict[str, Any], location: tuple[Any, ...]) -> str | None:
     if not path:
         return None
     container, key = path[-1]
+    if _unread_endpoint(container, [step for _container, step in path]):
+        return ""
     del container[key]
     where = ""
     for _container, step in path:
         where += f"[{step}]" if isinstance(step, int) else (f".{step}" if where else step)
     return where
+
+
+# The endpoints of a config beside the chat ones, which are in a list.
+_ENDPOINTS = ("embedding_provider", "image_endpoint", "video_endpoint", "private_provider")
+
+
+def _unread_endpoint(container: Any, path: list[Any]) -> bool:
+    """An endpoint's address that couldn't be read, the place its key was
+    saved for, or an endpoint that is no endpoint at all, made one that
+    nothing is sent to: the address is `UNREAD_ADDRESS` until it is entered
+    again, and the key, here or in the keychain, stays with the place it was
+    for. At the default address it was sent to NanoGPT, whoever's it was.
+    False for any other value, whose default may stand in."""
+    *parents, field = path
+    if not parents and field in _ENDPOINTS:
+        container[field] = {"base_url": UNREAD_ADDRESS, "key_saved_for": UNREAD_PLACE}
+        if field == "private_provider":
+            container[field]["name"] = "private"
+        return True
+    if not (parents[:1] == ["providers"] and len(parents) == 2) and (
+        len(parents) != 1 or parents[0] not in _ENDPOINTS
+    ):
+        return False
+    if field == "base_url":
+        text = str(container[field])
+        # With a password in it, damaged, where its host begins is a guess.
+        place = "" if "@" in text else key_origin(text)
+        container[field] = UNREAD_ADDRESS
+        if not container.get("key_saved_for"):
+            container["key_saved_for"] = place if 0 < len(place) <= 200 else UNREAD_PLACE
+        return True
+    if field == "key_saved_for":
+        container[field] = UNREAD_PLACE
+        return True
+    return False
 
 
 def _aside_names(path: Path) -> Iterator[Path]:

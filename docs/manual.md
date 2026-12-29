@@ -4702,6 +4702,10 @@ used it says why; entering the key again for the new address sends it there.
 A No is remembered for that address, so later saves don't ask again: under
 **Keys held back** on Settings → Endpoints, each such key says where it is
 for and where it isn't sent, with **Ask again…** to be asked once more.
+An address in `config.json` that can't be read (damaged by hand, or one
+SealedLore refuses) is never replaced by another: `https://address-needed.invalid`
+stands in for it, nothing is sent there, and its key is kept until you enter the
+address again, when Save asks whether the key may go there.
 A key (or a password written into the address) that would go over plain http
 to another machine on your network, where anyone on that network can read it,
 is sent only once you have confirmed it for that machine: Save asks when you

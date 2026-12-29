@@ -662,6 +662,20 @@ def key_origin(url: str) -> str:
     return f"{scheme}://{host}"
 
 
+# What an endpoint has for an address when the one in config.json couldn't be
+# read (storage/repository.py `_drop`): a name nothing can ever have
+# (RFC 6761). Not the field's own default, NanoGPT's or the chat endpoint's,
+# which would have been sent the key, and what is written, in its place.
+UNREAD_ADDRESS = "https://address-needed.invalid"
+# Where the key beside it was saved for, when that can't be told either.
+UNREAD_PLACE = "an address that couldn't be read"
+
+
+def address_unread(url: str) -> bool:
+    """Whether `url` stands in for an address that couldn't be read."""
+    return key_origin(url) == UNREAD_ADDRESS
+
+
 def key_withheld(
     key: str, saved_for: str, address: str, whose: str, clear_for: str | None = ""
 ) -> str | None:
@@ -676,8 +690,14 @@ def key_withheld(
     address in `sealedlore configure`): nothing is taken as confirmed, a key
     already going there before this was asked included (the author, Nov 14
     2026). `clear_for` None: that isn't asked (what Settings asks about).
+    With a key or none, nothing goes where the address couldn't be read.
     Never the key itself in the words. (The DA apps' design, Nov 2026.)"""
     now = key_origin(address)
+    if address_unread(address):
+        return (
+            f"The address for {whose} couldn't be read from the settings, so nothing is sent "
+            "for it: enter it again in Settings."
+        )
     if key and saved_for and now != saved_for:
         return (
             f"The key for {whose} was saved for {saved_for}, and its address is now "
@@ -1234,9 +1254,15 @@ def bind_unbound_keys(config: Config) -> None:
     time it is loaded (and one saved by code that recorded none). One the
     keychain holds back (locked: listed there, and blank here) too: its
     address edited before the key could be read, it went to the new one."""
+    chat = config.active_provider()
     for slot, holder, address in config.key_holders():
         if (holder.api_key or slot in config.keychain_slots) and not holder.key_saved_for:
-            holder.key_saved_for = key_origin(address)
+            if address_unread(address):
+                # The chat endpoint's address, left blank to take: the place
+                # that key was for is this one's too.
+                holder.key_saved_for = (chat and chat.key_saved_for) or UNREAD_PLACE
+            else:
+                holder.key_saved_for = key_origin(address)
 
 
 def rebind_keys(
@@ -1294,6 +1320,8 @@ def rebind_keys(
         holder.key_declined_for = ""
         if saved_for != now:
             holder.key_saved_for = saved_for
+            if address_unread(address):
+                continue  # nowhere to ask about until it is entered again
             declined = old_holder.key_declined_for == now
             if declined:
                 holder.key_declined_for = now
