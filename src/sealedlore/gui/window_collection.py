@@ -429,6 +429,10 @@ class CollectionWindow:
                         replace=replace,
                         clean=self._clean_picture,
                     )
+                    # Kept before anything else is brought over: whatever
+                    # went wrong with the log left them in memory alone,
+                    # gone with the window.
+                    self._save_collection()
                     # What drawing them cost comes back with them (the log is
                     # append-only), an entry at a time: never held whole.
                     try:
@@ -436,8 +440,7 @@ class CollectionWindow:
                         for entry in new_log_entries(backup, log):
                             append_api_log(COLLECTION_ID, entry, root=self.root)
                     except OSError as exc:
-                        # The characters are back all the same; the save
-                        # below says so itself if it can't be made either.
+                        # The characters are back all the same.
                         log_problem = str(exc)
         except BackupError as exc:
             self._warn_plain("Couldn't restore your characters", str(exc))
@@ -448,7 +451,6 @@ class CollectionWindow:
                 "The characters were put back, but what drawing them had cost couldn't be "
                 f"added to the log here ({log_problem}).",
             )
-        self._save_collection()
         self.collection_page.forget_pictures()
         self.collection_page.forget_forms()
         self.show_collection(True)

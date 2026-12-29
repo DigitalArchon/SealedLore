@@ -36,6 +36,7 @@ from sealedlore.storage.atomic import (
     append_jsonl,
     append_jsonl_file,
     atomic_write_json,
+    iter_jsonl,
     nests_deeper,
     open_private,
     parse_jsonl_lines,
@@ -873,14 +874,7 @@ def iter_api_log(story_id: str, root: Path | None = None) -> Iterator[Any]:
     """The story's API log as `read_api_log` reads it, a record at a time
     and never held whole (a story backup writes it out as it goes). A byte
     that isn't UTF-8 is read as U+FFFD, as `read_api_log_since` reads one."""
-    path = story_dir(story_id, root) / "api_log.jsonl"
-    try:
-        handle = path.open("rb")
-    except FileNotFoundError:
-        return
-    with handle:
-        for line in handle:  # binary: split at "\n" alone
-            yield from parse_jsonl_lines([line.decode("utf-8", errors="replace")])
+    return iter_jsonl(story_dir(story_id, root) / "api_log.jsonl")
 
 
 def read_api_log_since(

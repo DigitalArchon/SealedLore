@@ -228,7 +228,8 @@ def usage_report(
     cache_ttl: str = "5m",
 ) -> UsageReport:
     prices = prices or {}
-    entries = list(entries)
+    # A line of a log edited by hand may be JSON and no entry at all.
+    entries = [entry for entry in entries if isinstance(entry, dict)]
     # Responses don't name their model; their request entries do.
     model_of: dict[str, str] = {}
     for entry in entries:

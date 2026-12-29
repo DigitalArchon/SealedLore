@@ -335,9 +335,18 @@ def restore(
 def new_log_entries(backup: Backup, log: Sequence[dict[str, Any]]) -> Iterator[dict[str, Any]]:
     """The backup's log entries the folder's log doesn't have yet (by id), one
     at a time while the backup is open, to append as they come: what drawing
-    the characters cost comes back with them."""
-    known = {entry.get("id") for entry in log if entry.get("id")}
-    return (entry for entry in backup.log() if entry.get("id") and entry["id"] not in known)
+    the characters cost comes back with them. An entry whose id isn't text is
+    none this app wrote, and is left out: a list or an object there can't
+    even be looked for among the ids here."""
+    known = {entry_id for entry in log if (entry_id := _entry_id(entry))}
+    for entry in backup.log():
+        if (entry_id := _entry_id(entry)) and entry_id not in known:
+            yield entry
+
+
+def _entry_id(entry: Any) -> str | None:
+    entry_id = entry.get("id") if isinstance(entry, dict) else None
+    return entry_id if isinstance(entry_id, str) else None
 
 
 class _Files:

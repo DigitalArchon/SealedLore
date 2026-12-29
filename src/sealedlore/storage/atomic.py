@@ -648,15 +648,30 @@ def append_jsonl_file(path: Path, source: Path) -> None:
                         view = view[handle.write(view) :]
 
 
+def iter_jsonl(path: Path) -> Iterator[Any]:
+    """Every record in the file, one at a time and never held whole. A line
+    that isn't JSON (a crash mid-write, a hand edit) is skipped rather than
+    costing every reader the whole log, and so is one cut short inside a
+    character: a byte that isn't UTF-8 is read as U+FFFD. Read strictly, one
+    append a full disk cut in the middle of an "é" and the whole log could
+    never be read again.
+
+    A record ends at its newline and nowhere else: `str.splitlines` also
+    breaks at U+2028, U+2029 and U+0085, which JSON leaves unescaped inside a
+    string, and would cut such a record into pieces that parse as nothing. A
+    file read in binary is split at the newline alone."""
+    try:
+        handle = path.open("rb")
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    with handle:
+        for line in handle:
+            yield from parse_jsonl_lines([line.decode("utf-8", errors="replace")])
+
+
 def read_jsonl(path: Path) -> list[Any]:
-    """Every record in the file. A line that isn't JSON (a crash mid-write, a
-    hand edit) is skipped rather than costing every reader the whole log."""
-    if not path.exists():
-        return []
-    # A record ends at its newline and nowhere else: `splitlines` also breaks
-    # at U+2028, U+2029 and U+0085, which JSON leaves unescaped inside a
-    # string, and would cut such a record into pieces that parse as nothing.
-    return parse_jsonl_lines(path.read_text(encoding="utf-8").split("\n"))
+    """Every record in the file, as `iter_jsonl` reads them."""
+    return list(iter_jsonl(path))
 
 
 def parse_jsonl_lines(lines: list[str]) -> list[Any]:
@@ -666,6 +681,8 @@ def parse_jsonl_lines(lines: list[str]) -> list[Any]:
             continue
         try:
             records.append(json.loads(line))
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # Not JSON, a number of more digits than Python reads, or nested
+            # past what it reads (a story backup's log is whoever made it's).
             continue
     return records
