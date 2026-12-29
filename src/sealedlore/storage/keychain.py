@@ -529,6 +529,13 @@ def known(slot: str, root: Path | None) -> bool:
         return account(slot, root) in _known
 
 
+def held(slot: str, root: Path | None) -> str | None:
+    """What this process last read from the keychain or put there under the
+    slot; None when it has done neither. Nothing is asked."""
+    with _lock:
+        return _known.get(account(slot, root))
+
+
 def absent(slot: str, root: Path | None) -> bool:
     """This process asked the keychain for the slot and it answered that it
     has no such entry: gone from it, not merely out of reach (locked, or no

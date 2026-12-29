@@ -14,11 +14,18 @@ from pathlib import Path
 import pytest
 
 from sealedlore.engine.usage import usage_report
-from sealedlore.storage import collection, disk
+from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.storage import atomic, collection, disk, keychain
 from sealedlore.storage.collection_backup import new_log_entries, open_backup, write_backup
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import DiskPictures
-from sealedlore.storage.repository import append_api_log, iter_api_log, read_api_log
+from sealedlore.storage.repository import (
+    append_api_log,
+    iter_api_log,
+    load_config,
+    read_api_log,
+    save_config,
+)
 
 # --- S5: a log line cut short inside a character ------------------------------------
 
@@ -183,3 +190,106 @@ def test_a_file_that_cant_be_read_to_its_end_isnt_put_on_the_share_half(tmp_path
     with pytest.raises(OSError, match="Input/output error"):
         disk.write_bytes(target, source=source)
     assert target.read_bytes() == b"GOOD"
+
+
+# --- S7: keys moved between the keychain and config.json ----------------------------
+
+KEY = "sk-farm-0001"
+WITH_PASSWORD = "https://farm:barn-door@models.example.org/v1"
+
+
+def _full(monkeypatch) -> None:
+    def no_room(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(atomic.tempfile, "mkstemp", no_room)
+
+
+def _started_again(root: Path) -> Config:
+    keychain.forget()  # another process: it knows nothing of this one's
+    return load_config(root)
+
+
+def _with_keys(root: Path, address: str = WITH_PASSWORD) -> Config:
+    config = Config(providers=[ProviderConfig(name="farm", base_url=address, api_key=KEY)])
+    save_config(config, root)
+    return config
+
+
+def test_keys_moved_to_the_file_leave_the_keychain_only_once_the_file_has_them(
+    tmp_path, monkeypatch, memory_keychain
+):
+    config = _with_keys(tmp_path)
+    assert KEY in memory_keychain.store.values()
+    config.key_storage = "file"
+    with monkeypatch.context() as full:
+        _full(full)
+        with pytest.raises(OSError):
+            save_config(config, tmp_path)
+    after = _started_again(tmp_path)
+    assert (after.providers[0].api_key, after.providers[0].base_url) == (KEY, WITH_PASSWORD)
+    # Room again: the file has them now, and nothing is left behind.
+    keychain.forget()
+    config = load_config(tmp_path)
+    config.key_storage = "file"
+    save_config(config, tmp_path)
+    assert memory_keychain.store == {}
+    after = _started_again(tmp_path)
+    assert (after.providers[0].api_key, after.providers[0].base_url) == (KEY, WITH_PASSWORD)
+
+
+def test_the_save_after_a_failed_one_still_empties_the_keychain(
+    tmp_path, monkeypatch, memory_keychain
+):
+    """Held as it was: what a failed save was to take out is taken out by the
+    one that works."""
+    config = _with_keys(tmp_path)
+    config.key_storage = "file"
+    with monkeypatch.context() as full:
+        _full(full)
+        with pytest.raises(OSError):
+            save_config(config, tmp_path)
+    save_config(config, tmp_path)
+    assert memory_keychain.store == {}
+    assert _started_again(tmp_path).providers[0].api_key == KEY
+
+
+def test_a_key_changed_with_its_address_stays_with_it_when_the_save_fails(tmp_path, monkeypatch):
+    """The file on disk still names the old address: the new key under its
+    slot would have gone there with the next start."""
+    config = _with_keys(tmp_path)
+    config.providers[0].base_url = "https://farm:hayloft@other.example.net/v1"
+    config.providers[0].api_key = "sk-other-0002"
+    config.providers[0].key_saved_for = "https://other.example.net"
+    with monkeypatch.context() as full:
+        _full(full)
+        with pytest.raises(OSError):
+            save_config(config, tmp_path)
+    after = _started_again(tmp_path)
+    assert (after.providers[0].api_key, after.providers[0].base_url) == (KEY, WITH_PASSWORD)
+    keychain.forget()
+    save_config(config, tmp_path)
+    after = _started_again(tmp_path)
+    assert after.providers[0].api_key == "sk-other-0002"
+    assert after.providers[0].base_url == "https://farm:hayloft@other.example.net/v1"
+
+
+def test_a_key_is_in_the_file_or_the_keychain_at_every_step_of_a_save(tmp_path, monkeypatch):
+    """Whichever step a crash stops at."""
+    seen: list[bool] = []
+
+    def look() -> None:
+        in_keychain = KEY in keychain._keyring().store.values()
+        in_file = KEY in (tmp_path / "config.json").read_text(encoding="utf-8")
+        seen.append(in_keychain or in_file)
+
+    config = _with_keys(tmp_path, "https://models.example.org/v1")
+    for name in ("_set", "_delete"):
+        real = getattr(keychain, name)
+        monkeypatch.setattr(keychain, name, lambda *a, real=real: (look(), real(*a), look())[1])
+    replaced = atomic.replace
+    monkeypatch.setattr(atomic, "replace", lambda *a: (look(), replaced(*a), look())[1])
+    for storage in ("file", "keychain", "file"):
+        config.key_storage = storage
+        save_config(config, tmp_path)
+    assert len(seen) >= 10 and all(seen)
