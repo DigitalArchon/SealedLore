@@ -6938,6 +6938,10 @@ class MainWindow(
         ]
         return steps
 
+    def _ended_unheard(self, thread: QThread) -> None:
+        if self._thread is thread:
+            self._on_generation_finished()
+
     def _let_go_of_job(self) -> None:
         """The window is closing and its job hasn't ended LET_GO_MS after
         its Stop (a wait no Stop reaches: a disk or a share that has gone, a
@@ -6946,7 +6950,12 @@ class MainWindow(
         saved (`StorySession.let_go`), and the window closes. The process
         ends without waiting for it (gui/app.py `_leave`)."""
         thread = self._thread
-        if not self._close_when_idle or thread is None or not thread.isRunning():
+        if not self._close_when_idle or thread is None:
+            return
+        if not thread.isRunning():
+            # Ended, and heard of in a moment; or never started (no thread to be
+            # had), which nothing will be heard of: the window couldn't be closed.
+            QTimer.singleShot(0, self, lambda: self._ended_unheard(thread))
             return
         self._job_let_go = True
         let_go(thread, self._worker)

@@ -15,7 +15,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
-from sealedlore.gui import builtin_embeddings, window_phone  # noqa: E402
+from sealedlore.gui import builtin_embeddings, main_window, window_phone  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.providers import local_embeddings  # noqa: E402
 from sealedlore.storage.paths import stories_dir  # noqa: E402
@@ -142,7 +142,7 @@ ENDS = """
 import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
-from sealedlore.gui import app, main_window
+from sealedlore.gui import app, main_window, workers
 
 closing, shown = main_window.MainWindow.closeEvent, main_window.MainWindow.show
 
@@ -152,6 +152,8 @@ def close_event(self, event):
         QTimer.singleShot(200, box, box.accept)
         box.exec()
     QTimer.singleShot(0, self, late)
+    # And what a thread hands on meanwhile: a video accepted, its record to keep.
+    workers.post(self, print, "kept")
     closing(self, event)
 
 def show(self):
@@ -167,7 +169,8 @@ print("ended", code, flush=True)
 def test_the_app_ends_with_its_window_whatever_comes_after(tmp_path):
     """Qt takes back its last window's quit when another is shown: a box over
     the closed window, dismissed, left the process running with none and the
-    data folder held, "SealedLore is already running" at the next start."""
+    data folder held, "SealedLore is already running" at the next start. What
+    had come back by then is still taken in."""
     done = subprocess.run(
         [sys.executable, "-c", ENDS, str(tmp_path)],
         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
@@ -176,6 +179,22 @@ def test_the_app_ends_with_its_window_whatever_comes_after(tmp_path):
         check=False,
     )
     assert b"ended 0" in done.stdout, done.stderr.decode(errors="replace")[-2000:]
+    assert b"kept" in done.stdout
+
+
+def test_a_window_whose_job_never_got_a_thread_can_be_closed(
+    app, tmp_path, story, cast, monkeypatch
+):
+    """No thread to be had: nothing of it ends, so nothing was heard, and the
+    window said "Stopping…" for good."""
+    monkeypatch.setattr(main_window, "LET_GO_MS", 100)
+    monkeypatch.setattr(main_window.WorkerThread, "start", lambda _self: None)
+    window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}"])
+    window.show()
+    _send(window, "I go up.")
+    window.close()
+    assert window.isVisible() and window._close_when_idle
+    wait_for(app, lambda: not window.isVisible())
 
 
 def test_a_stories_folder_that_cant_be_read_ends_the_search(

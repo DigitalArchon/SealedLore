@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from PySide6 import QtCore
-from PySide6.QtCore import QCoreApplication, Qt
+from PySide6.QtCore import QCoreApplication, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from sealedlore import __version__
@@ -170,8 +170,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Ended with the window, whatever comes after it: Qt takes back the quit of
     # its last window's close when another is shown, and a box over the closed
     # window (an attestation refused as it closed) left the process running
-    # with none, holding the data folder's lock.
-    window.closed.connect(lambda: app.exit(0))
+    # with none, holding the data folder's lock. After what has come back
+    # already is taken in: a video accepted, and paid for, as it closed has its
+    # record still to be written.
+    window.closed.connect(lambda: QTimer.singleShot(0, app, lambda: app.exit(0)))
     _tell_unwritten(window)
     if options.story:
         window.open_story(options.story)
