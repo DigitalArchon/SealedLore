@@ -251,6 +251,10 @@ class LooksRuntime:
         )
         try:
             if fetched is None:
+                if span is not None:
+                    # The scene's own model again, whose passage may just
+                    # have failed its check.
+                    self._tee_guard()
                 text, completed = provider.complete(pending.request)
             elif "error" in fetched:
                 raise fetched["error"]  # type: ignore[misc]

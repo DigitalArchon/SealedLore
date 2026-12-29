@@ -21,14 +21,16 @@ from sealedlore.engine import session_reasoning
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.ids import utc_now_iso
+from sealedlore.models.character import Character
 from sealedlore.models.config import Config, ModelReasoning, ProviderConfig
 from sealedlore.models.node import Usage
+from sealedlore.models.private import Attestation
 from sealedlore.providers import http as http_module
 from sealedlore.providers import images as images_module
 from sealedlore.providers import tee as tee_module
 from sealedlore.providers import videos as videos_module
 from sealedlore.providers.anthropic import AnthropicProvider
-from sealedlore.providers.base import ProviderError, StreamCancelled
+from sealedlore.providers.base import ChatRequest, ProviderError, StreamCancelled
 from sealedlore.providers.chutes_catalog import fetch_chutes_models
 from sealedlore.providers.chutes_provider import ChutesE2EEProvider
 from sealedlore.providers.decisions import DecisionsClient
@@ -50,7 +52,10 @@ from sealedlore.providers.tinfoil_direct import Listing
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
 from tests import test_chutes_provider as chutes_tests
 from tests import test_private_mode as private_tests
-from tests.test_private import build, enter
+from tests.test_chat import chat_session, say
+from tests.test_looks import pick_reply, with_pictures
+from tests.test_private import _long_scene, build, enter, play
+from tests.test_private import turn as private_turn
 from tests.test_private_mode import fake, setup  # noqa: F401 - fixtures
 from tests.test_reasoning import turn
 from tests.test_tinfoil_direct import direct  # noqa: F401 - a fixture
@@ -930,3 +935,132 @@ def test_an_odd_charge_never_loses_what_was_paid_for(cost: str):
     )
     reply = picture.generate({"model": "p", "prompt": "a door"})
     assert len(reply.images) == 1 and reply.cost is None
+
+
+# --- N4: nothing goes to a TEE model due to be attested again ----------------------------
+
+
+class Doubtful(TeeClient):
+    """An enclave that attests, each time it is asked (`attested`), until
+    `refuses`; and every reply of whose model fails its check."""
+
+    def __init__(self, model: str) -> None:
+        super().__init__("https://nano-gpt.com/api/v1", "k", model, client=answering(b"{}"))
+        self.attested = 0
+        self.refuses = False
+        self.mark = "failed"
+
+    def _attest(self) -> Attestation:
+        self.attested += 1
+        if self.refuses:
+            raise TeeRefused("the quote isn't for our nonce")
+        return Attestation(verified=True, level="full", signing_address="0xab")
+
+    def check_reply(self, *_args, **_kwargs) -> str:
+        return self.mark
+
+
+def watched(session: StorySession, provider: MockChatProvider, model: str) -> tuple:
+    """`session` with a Doubtful enclave attested, and what each request found
+    as it reached `provider`: (whether the model was due to be attested)."""
+    tee = Doubtful(model)
+    tee.attest()
+    session.private_tee = tee
+    due: list[bool] = []
+    real = provider.stream
+
+    def stream(request):
+        due.append(tee.due())
+        return real(request)
+
+    provider.stream = stream
+    return tee, due
+
+
+def test_the_looks_wait_for_a_model_whose_passage_failed_its_check(tmp_path: Path):
+    """The passage failed its check, and the looks' request went to the same
+    model a moment later with the scene's own words, before it was attested
+    again."""
+    session, _main, held = build(tmp_path)
+    character = next(c for c in session.cast if c.id == held)
+    with_pictures(character)
+    private = enter(session)
+    tee, due = watched(session, private, "local/model")
+    private.responses = ["She laughs.", pick_reply(**{character.name: "L2"})]
+    play(session, private_turn(held, "I tell her."))
+    assert due == [False, False] and tee.attested == 2, "attested again between the two"
+    assert session.full_path()[-1].meta.looks, "and the looks chosen"
+    # Refused then, the looks don't go: the passage stays, and says so.
+    tee.refuses = True
+    private.responses = ["She laughs again.", pick_reply(**{character.name: "L1"})]
+    session.private_tee.attested_at = session.private_tee._clock()
+    list(session.send(private_turn(held, "And more.")))
+    assert len(due) == 3 and session.full_path()[-1].content == "She laughs again."
+
+
+def test_a_turn_waits_for_a_model_whose_condensing_failed_its_check(tmp_path: Path):
+    session, _main, private, held = _long_scene(tmp_path, keep="disk")
+    tee, due = watched(session, private, "local/model")
+    for i in range(5):
+        play(session, private_turn(held, f"Private turn {i}: " + ("more " * 60)))
+    span = session.open_span
+    assert span.scene_summary, "condensed on the way"
+    assert not any(due) and tee.attested == len(due), "attested anew before each request"
+    # And ending it, where the scene is condensed further for the summary.
+    session.config.private_budget = 100_000
+    for i in range(3):
+        play(session, private_turn(held, f"One more {i}: " + ("more " * 60)))
+    session.config.private_budget = 900
+    through = span.scene_summary_through
+    session.summarise_private()
+    assert span.scene_summary_through != through, "condensed first"
+    assert not any(due) and tee.attested == len(due)
+
+
+def test_a_chats_background_chapter_never_goes_to_a_model_due_to_be_attested(tmp_path: Path):
+    """The author's own requests attest a TEE chat's model first; a chapter
+    written in the background went to it whatever its last reply had shown."""
+    session, _provider = chat_session(tmp_path, ["unused"])
+    config = session.config
+    config.providers = [ProviderConfig(name="N", base_url="https://nano-gpt.com/api/v1")]
+    config.active_provider_name = "N"
+    config.archive_chunk_turns = 2
+    session.story.defaults.main_model = "TEE/x"
+    model = MockChatProvider([f"Reply {i}." for i in range(9)])
+    session.provider = EndpointsProvider(config, make=lambda _settings: model)
+    tee, due = watched(session, model, "TEE/x")
+    tee.mark = "verified"
+    for i in range(6):
+        say(session, f"Question {i}")
+    assert session.can_archive_in_background()
+    # One already on its way when a reply fails its check goes no further.
+    session.story.defaults.context_token_budget = 60
+    tee.doubt()
+    sent = len(due)
+    with pytest.raises(ProviderError, match="attested again before anything more"):
+        session.provider.detached().complete(ChatRequest(model="TEE/x", messages=[]))
+    assert not session.prepare_archival(force=True), "and none is begun"
+    assert len(due) == sent and tee.attested == 1, "nor does it attest: the next turn does"
+    session.story.defaults.context_token_budget = 60_000
+    say(session, "Another.")
+    assert tee.attested == 2 and not any(due)
+    session.story.defaults.context_token_budget = 60
+    assert session.prepare_archival(force=True)
+    wait_for(lambda: session._archive_job.done.is_set())
+    assert len(due) > sent + 1 and not any(due)
+    session.close()
+
+
+def test_a_pictures_style_is_asked_of_an_attested_model_only(tmp_path: Path):
+    session, provider = chat_session(tmp_path, ["Oil on canvas."])
+    session.story.defaults.main_model = "TEE/x"
+    tee, due = watched(session, provider, "TEE/x")
+    tee.doubt()
+    assert session.describe_picture_style(b"\x89PNG", "image/png") == "Oil on canvas"
+    assert due == [False] and tee.attested == 2
+    session.cast.extend(
+        Character(id=f"p{i}", name=f"Tutor {i}", description="In grey.") for i in range(9)
+    )
+    provider.responses = ["[]"]
+    session.write_card_prompts(session.cast)
+    assert len(due) > 2 and not any(due), "each batch of cards too"

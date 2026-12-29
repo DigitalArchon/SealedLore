@@ -74,8 +74,8 @@ class MergeRuntime:
         Needs a provider that can make a call alongside the worker's
         (`detached()`); with a scripted one, which can't, nothing is merged.
         """
-        if not self.config.auto_archive or self._merge_job is not None or self.tee_block:
-            # A TEE chat's model refused or being attested: nothing goes to it.
+        if not self.config.auto_archive or self._merge_job is not None or self._tee_waits():
+            # A TEE chat's model refused, being attested or due it: nothing goes to it.
             return False
         make_client = getattr(self.provider, "detached", None)
         if not callable(make_client):

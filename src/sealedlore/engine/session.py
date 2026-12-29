@@ -3041,6 +3041,7 @@ class StorySession(
             # A private scene's passage goes to its own model or nowhere:
             # never the story's provider by default.
             raise ValueError(PRIVATE_NO_MODEL)
+        self._tee_guard()
         provider = provider or self.provider
         model = model or self.model
         request = ChatRequest(

@@ -231,9 +231,12 @@ class PrivateRuntime:
     def _tee_guard(self) -> None:
         """Nothing goes to a TEE/ model whose enclave is still being attested,
         or was refused (providers/tee.TeeClient.attest); and one whose
-        attestation is REATTEST_SECONDS old (providers/tee.py) is attested
-        again first. Every call that reaches the model comes here first, on
-        its job's thread."""
+        attestation is REATTEST_SECONDS old (providers/tee.py), or a reply of
+        which has failed its check since, is attested again first. Every
+        request that reaches the model comes here just before it goes, on its
+        job's thread: a job may send several (a scene condensed, then its
+        turn, then its looks), and any reply may fail. What a background job
+        sends is refused instead (`_tee_waits`)."""
         from sealedlore.providers.tee import TeeClient, TeeRefused
 
         if reason := self.privacy_held():
@@ -243,6 +246,17 @@ class PrivateRuntime:
         tee = self.private_tee
         if isinstance(tee, TeeClient) and tee.due():
             self._attest_again(tee)
+
+    def _tee_waits(self) -> bool:
+        """Whether nothing may go to the TEE/ model until it is attested: it
+        is being, or was refused, or it is due it. A background job doesn't
+        attest it (the author's next turn would wait on that, or be refused):
+        it isn't begun, or goes no further, and is begun again after the turn
+        that does."""
+        from sealedlore.providers.tee import TeeClient
+
+        tee = self.private_tee
+        return bool(self.tee_block) or (isinstance(tee, TeeClient) and tee.due())
 
     def _attest_again(self, tee: Any) -> None:
         """Attest a TEE/ model again before the request that found its
@@ -731,12 +745,19 @@ class PrivateRuntime:
         """For the routing client (providers/endpoints.py): why a request for
         `model`, about to go where it is `found`, must not, or None. Only the
         chat's own model is held: a chat's every call is its model's."""
-        if not self.story.chat or self.story.chat_privacy is None or model != self.model:
+        if not self.story.chat or model != self.model:
             return None
-        kept = held(self.story.chat_privacy)
-        if not kept.private or holds(kept, found):
-            return None
-        return self._chat_held_back(kept, found)
+        if self.story.chat_privacy is not None:
+            kept = held(self.story.chat_privacy)
+            if kept.private and not holds(kept, found):
+                return self._chat_held_back(kept, found)
+        if self._tee_waits():
+            # A background job's next request: the author's own come here
+            # attested (`_tee_guard`).
+            return self.tee_block or (
+                f"{model} is attested again before anything more is sent to it; nothing was sent"
+            )
+        return None
 
     def switch_private_model(self, *, provider: ChatProvider, model: str) -> None:
         """Carry the open scene on, and write its summary, with another model:
@@ -1010,6 +1031,7 @@ class PrivateRuntime:
         window instead. Returns whether the summary was kept."""
         if self.private_provider is None:
             raise ValueError("the private scene has no model to condense with")
+        self._tee_guard()
         request = ChatRequest(
             model=span.model,
             messages=self._condense_messages(previous, self._private_text(chunk)),
@@ -1357,6 +1379,7 @@ class PrivateRuntime:
         if not nodes:
             return ""
         scene_text = self._scene_text_for_summary(span, nodes)
+        self._tee_guard()  # again: condensing it asked the model for more
         request = ChatRequest(
             model=span.model,
             messages=self._summary_messages(scene_text),

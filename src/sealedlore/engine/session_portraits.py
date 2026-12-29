@@ -51,7 +51,7 @@ from sealedlore.messages import ContentPart, PromptMessage
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef, RefUse
 from sealedlore.models.lore import LoreEntry
-from sealedlore.providers.base import ChatProvider, ChatRequest
+from sealedlore.providers.base import ChatProvider, ChatRequest, ProviderError
 from sealedlore.providers.images import ImageModelInfo
 from sealedlore.providers.wire import without_pictures
 from sealedlore.storage.images import REFS_DIR
@@ -142,6 +142,12 @@ class PortraitRuntime:
             lock = threading.Lock()
 
             def write(people: list[Character], entries: list[LoreEntry], client) -> None:
+                try:
+                    self._tee_guard()  # before each: the last reply may have failed its check
+                except ProviderError as exc:
+                    with lock:
+                        problems.append(f"The prompt writer failed ({exc})")
+                    return
                 request = ChatRequest(
                     model=model,
                     extra_body=self.route_for("image_prompt", model),
@@ -306,6 +312,7 @@ class PortraitRuntime:
         default), which must see pictures. Logged without the picture's
         bytes. Raises ProviderError, or ValueError for an empty reply."""
         self._refuse_in_private("Describing a picture's style")
+        self._tee_guard()
         # As `write_card_prompts`: a TEE chat's own model, whatever is named.
         model = self.model if self.tee_chat else model or self.image_prompt_model
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
