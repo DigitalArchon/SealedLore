@@ -4355,7 +4355,7 @@ left open from before SealedLore was updated is asked to reload first.
 
 **Private scenes, memory-only chats and private models** can be played from
 the phone if their story is shared, and the computer asks first when you
-share one. But whatever a phone shows is on that phone: Tor Browser and
+share a story or chat that holds any of them, open or not. But whatever a phone shows is on that phone: Tor Browser and
 Android may keep it (the open tab, screenshots and the recent-apps preview,
 what the keyboard learns, backups), and SealedLore can't promise for a phone
 what it promises for your computer. The first time the page reaches
@@ -4381,8 +4381,8 @@ page every time. SealedLore answers only requests made to its own onion
 address, and everything but the page itself and pairing needs the phone's
 login.
 
-**Tor itself.** The AppImage brings tor (from the Tor Project's Tor Expert
-Bundle). Run from source, SealedLore uses the `tor` program on your `PATH`
+**Tor itself.** The AppImage brings tor (the Tor Project's own package for
+Ubuntu, with the libraries it needs). Run from source, SealedLore uses the `tor` program on your `PATH`
 (see [System packages](#system-packages)); `SEALEDLORE_TOR` names another.
 Either way it runs its own copy, with its own settings and its state in the
 data folder's `phone` folder, never the tor service your system may run.

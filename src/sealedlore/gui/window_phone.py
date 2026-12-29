@@ -41,12 +41,15 @@ from sealedlore.gui.window_retakes import PRIVATE_NO_WRITER
 from sealedlore.ids import utc_now_iso
 from sealedlore.models.config import PhoneDevice
 from sealedlore.models.node import CHAT_USER_ID, Node
+from sealedlore.models.story import Story
 from sealedlore.phone import views
 from sealedlore.phone.api import Api, PhoneTurn, Refused, Retake, StoryRow
 from sealedlore.phone.page import page_files
 from sealedlore.phone.pairing import Claim, Pairing, token_hash
 from sealedlore.phone.torrc import find_tor, make_folders, phone_paths
+from sealedlore.providers.privacy import held, privacy_of
 from sealedlore.storage import keychain
+from sealedlore.storage.atomic import read_json
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import data_home, story_dir
 from sealedlore.storage.repository import save_config
@@ -316,14 +319,9 @@ class PhoneWindow:
 
     def phone_confirm_share(self, story_id: str, memory: bool) -> bool:
         """Before something private goes on the phones: a memory-only chat, a
-        story with a private scene open, a chat on a private model."""
-        session = self.session
-        private = memory or (
-            session is not None
-            and session.story.id == story_id
-            and (session.in_private or session.tee_chat)
-        )
-        if not private:
+        story with a private scene to read in it, a chat on a private model;
+        the story open now or any other in the list."""
+        if not (memory or self._holds_private(story_id)):
             return True
         from sealedlore.gui.phone_dialog import PHONE_KEEPS
 
@@ -336,6 +334,28 @@ class PhoneWindow:
             QMessageBox.No,
         )
         return answer == QMessageBox.Yes
+
+    def _holds_private(self, story_id: str) -> bool:
+        """Whether a phone reading the story would come to something private
+        (phone/views.py `private_tag`). Only the story open now was asked
+        about: a chat on an encrypted model shared from the Stories list went
+        on the phones unasked. One that can't be read is taken as private."""
+        session = self.session
+        if session is not None and session.story.id == story_id:
+            story, private_chat = session.story, session.tee_chat
+        else:
+            try:
+                raw = read_json(story_dir(story_id, self.root) / "story.json", remember=False)
+                story = Story.model_validate(raw)
+            except (OSError, ValueError):
+                return True
+            endpoint = self.config.active_provider()
+            model = story.defaults.main_model or (endpoint.model if endpoint is not None else "")
+            private_chat = story.chat and (
+                held(story.chat_privacy).private or privacy_of(model, self.config).private
+            )
+        # A discarded scene's messages are on no line of the story to be read.
+        return private_chat or any(span.status != "discarded" for span in story.private_spans)
 
     def phone_new_address(self) -> str | None:
         """A new onion address: the old key and every paired phone forgotten.
