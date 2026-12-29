@@ -52,7 +52,7 @@ from sealedlore.storage import keychain
 from sealedlore.storage.atomic import read_json
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import data_home, story_dir
-from sealedlore.storage.repository import changing_config, config_newer, config_unread
+from sealedlore.storage.repository import changing_config, config_unread, forget_key
 from sealedlore.tree import path_to
 
 if TYPE_CHECKING:
@@ -377,16 +377,8 @@ class PhoneWindow:
             phone.onion.api_key = ""
             phone.service_id = ""
             phone.devices = []
-            listed = "phone" in self.config.keychain_slots
-            self.config.keychain_slots = [s for s in self.config.keychain_slots if s != "phone"]
-        held = config_newer(self.root) is not None or config_unread(self.root) is not None
-        # Out of the keychain only once the settings no longer name it: a save
-        # that failed left them naming a key that was gone.
-        if self._save_config() and listed and not held:
-            try:
-                keychain.remove("phone", self.root)
-            except keychain.KeychainError:
-                pass  # gone or out of reach: it is listed nowhere now
+            forget_key(self.config, keychain.PHONE, self.root)
+        self._save_config()
         reason = self.start_phone_access() if was_on else None
         self._sync_phone_controls()
         return reason

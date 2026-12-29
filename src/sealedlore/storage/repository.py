@@ -319,7 +319,21 @@ def _taken(config: Config, root: Path | None) -> tuple[Config, _KeysMoving]:
         # A key saved with no place recorded is for the address saved beside it.
         bind_unbound_keys(config)
         settings = _copy_of(config)
-        return settings, _keys_to_keep(settings, root, problem)
+        keys = _keys_to_keep(settings, root, problem)
+        keys.going = dict(keychain.going(root))
+        return settings, keys
+
+
+def forget_key(config: Config, slot: str, root: Path | None) -> None:
+    """The key in `slot`, already emptied in `config`, is not looked for or
+    waited for any more, and the save that writes the settings without it takes
+    it out of the keychain, whichever that is: never before, or a save that
+    failed left the file naming a key that was gone; and not by the caller
+    after its own save alone, which may not get to be the one."""
+    with changing_config():
+        if slot in config.keychain_slots or config.key_storage == "keychain":
+            keychain.going(root)[slot] = object()
+        config.keychain_slots = [listed for listed in config.keychain_slots if listed != slot]
 
 
 def _write_settings(config: Config, settings: Config, keys: _KeysMoving, root: Path | None) -> None:
@@ -348,7 +362,8 @@ class _KeysMoving:
     - the file, replaced whole, is the one step that changes which entries and
       which addresses are used;
     - what the file no longer names goes only after that (`written`): an entry
-      emptied, one moved to the file by choice, one of an endpoint renamed."""
+      emptied, one moved to the file by choice, one of an endpoint renamed, one
+      let go of (`forget_key`)."""
 
     def __init__(self) -> None:
         self.left: list[str] = []  # in the keychain, out of reach: never lost
@@ -356,13 +371,14 @@ class _KeysMoving:
         self.unneeded: list[str] = []  # to take out of the keychain afterwards
         self.kept: list[str] = []  # the slots config.json will list
         self.aside: set[str] = set()  # those of them in their other entry
+        self.going: dict[str, object] = {}  # let go of before (`forget_key`)
 
     def again(self) -> _KeysMoving:
         """The same keys for the file's second writing, each to go back in its
         slot's own entry. Never worked out again: what the keychain is known
         to hold may have changed, and these settings haven't."""
         keys = _KeysMoving()
-        keys.left, keys.moving = self.left, self.moving
+        keys.left, keys.moving, keys.going = self.left, self.moving, self.going
         return keys
 
     def put(self, config: Config, root: Path | None) -> None:
@@ -397,18 +413,25 @@ class _KeysMoving:
         and `config`, the settings in use, know what it lists."""
         before = keychain.aside(root) or frozenset()
         with changing_config():
-            # What was taken off the list meanwhile stays off it (phone
-            # access's old key, for a new address).
+            # What was taken off the list meanwhile stays off it, and a key let
+            # go of meanwhile (phone access's, for a new address) still has to
+            # go: the file just written names it.
             off = set(settings.keychain_slots).difference(config.keychain_slots)
-            config.keychain_slots = [slot for slot in self.kept if slot not in off]
+            going = keychain.going(root)
+            told = [slot for slot, mark in going.items() if self.going.get(slot) is mark]
+            for slot in told:
+                del going[slot]
+            config.keychain_slots = [s for s in self.kept if s not in off and s not in going]
             settings.keychain_slots = list(self.kept)
             keychain.put_aside(root, self.aside)
-        for slot in self.unneeded:
+        # (One let go of may have a new key by now, which these settings have.)
+        gone = [slot for slot in told if slot not in self.kept and slot not in self.unneeded]
+        for slot in (*self.unneeded, *gone):
             keychain.remove(slot, root, other=False)
             # And the other entry: a save stopped just here once may have left
             # this key there as well.
             keychain.remove(slot, root, other=True)
-        for slot in before.difference(self.aside, self.unneeded):
+        for slot in before.difference(self.aside, self.unneeded, gone):
             keychain.remove(slot, root, other=True)
 
 

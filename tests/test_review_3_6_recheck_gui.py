@@ -153,6 +153,46 @@ def test_nothing_in_the_window_waits_with_the_settings_held(app, tmp_path, monke
     keep_refilled(config, refilled, tmp_path)
 
 
+def test_a_new_phone_address_behind_a_slow_save_leaves_no_old_key(
+    app,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    memory_keychain,
+):
+    """The window's own save of it couldn't wait for the one under way, which
+    was then the one to leave the old address out, and nothing removed its key."""
+    monkeypatch.setattr(keychain, "ANSWER_SECONDS", 20.0)
+    monkeypatch.setattr("sealedlore.gui.window_saves.SAVE_WAIT_SECONDS", 0.05)
+    config = Config(
+        providers=[ProviderConfig(name="one", base_url="https://a.example.org/v1", api_key="K1")],
+        active_provider_name="one",
+    )
+    config.phone.onion.api_key, config.phone.service_id = "OLD-ONION", "old"
+    save_config(config, tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    store = memory_keychain.set_password
+    began, release = threading.Event(), threading.Event()
+
+    def slow(*args) -> None:
+        began.set()
+        release.wait(10)
+        store(*args)
+
+    monkeypatch.setattr(memory_keychain, "set_password", slow)
+    window.config.providers[0].api_key = "K2"
+    under_way = threading.Thread(target=save_config, args=(window.config, tmp_path))
+    under_way.start()
+    assert began.wait(5)
+    assert window.phone_new_address() is None
+    release.set()
+    under_way.join(10)
+    window._try_saving()
+    assert not window._unsaved
+    assert set(memory_keychain.store.values()) == {"K2"}
+    assert load_config(tmp_path).phone.service_id == ""
+    window.close()
+
+
 # --- an opening turn whose file couldn't be taken away ----------------------------------------
 
 

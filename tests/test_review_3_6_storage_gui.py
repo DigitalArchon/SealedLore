@@ -1043,6 +1043,7 @@ def test_the_phones_address_leaves_the_keychain_only_once_the_settings_let_go_of
     disk_.full = False
     farm._try_saving()
     assert load_config(farm.root).phone.service_id == ""
+    assert "ED25519-V3:old" not in memory_keychain.store.values()
 
 
 def test_what_else_the_disk_refuses_is_said(app, farm):

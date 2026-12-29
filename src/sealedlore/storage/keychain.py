@@ -200,6 +200,17 @@ def put_aside(root: Path | None, slots: Iterable[str]) -> None:
     _aside[account("", root)] = frozenset(slots)
 
 
+# The slots whose keys the settings have let go of (`repository.forget_key`),
+# until the save that no longer names them has taken them out of the keychain;
+# each with a mark of its own, by which a save knows one let go of after it had
+# taken the settings from one it was told of. By data folder.
+_going: dict[str, dict[str, object]] = {}
+
+
+def going(root: Path | None) -> dict[str, object]:
+    return _going.setdefault(account("", root), {})
+
+
 def keys_in_file(config: Config) -> bool:
     """Keys config.json still holds though the keychain is chosen: from
     before the keychain, or a save it refused. A password written into an
@@ -677,6 +688,7 @@ def try_again() -> None:
 def forget() -> None:
     """Forget what this process knows (tests)."""
     _aside.clear()
+    _going.clear()
     with _lock:
         _known.clear()
         _only_read.clear()

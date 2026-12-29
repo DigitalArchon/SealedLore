@@ -215,28 +215,50 @@ def test_a_key_unlocked_in_the_middle_of_a_save_is_never_taken_for_an_emptied_on
     assert on_the_disk(tmp_path) == before
 
 
-def test_phone_accesss_old_key_taken_off_the_list_in_the_middle_of_a_save_stays_off(
-    tmp_path, monkeypatch, memory_keychain
+@pytest.mark.parametrize("new", ["", "ONION-2"], ids=["phone access off", "a new key at once"])
+@pytest.mark.parametrize("when", ["in the middle of a save", "with a save that fails", "alone"])
+def test_a_key_let_go_of_leaves_the_keychain_with_the_save_that_leaves_it_out(
+    tmp_path, monkeypatch, memory_keychain, when, new
 ):
+    """Phone access's old key, for a new address: whoever has it is at the
+    address every phone was told to forget."""
     config = Config(providers=[endpoint("one", A, "OLD-a")])
     config.phone.onion.api_key = "ONION"
     save_config(config, tmp_path)
     real, done = atomic.replace, []
 
+    def let_go() -> None:
+        with repository.changing_config():
+            config.phone.onion.api_key = ""
+            repository.forget_key(config, "phone", tmp_path)
+        with repository.changing_config():
+            config.phone.onion.api_key = new
+
     def during(*args) -> None:
         if not done:
             done.append(1)
-            with repository.changing_config():
-                config.phone.onion.api_key = ""
-                config.keychain_slots = [s for s in config.keychain_slots if s != "phone"]
+            if when == "with a save that fails":
+                raise OSError(28, "No space left on device")
+            let_go()
         real(*args)
 
-    monkeypatch.setattr(atomic, "replace", during)
+    if when != "in the middle of a save":
+        let_go()
+    if when != "alone":
+        monkeypatch.setattr(atomic, "replace", during)
     config.text_scale = 1.25
+    if when == "with a save that fails":
+        with pytest.raises(OSError):
+            save_config(config, tmp_path)
+        assert "ONION" in memory_keychain.store.values()  # the file still names it
+    else:
+        save_config(config, tmp_path)
     save_config(config, tmp_path)
-    assert done and "phone" not in config.keychain_slots
-    save_config(config, tmp_path)
-    assert "phone" not in json.loads((tmp_path / "config.json").read_text())["keychain_slots"]
+    listed = json.loads((tmp_path / "config.json").read_text())["keychain_slots"]
+    assert ("phone" in listed) == ("phone" in config.keychain_slots) == bool(new)
+    kept = set(memory_keychain.store.values())
+    assert kept == {"OLD-a", new} - {""}
+    assert not keychain.going(tmp_path)
 
 
 # --- a name the author replaced by hand, in the templates a swap keeps ------------------------
