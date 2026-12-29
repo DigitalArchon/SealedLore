@@ -634,6 +634,44 @@ def test_the_installed_folder_is_the_users_to_read_whatever_window_it_was_made_i
         assert trustees == {winacl.user_sid(), winacl.SYSTEM_SID}, winacl.folder_sddl(path)
 
 
+def test_the_installer_says_a_folder_it_cannot_read_and_how_to_replace_it(tmp_path, monkeypatch):
+    """The very install it is run again to put right: it died on it with a bare
+    PermissionError."""
+    target = tmp_path / "tinfoil-v3"
+    target.mkdir()
+    tool, made = _install_tool(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["install_tinfoil_v3.py", "--folder", str(target)])
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self == target:
+            raise PermissionError(13, "Access is denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit, match="can't be read .*opened as administrator"):
+        tool.main()
+    assert made == []
+
+
+def test_the_installer_goes_on_where_a_drive_keeps_no_access_lists(tmp_path, monkeypatch):
+    import types
+
+    import sealedlore.storage
+
+    def none_kept(_folder):
+        raise OSError(1, "Incorrect function")
+
+    fake = types.SimpleNamespace(restrict_to_owner=none_kept)
+    monkeypatch.setitem(sys.modules, "sealedlore.storage.winacl", fake)
+    monkeypatch.setattr(sealedlore.storage, "winacl", fake, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    target = tmp_path / "tinfoil-v3"
+    _install(monkeypatch, target)
+    assert tinfoil_v3.folder_problem(target) is None
+
+
 def test_the_installer_puts_the_old_install_back_when_the_swap_fails(tmp_path, monkeypatch):
     """The new one goes in by rename, the old kept until it has; a failed
     rename puts the old one back as it was, and the staged one goes."""

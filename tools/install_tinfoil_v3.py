@@ -47,16 +47,27 @@ def refusal(folder: Path) -> str | None:
     """Why `folder` mustn't be replaced by an install, or None: it isn't
     there, it is empty, or it holds an earlier install of the verifier alone
     (a `tinfoil` package and `tinfoil-<version>.dist-info`, nothing else)."""
-    if not folder.exists() and not folder.is_symlink():
-        return None
-    if folder.is_symlink() or not folder.is_dir():
-        return f"{folder} is there and isn't a folder"
-    names = sorted(p.name for p in folder.iterdir())
+    try:
+        if not folder.exists() and not folder.is_symlink():
+            return None
+        if folder.is_symlink() or not folder.is_dir():
+            return f"{folder} is there and isn't a folder"
+        names = sorted(p.name for p in folder.iterdir())
+        folders = all((folder / n).is_dir() for n in names)
+    except OSError as exc:
+        # On Windows, one this tool made from an administrator's window before
+        # 3.6.0 is the administrators' alone.
+        return f"{folder} can't be read ({exc.strerror or exc})" + (
+            ". Run this again from a PowerShell window opened as administrator, which "
+            "puts one there that you can read"
+            if sys.platform == "win32"
+            else ""
+        )
     if not names:
         return None
     infos = [n for n in names if n.startswith("tinfoil-") and n.endswith(".dist-info")]
     others = [n for n in names if n != "tinfoil" and n not in infos]
-    if infos and not others and all((folder / n).is_dir() for n in names):
+    if infos and not others and folders:
         return None
     shown = ", ".join((others or names)[:5]) + (" …" if len(others or names) > 5 else "")
     return (
@@ -160,7 +171,10 @@ def main() -> int:
         # its own verifier.
         from sealedlore.storage import winacl
 
-        winacl.restrict_to_owner(fresh)
+        try:
+            winacl.restrict_to_owner(fresh)
+        except OSError:
+            pass  # a drive that keeps no access lists: anyone can read it there
     place(fresh, folder)
     print(f"Installed in {folder}; the recorded document verified ({facts.code_tag}).")
     if args.folder:

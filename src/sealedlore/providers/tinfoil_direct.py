@@ -270,6 +270,11 @@ def v3_verify(
         raise ProviderError(
             f"Tinfoil's V3 verifier in {folder} can't be read ({exc.strerror or exc}); nothing "
             "was sent. In SealedLore's folder, run `python tools/install_tinfoil_v3.py` again"
+            + (
+                " from a PowerShell window opened as administrator"
+                if sys.platform == "win32"
+                else ""
+            )
         ) from exc
     if problem:
         raise ProviderError(not_installed(folder, problem))
