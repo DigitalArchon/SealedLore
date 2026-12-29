@@ -45,6 +45,7 @@ from sealedlore.gui.composer import (
 )
 from sealedlore.gui.fields import set_field_text, set_spin_value
 from sealedlore.gui.picture_style import PictureStyleField
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.plot_links import Links, link_characters
 from sealedlore.gui.plot_pictures import (
     Folder,
@@ -144,10 +145,10 @@ def _fill(combo: QComboBox, choices: Iterable[tuple[str, str]], current: str) ->
     combo.clear()
     known = False
     for data, label in choices:
-        combo.addItem(label, data)
+        combo.addItem(short(label), data)
         known = known or data == current
     if current and not known:
-        combo.addItem(f"{current} (not in this file)", current)
+        combo.addItem(f"{short(current)} (not in this file)", current)
     combo.setCurrentIndex(max(combo.findData(current), 0))
     combo.blockSignals(False)
 

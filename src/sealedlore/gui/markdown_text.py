@@ -40,6 +40,8 @@ import re
 
 from PySide6.QtGui import QTextDocument
 
+from sealedlore.gui.plain_text import breakable
+
 # GitHub's dialect, less md4c's underline (MD_FLAG_UNDERLINE): Qt drew
 # "_word_" underlined, where Markdown means it in italics.
 _UNDERLINE = 0x4000
@@ -280,7 +282,8 @@ def _drawn(text: str) -> str | None:
 @functools.lru_cache(maxsize=4096)
 def shown_text(text: str) -> str:
     """The text as the reader sees it: the plain text of what the label
-    shows, its offsets the label's own."""
+    shows, its offsets the label's own (a long word's breaks among them)."""
+    text = breakable(text)
     rich = markdown_html(text)
     if rich is None:
         return text

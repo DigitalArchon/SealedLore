@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from sealedlore.engine.chronicle import clock_minutes, day_of, describe_changes, format_clock
 from sealedlore.gui.fields import set_spin_value
+from sealedlore.gui.plain_text import WORD_MOST
 from sealedlore.gui.sizing import adjustable_columns
 from sealedlore.models.plot import MINUTES_PER_DAY, Chronicle, EventDef, EventStatus, Plot
 
@@ -377,6 +378,11 @@ class PlotPanel(QWidget):
         if values:
             combo = QComboBox()
             combo.addItems(values)
+            if max(map(len, values)) > WORD_MOST:
+                # As wide as its longest value, one held the window wider
+                # than the screen; the list shows each whole.
+                combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                combo.setMinimumContentsLength(20)
             combo.currentTextChanged.connect(lambda text: self._edited(name, text))
             return combo
         line = QLineEdit()

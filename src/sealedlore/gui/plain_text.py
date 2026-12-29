@@ -4,7 +4,7 @@ Qt draws a label's, a message box's and a tooltip's text as HTML when its
 first line looks as if it holds a tag (`Qt.mightBeRichText`, Qt's AutoText).
 Names and words from imported cards, from models and from endpoints reach
 all three, so a card named `<img src="/a/local/file">` drew that file, and
-`<a href=…>` a link. Two rules, installed once where the application is made
+`<a href=…>` a link. The rules, installed once where the application is made
 (`app.build_app`, the tests' conftest), hold everywhere rather than site by
 site:
 
@@ -19,11 +19,17 @@ site:
   every way the app sets one (`TIP_SETTERS`) goes through `plain_tip`, which
   hands Qt a text that might be taken for HTML as HTML that shows exactly
   those characters. A tooltip meant as markup is wrapped in `Rich`.
+* **A label's long word can break**: a label that wraps is never narrower
+  than its longest word, and a name or a scream without a space, two hundred
+  characters of it, made the window wider than the screen, or every message
+  of the story run past its edge. Every text a label is given goes through
+  `breakable`, which marks where such a word may be broken.
 """
 
 from __future__ import annotations
 
 import html
+import re
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QStandardItem
@@ -63,16 +69,51 @@ def plain_tip(text: str) -> str:
     return f"{start}{html.escape(text, quote=False)}{end}"
 
 
+# The longest word a label keeps in one piece (as Qt breaks lines: a space,
+# a slash and a hyphen end one), and the pieces a longer one is marked into.
+# A key's fingerprint, 64 digits to be copied and compared, stays whole.
+WORD_MOST = 72
+_PIECE = 20
+# A place a line may be broken that shows nothing.
+_BREAK = "\u200b"
+_LONG_WORD = re.compile(rf"[^\s/\-{_BREAK}]{{{WORD_MOST + 1},}}")
+_PIECES = re.compile(rf".{{{_PIECE}}}(?=.)", re.DOTALL)
+
+
+def breakable(text: str) -> str:
+    """`text` with a place to break in every word longer than `WORD_MOST`;
+    anything else exactly as it is."""
+    return _LONG_WORD.sub(lambda word: _PIECES.sub(rf"\g<0>{_BREAK}", word[0]), text)
+
+
+def short(text: str, most: int = 60) -> str:
+    """`text` on one line no longer than `most` characters, for a button, a
+    heading or a list that never wraps: what is cut off ends in "…"."""
+    return text if len(text) <= most else text[: most - 1].rstrip() + "…"
+
+
+def _label_text(label: QLabel, text: str) -> str:
+    """What `label` is given to show. Markup is left as it is: marked inside
+    a tag, it would be another tag (whoever makes it marks its words). Text
+    a label not yet polished may take for markup waits for that."""
+    if _LONG_WORD.search(text) is None or label.textFormat() == Qt.RichText:
+        return text
+    if label.textFormat() == Qt.AutoText and GuiQt.mightBeRichText(text):
+        return text
+    return breakable(text)
+
+
 def plain_label(widget: object) -> None:
     """As a widget is polished: a label still on AutoText becomes plain
-    text. Qt's own tooltip label sets its format on every tooltip, and
-    tooltips go through `plain_tip`."""
-    if (
-        isinstance(widget, QLabel)
-        and widget.textFormat() == Qt.AutoText
-        and widget.metaObject().className() != "QTipLabel"
-    ):
+    text, and its long words breakable (Qt's own message boxes set their
+    labels' text themselves). Qt's own tooltip label sets its format on every
+    tooltip, and tooltips go through `plain_tip`."""
+    if not isinstance(widget, QLabel) or widget.metaObject().className() == "QTipLabel":
+        return
+    if widget.textFormat() == Qt.AutoText:
         widget.setTextFormat(Qt.PlainText)
+    if widget.textFormat() == Qt.PlainText and _LONG_WORD.search(widget.text()):
+        widget.setText(breakable(widget.text()))
 
 
 # (class, method, which argument is the tooltip)
@@ -103,9 +144,25 @@ def _wrapped(original, position: int):
     return set_tip
 
 
+def _breaking(original):
+    def set_text(self, text):
+        return original(self, _label_text(self, text) if isinstance(text, str) else text)
+
+    set_text.breaks_words = True
+    set_text.__name__ = getattr(original, "__name__", "setText")
+    set_text.__doc__ = getattr(original, "__doc__", None)
+    return set_text
+
+
 def install() -> None:
     """Once, as the application is made: every tooltip the app sets goes
-    through `plain_tip` (labels are `plain_label`'s, from the style)."""
+    through `plain_tip`, and every label's text through `breakable` (a label
+    is made plain, and one given its text as it is made broken, by
+    `plain_label`, from the style)."""
+    current = QLabel.setText
+    if not getattr(current, "breaks_words", False):
+        _installed[(QLabel, "setText")] = current
+        QLabel.setText = _breaking(current)
     for cls, name, position in TIP_SETTERS:
         current = cls.__dict__.get(name)
         if current is None or getattr(current, "plain_tip", False):

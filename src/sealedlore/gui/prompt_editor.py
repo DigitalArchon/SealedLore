@@ -48,6 +48,7 @@ from sealedlore.engine.prompt_edits import (
 )
 from sealedlore.engine.prompt_texts import GROUPS, TEXTS
 from sealedlore.gui import file_dialogs, user_files
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.sizing import enter_only_on_buttons, size_to_screen
 from sealedlore.models.config import Config
 from sealedlore.models.prompt_edit import PromptEdit
@@ -105,7 +106,7 @@ class PromptEditorDialog(QDialog):
 
         self.scope = QComboBox()
         if story is not None:
-            self.scope.addItem(f"This story: {story.title}", "story")
+            self.scope.addItem(f"This story: {short(story.title)}", "story")
         self.scope.addItem("Every story", "app")
         self.scope_note = QLabel()
         self.scope_note.setObjectName("hintLabel")

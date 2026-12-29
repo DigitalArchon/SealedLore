@@ -51,6 +51,7 @@ from sealedlore.engine.paste_start import (
 )
 from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, PromptTexts
 from sealedlore.gui.model_picker import Browse, ModelField, PrivacyOf
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.gui.worker import GenerationWorker
 from sealedlore.gui.workers import WorkerThread, stop_then_let_go
@@ -345,7 +346,7 @@ class PasteStartDialog(QDialog):
         self.player.clear()
         self.player.addItem(NOBODY, "")
         for person in self._people:
-            self.player.addItem(person.name, person.name)
+            self.player.addItem(short(person.name), person.name)
         index = self.player.findData(player)
         self.player.setCurrentIndex(index if index >= 0 else 0)
 

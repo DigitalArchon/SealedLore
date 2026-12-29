@@ -54,7 +54,7 @@ from sealedlore.gui.composer import (
 from sealedlore.gui.fields import line_edit, set_field_text
 from sealedlore.gui.model_picker import BrowseRoute, ModelField, Qualify, RouteEndpoint
 from sealedlore.gui.picture_style import PictureStyleField
-from sealedlore.gui.plain_text import plain_tip
+from sealedlore.gui.plain_text import plain_tip, short
 from sealedlore.gui.saved_prompts import SavedPrompts, SavedPromptsButton, saved_prompts_row
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, size_to_screen
 from sealedlore.gui.start_presence import StartPresence
@@ -676,15 +676,15 @@ class SetupDialog(QDialog):
         self.user_is = QComboBox()
         self.user_is.addItem(PLACEHOLDER_FIRST_PLAYED, None)
         for character in self.cast:
-            self.user_is.addItem(character.name, character.id)
+            self.user_is.addItem(short(character.name), character.id)
         self._show_placeholder(self.user_is, chosen.user_id)
         self.char_is = QComboBox()
-        self.char_is.addItem(chosen.char_name.strip() or PLACEHOLDER_NOBODY, None)
+        self.char_is.addItem(short(chosen.char_name.strip()) or PLACEHOLDER_NOBODY, None)
         # {{char}} may be a supporting character (the card a story was made
         # from, moved there); {{user}} is someone played, so a main one.
         for character in (*self.cast, *self._supporting):
             if character.id not in self._hidden:
-                self.char_is.addItem(character.name, character.id)
+                self.char_is.addItem(short(character.name), character.id)
         self._show_placeholder(self.char_is, chosen.char_id)
         hint = _hint(PLACEHOLDER_HINT)
         form.addRow("{{user}} is", self.user_is)
@@ -703,7 +703,7 @@ class SetupDialog(QDialog):
         if set_to is not None and combo.findData(set_to) == -1:
             known = {c.id: c.name for c in (*self._live_cast, *self._supporting)}
             named = set_to in known and set_to not in self._hidden
-            combo.addItem(known[set_to] if named else PLACEHOLDER_KEPT, set_to)
+            combo.addItem(short(known[set_to]) if named else PLACEHOLDER_KEPT, set_to)
             self._kept_ids.add(set_to)
         combo.setCurrentIndex(max(combo.findData(set_to), 0))
 
@@ -960,7 +960,7 @@ class SetupDialog(QDialog):
             self.suggested = QComboBox()
             self.suggested.addItem("No suggestion", None)
             for character in playable:
-                self.suggested.addItem(character.name, character.id)
+                self.suggested.addItem(short(character.name), character.id)
             index = self.suggested.findData(suggested_id)
             self.suggested.setCurrentIndex(max(index, 0))
             suggested.addRow("Suggested character to play", self.suggested)

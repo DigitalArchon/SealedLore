@@ -48,6 +48,7 @@ from sealedlore.engine.picture_use import (
 )
 from sealedlore.engine.places import PLACE_CAPTION, place_for, place_title
 from sealedlore.gui.crop_dialog import MIN_SIDE, CropView, shapes
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.ref_images import _encoded, image_of, picture_bytes_of
 from sealedlore.gui.sizing import enter_only_on_buttons, size_to_screen
 from sealedlore.models.character import Character
@@ -123,7 +124,7 @@ class UsePictureDialog(QDialog):
                     if isinstance(card, Character)
                     else f"Place or lore: {card.title}"
                 )
-                self.card_choice.addItem(label, card.id)
+                self.card_choice.addItem(short(label), card.id)
             if cards is lore and location and current is None:
                 # The scene is somewhere no entry names: one made for it, as
                 # Picture of this place… does (engine/places.py).

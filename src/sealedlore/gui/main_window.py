@@ -106,7 +106,7 @@ from sealedlore.gui.new_story_guide import NewStoryGuide
 from sealedlore.gui.paste_start_dialog import PasteStartDialog
 from sealedlore.gui.people_page import PeoplePage, chat_view, people_view
 from sealedlore.gui.phone_status import PhoneStatusButton
-from sealedlore.gui.plain_text import plain_tip
+from sealedlore.gui.plain_text import plain_tip, short
 from sealedlore.gui.plot_dialog import WRITE_LABEL
 from sealedlore.gui.plot_editor import PlotEditorWindow
 from sealedlore.gui.plot_panel import ClockDialog, PlotPanel
@@ -5603,12 +5603,12 @@ class MainWindow(
         # The id's last part reads best in a status bar: "claude-sonnet-4.6",
         # with its endpoint when that isn't the default: "opus-5-5 · Anthropic".
         endpoint, bare = split_model(model)
-        short = bare.rsplit("/", 1)[-1] or "no model"
+        named = short(bare.rsplit("/", 1)[-1]) or "no model"
         # A story's storyteller SealedLore words its prompt for, or sends less
         # of the lore, says so, as a model field does; a chat's prompt is its own.
         tuned = bool(model) and not self.in_chat and sent_differently(model, "storyteller")
         mark = " · tuned" if tuned else ""
-        self.model_button.setText(f"{short}{f' · {endpoint}' if endpoint else ''}{mark} ▾")
+        self.model_button.setText(f"{named}{f' · {short(endpoint)}' if endpoint else ''}{mark} ▾")
         shown = model_label(model) if model else "none set"
         if self.session is None or self.in_chat:
             tip = f"Storyteller model: {shown}. Click to choose another."

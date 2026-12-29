@@ -24,6 +24,7 @@ from sealedlore.gui.character_roles import (
     round_order_combo,
 )
 from sealedlore.gui.model_picker import ModelField
+from sealedlore.gui.plain_text import short
 from sealedlore.models.character import Character
 from sealedlore.models.route import ModelRoute
 
@@ -83,7 +84,7 @@ class StartPlayers(QWidget):
         self._names: dict[str, str] = {}
         for row, character in enumerate(cast):
             own = played_by(character) == OWN
-            tick = QCheckBox(character.name)
+            tick = QCheckBox(short(character.name))
             tick.setChecked(own)
             model = self.helpers.field()
             model.setText(character.own_model or "")
@@ -114,7 +115,7 @@ class StartPlayers(QWidget):
     def rename(self, character_id: str, name: str) -> None:
         """Whoever plays the part now (a swap chosen in the Start dialog)."""
         if character_id in self.rows:
-            self.rows[character_id][0].setText(name)
+            self.rows[character_id][0].setText(short(name))
             self._names[character_id] = name
 
     def lock(self, held: str | None, aside: Sequence[str] = ()) -> None:

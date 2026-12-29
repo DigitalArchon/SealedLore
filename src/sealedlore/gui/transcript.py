@@ -35,7 +35,7 @@ from sealedlore.engine.reasoning import caught_note
 from sealedlore.gui import theme, user_launch
 from sealedlore.gui.markdown_text import markdown_html, shown_text
 from sealedlore.gui.picture_words import EDIT_LABEL, USE_CHARACTER_LABEL, USE_PLACE_LABEL
-from sealedlore.gui.plain_text import plain_tip
+from sealedlore.gui.plain_text import breakable, plain_tip, short
 from sealedlore.gui.ref_images import filling, pixmap_of
 from sealedlore.gui.sizing import GrowingText
 from sealedlore.gui.video_view import PendingVideoWidget, VideoItem, VideoMessageWidget
@@ -226,6 +226,7 @@ class TextBody(QLabel):
         plain, exactly as written, when Markdown would change nothing.
         `keep`: its drawing kept for the next time (not while it streams)."""
         self._source = text
+        text = breakable(text)
         rich = markdown_html(text, keep=keep)
         self.setTextFormat(Qt.PlainText if rich is None else Qt.RichText)
         self.setText(text if rich is None else rich)
@@ -454,7 +455,7 @@ class MessageWidget(QFrame):
         # Where a branch begins: the one place in the story it shows.
         self.branch_label: QLabel | None = None
         if branch_start:
-            self.branch_label = QLabel(f"⑂ Branch “{branch_start}” starts here")
+            self.branch_label = QLabel(f"⑂ Branch “{short(branch_start)}” starts here")
             self.branch_label.setObjectName("branchStart")
             self.branch_label.setTextFormat(Qt.PlainText)
             layout.addWidget(self.branch_label)
@@ -1256,9 +1257,11 @@ class PictureView(QWidget):
 def picture_caption(image: GeneratedImage) -> str:
     if image.from_card:
         return "  ·  ".join(
-            part for part in (f"From {image.from_card}'s card", image.card_file) if part
+            part
+            for part in (f"From {short(image.from_card)}'s card", short(image.card_file or ""))
+            if part
         )
-    parts = ["Picture", image.model.rsplit("/", 1)[-1], image.size]
+    parts = ["Picture", short(image.model.rsplit("/", 1)[-1]), short(image.size)]
     if image.references:
         count = len(image.references)
         parts.append(f"{count} reference{'s' if count != 1 else ''}")
@@ -2316,13 +2319,13 @@ class TranscriptView(QScrollArea):
         """`turn`: the message before this one, the author turn a passage
         answers, for what a private scene lets ⋯ offer. `reply`: the one
         after it, which an older TEE mark on the author's is read by."""
-        label = speaker_label(node, cast_by_id, self._chat)
+        label = short(speaker_label(node, cast_by_id, self._chat))
         tee = sent_mark(node, reply) if node.kind == "user" else node.meta.tee
         if node.kind == "assistant":
             # How the author judges whether a length preset is working.
             label += f"  ·  {word_count(node.content)} words"
             if node.meta.roll is not None and show_rolls:
-                label += f"  ·  {chip_text(node.meta.roll)}"
+                label += f"  ·  {short(chip_text(node.meta.roll), 100)}"
         if unsent:
             label += "  ·  not sent: over the budget"
         if node.meta.private_summary_of:

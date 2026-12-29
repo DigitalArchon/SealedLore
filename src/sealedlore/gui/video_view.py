@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.gui.image_codec import encoded
+from sealedlore.gui.plain_text import short
 from sealedlore.models.video import GeneratedVideo
 
 # The largest a video is shown in the column (as a picture's height cap).
@@ -393,12 +394,12 @@ class VideoSurface(QWidget):
 
 
 def video_caption(video: GeneratedVideo) -> str:
-    parts = ["Video", video.model.rsplit("/", 1)[-1]]
+    parts = ["Video", short(video.model.rsplit("/", 1)[-1])]
     resolution = video.settings.get("resolution")
     if resolution:
-        parts.append(str(resolution))
+        parts.append(short(str(resolution)))
     if video.seconds:
-        parts.append(video.seconds)
+        parts.append(short(video.seconds))
     paid = video.cost if video.cost is not None else video.charged
     if paid is not None:
         parts.append(

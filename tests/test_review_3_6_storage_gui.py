@@ -412,3 +412,106 @@ def test_a_copy_a_full_disk_stops_is_said_in_words(app, window, said, monkeypatc
     assert "couldn't be copied: the disk is full" in said[0]
     assert "[" not in said[0]
     assert [entry.name for entry in refs.parent.parent.iterdir()] == [story.id]
+
+
+# --- S12: a long name without a space ---------------------------------------------------
+
+
+LONG = "Seven" + "x" * 295
+
+
+def test_a_long_word_in_a_file_never_widens_the_window(app, window, said):
+    """Each of a story's names, wherever the window shows it: a wrapped
+    label, a button or a list as wide as its longest word made the window
+    wider than the screen, and it stayed so for the next story."""
+    from sealedlore.engine.branches import branches
+    from sealedlore.models.character import Character
+    from sealedlore.models.lore import LoreEntry
+    from sealedlore.models.plot import FactDef, Plot
+    from sealedlore.models.story import Story
+    from sealedlore.models.summary import Summary
+    from sealedlore.storage.repository import StoryBundle, save_story_bundle
+    from tests.conftest import make_exchange
+
+    john = Character(name=LONG, summary=LONG)
+    nodes = make_exchange(4, speaker_id=john.id)
+    nodes[2].meta.branch_name = LONG
+    nodes[4].meta.branch_name = f"{LONG}2"
+    nodes[3].content = f"He screams. {LONG}"
+    nodes[5].content = f"**He** screams. {LONG}"
+    nodes[7].meta.model = LONG
+    story = Story(title=LONG, active_leaf_id=nodes[-1].id, held_character_id=john.id)
+    story.defaults.main_model = LONG
+    story.image_style = LONG
+    story.scene.location = story.scene.situation = LONG
+    story.plot = Plot(
+        facts=[FactDef(name=LONG, initial="no", values=[LONG, "no"])], start_place=LONG
+    )
+    bundle = StoryBundle(
+        story=story,
+        nodes=nodes,
+        cast=[john, Character(name=f"Elena{LONG}")],
+        lore=[LoreEntry(title=LONG, content=LONG, came_from=LONG)],
+        summaries=[Summary(content=LONG, covered_node_ids=[n.id for n in nodes[:2]], model=LONG)],
+    )
+    assert len(branches(nodes, [node.id for node in nodes])) == 3
+    save_story_bundle(bundle, root=window.root)
+    window.resize(1600, 900)
+    window.show()
+    app.processEvents()
+    window.open_story(story.id)
+    window.right_tabs.setCurrentWidget(window.lore_panel)
+    window.lore_panel.list.setCurrentRow(0)
+    for page in range(window.right_tabs.count()):
+        window.right_tabs.setCurrentIndex(page)
+        app.processEvents()
+        assert window.minimumSizeHint().width() <= 1300, window.right_tabs.tabText(page)
+    column = window.transcript.widget()
+    assert column.width() <= window.transcript.viewport().width(), "every message is seen whole"
+    window.show_cast_board(True)
+    app.processEvents()
+    assert window.minimumSizeHint().width() <= 1300
+    window.show_cast_board(False)
+
+
+def test_a_long_word_is_broken_only_where_it_is_shown(app):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel, QMessageBox
+
+    from sealedlore.gui.markdown_text import shown_text
+    from sealedlore.gui.plain_text import breakable, short
+    from sealedlore.gui.transcript import TextBody
+
+    for ordinary in (
+        "He keeps the farm, and says little.",
+        "0123456789abcdef" * 4,  # a fingerprint, to be copied
+        "/home/john/" + "/".join(["folder"] * 30),
+        "https://example.com/" + "-".join(["part"] * 40),
+    ):
+        assert breakable(ordinary) == ordinary
+    assert breakable(LONG).replace("\u200b", "") == LONG
+    assert breakable(breakable(LONG)) == breakable(LONG)
+    assert short("John Smith") == "John Smith"
+    assert len(short(LONG)) == 60 and short(LONG).endswith("…")
+
+    # Made with its text, given it, or Qt's own (a message box's).
+    made = QLabel(LONG)
+    given = QLabel()
+    given.setText(f"<{LONG}")
+    box = QMessageBox(QMessageBox.Information, "Doomsville", LONG)
+    marked = QLabel()
+    marked.setTextFormat(Qt.RichText)
+    marked.setText(f'<a href="https://example.com/?{LONG}">here</a>')
+    for label in (made, given, box.findChild(QLabel, "qt_msgbox_label")):
+        label.setWordWrap(True)
+        assert label.minimumSizeHint().width() < 400
+    assert "\u200b" not in marked.text(), "markup is left as it was made"
+
+    body = TextBody()
+    for text in (f"He screams. {LONG}", f"**He** screams. {LONG}"):
+        body.set_markdown(text)
+        body.setWordWrap(True)
+        assert body.minimumSizeHint().width() < 400
+        assert body.source == text, "what is edited, sent and copied by the app is as written"
+        # Find's places in the text are the label's own.
+        assert shown_text(text).index("Seven") == shown_text("He screams. Seven").index("Seven")

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QCheckBox, QInputDialog, QMessageBox
 from sealedlore.engine.session_plot import SessionNotice
 from sealedlore.engine.session_private import NO_PLACE, UNRECORDED_PLACE
 from sealedlore.gui.markdown_text import forget as forget_drawn_text
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.private_dialogs import FitDialog, PrivateSummaryDialog, chat_words
 from sealedlore.gui.winprivacy import exclude_from_capture
 from sealedlore.gui.worker import as_job
@@ -288,11 +289,11 @@ class PrivateWindow:
             if self.session is not None and self.session.tee_chat:
                 # A TEE chat reads as a private scene does.
                 where = "memory only" if self.session.memory_only else "kept on disk"
-                short = self.config.bare_model(self.session.model).rsplit("/", 1)[-1]
-                return f"🔒 {short} · {where}{self._tee_badge()}"
+                model = self.config.bare_model(self.session.model).rsplit("/", 1)[-1]
+                return f"🔒 {short(model)} · {where}{self._tee_badge()}"
             return None
         where = "memory only" if span.keep == "memory" else "kept on disk"
-        return f"🔒 {span.model.rsplit('/', 1)[-1]} · {where}{self._tee_badge()}"
+        return f"🔒 {short(span.model.rsplit('/', 1)[-1])} · {where}{self._tee_badge()}"
 
     def _tee_tip(self) -> str:
         """What the attestation in force fell short in, said plainly, for the

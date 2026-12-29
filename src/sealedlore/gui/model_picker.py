@@ -42,7 +42,7 @@ from sealedlore.engine.model_tuning import bare, is_tuned
 from sealedlore.engine.model_tuning import summary as tuning_summary
 from sealedlore.engine.routing import describe, routable, route_body
 from sealedlore.gui.fields import line_edit, set_field_text
-from sealedlore.gui.plain_text import plain_tip
+from sealedlore.gui.plain_text import plain_tip, short
 from sealedlore.gui.route_dialog import RouteDialog
 from sealedlore.gui.sizing import adjustable_columns, size_to_screen
 from sealedlore.gui.workers import Fetching, run_detached
@@ -577,7 +577,8 @@ class ModelPickerDialog(QDialog):
         if twin and self.allowed is not None and not self.allowed(twin):
             twin = None
         self._twin = twin
-        self.twin_button.setText(f"🔐 Use the end-to-end encrypted version: {twin}" if twin else "")
+        offer = f"🔐 Use the end-to-end encrypted version: {short(twin)}" if twin else ""
+        self.twin_button.setText(offer)
         self.twin_button.setVisible(bool(twin))
         self.attest.model_changed(chosen or "")
         self.route_button.setEnabled(self._routable_row())

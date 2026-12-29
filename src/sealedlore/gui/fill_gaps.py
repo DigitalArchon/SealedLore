@@ -39,6 +39,7 @@ from sealedlore.engine.portraits import card_size
 from sealedlore.gui.cast_board import ASPECT, Thumbs, shown_in
 from sealedlore.gui.image_jobs import ImageCatalog
 from sealedlore.gui.model_picker import ModelField
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.models.character import Character
 from sealedlore.models.config import RECOMMENDED_IMAGE_MODELS
@@ -128,7 +129,7 @@ class FillGapsDialog(QDialog):
                 picture.setText(f"the new {gap.look or 'look'}")
                 source = f"their new {gap_words_first(gap)} picture, once it is in"
             picture.setToolTip(f"Drawn from {source}")
-            tick = QCheckBox(gap_words(gap))
+            tick = QCheckBox(short(gap_words(gap), 120))
             tick.setChecked(True)
             tick.setToolTip(f"Drawn from {source}")
             tick.toggled.connect(self._sync)

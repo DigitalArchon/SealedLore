@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.engine.followup import PLOT, STORY, FollowUpTurn
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.plot_dialog import PLOT_SECRETS_WRITTEN, preview_html, secrets_written
 from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen
 
@@ -93,6 +94,7 @@ class FollowUpDialog(QDialog):
         plot = target == PLOT
         self.setWindowTitle("Changes to the plot" if plot else "Changes to the story")
         layout = QVBoxLayout(self)
+        title = short(title)
         heading = QLabel(
             f"“{title}” is drafted."
             if drafted

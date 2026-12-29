@@ -99,6 +99,7 @@ from sealedlore.engine.plot_md import PICTURE_SUFFIXES
 from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, PromptTexts
 from sealedlore.gui import text_size, theme
 from sealedlore.gui.picture_cache import COVER, PictureCache
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.ref_images import StoryPictures, fit
 from sealedlore.gui.sheet_labels import HEADING_AND_WORDING, ask_sheet_label
 from sealedlore.gui.wrap_row import WrapRow
@@ -1307,7 +1308,7 @@ class CastBoard(QWidget):
             self.pages.setCurrentIndex(0)
             self._sync_fill()
             return
-        self.title.setText(card.name)
+        self.title.setText(short(card.name))
         self._sheet = sheet_for(card, self._wanted.get(card.id))
         self._fill_sheet(card, self._sheet)
         self._show_asked(card)
@@ -1477,7 +1478,7 @@ class CastBoard(QWidget):
         tile = QSize(width, int(width * ASPECT))
         for card in self._cards:
             sheet = sheet_for(card, self._wanted.get(card.id))
-            name = QPushButton(f"{card.name}    {self._stats(sheet)}")
+            name = QPushButton(f"{short(card.name)}    {self._stats(sheet)}")
             name.setObjectName("boardRowTitle")
             name.setFlat(True)
             name.setCursor(Qt.PointingHandCursor)

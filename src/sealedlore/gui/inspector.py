@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.engine.prompt import AssembledPrompt, as_shown
+from sealedlore.gui.plain_text import breakable
 from sealedlore.gui.sizing import adjustable_columns
 from sealedlore.gui.winprivacy import copy_text
 from sealedlore.messages import PromptMessage
@@ -170,7 +171,7 @@ class ContextInspector(QWidget):
         budget = prompt.budget
         tilde = "~" if approximate else ""
         lines = [
-            f"<b>{escape(model or 'no model set')}</b> — "
+            f"<b>{escape(breakable(model or 'no model set'))}</b> — "
             f"{tilde}{budget.total:,} / {budget.budget:,} tokens "
             f"({budget.utilization:.0%})",
             f"cache_control: {'on' if use_cache_control else 'off'} · "

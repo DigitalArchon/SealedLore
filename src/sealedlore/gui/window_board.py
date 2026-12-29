@@ -27,6 +27,7 @@ from sealedlore.gui.cast_board import BOARD_LABEL, SAVE_LABEL, CastBoard
 from sealedlore.gui.fill_gaps import Waiting, ask_fill_gaps
 from sealedlore.gui.picture_choose import choose_character, given_words
 from sealedlore.gui.picture_labels import edit_labels
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.ref_images import PICTURE_FILTER, store_reference
 from sealedlore.gui.story_cast_page import PAGE_TITLE, StoryCastPage
 from sealedlore.storage.template_pictures import (
@@ -204,7 +205,7 @@ class CastBoardWindow:
         self.cast_page.sync_from_board()
         # Whose characters these are, beside the line that says they are
         # this story's (or chat's) alone.
-        self.cast_page.title.setText(f"{PAGE_TITLE} · {session.story.title}")
+        self.cast_page.title.setText(f"{PAGE_TITLE} · {short(session.story.title)}")
 
     def _board_restyle(self, card_id: str) -> None:
         """Restyle… on the board: the character shown, or everyone shown."""

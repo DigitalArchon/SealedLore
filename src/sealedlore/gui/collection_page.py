@@ -44,6 +44,7 @@ from sealedlore.gui.card_fill import EXPAND_LABEL, GENERATE_LABEL
 from sealedlore.gui.card_form import AboutForm, CharacterForm, ChatForm
 from sealedlore.gui.cast_board import CastBoard, Thumbs, scaled_font
 from sealedlore.gui.lorebook_form import LorebookForm
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.ref_images import StoryPictures
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.models.character import Character
@@ -968,12 +969,12 @@ class CollectionPage(QWidget):
                 form.load(None)
             self._show_stats()
             return
-        self.title.setText(card.name)
+        self.title.setText(short(card.name))
         family = collection.family_of(card, self._characters)
         self.version.blockSignals(True)
         self.version.clear()
         for other in family:
-            self.version.addItem(collection.version_name(other, self._characters), other.id)
+            self.version.addItem(short(collection.version_name(other, self._characters)), other.id)
         self.version.setCurrentIndex(max(0, self.version.findData(card.id)))
         self.version.blockSignals(False)
         self.version.setVisible(len(family) > 1)
@@ -1037,7 +1038,7 @@ class CollectionPage(QWidget):
         card = self._card(self._current)
         if card is None:
             return
-        self.title.setText(card.name)
+        self.title.setText(short(card.name))
         item = self.people.currentItem()
         if item is not None and collection.is_main(card, self._characters):
             line = self._line(card)

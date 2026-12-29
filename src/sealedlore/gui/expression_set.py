@@ -38,6 +38,7 @@ from sealedlore.gui.cast_board import Thumbs
 from sealedlore.gui.image_jobs import ImageCatalog
 from sealedlore.gui.model_picker import ModelField
 from sealedlore.gui.picture_cache import FIT
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.models.character import Character
 from sealedlore.models.config import RECOMMENDED_IMAGE_MODELS
@@ -106,7 +107,7 @@ class ExpressionSetDialog(QDialog):
         ticks.setSpacing(4)
         self.ticks: dict[str, QCheckBox] = {}
         for index, expression in enumerate(COMMON_EXPRESSIONS):
-            box = QCheckBox(expression)
+            box = QCheckBox(short(expression))
             box.toggled.connect(self._rebuild)
             box.clicked.connect(self._by_hand)
             self.ticks[expression] = box

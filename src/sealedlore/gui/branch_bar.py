@@ -16,6 +16,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QLabel, QMenu, QToolButton, QWidget
 
 from sealedlore.engine.branches import Branch
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.wrap_row import WrapRow
 
 
@@ -23,7 +24,7 @@ def branch_line(branch: Branch) -> str:
     """ "Branch 2 · from message 44 · 60 messages", as the menu and map say it."""
     where = "the start" if branch.start_at <= 1 else f"message {branch.start_at}"
     count = f"{branch.length} message{'s' if branch.length != 1 else ''}"
-    return f"{branch.name}  ·  from {where}  ·  {count}"
+    return f"{short(branch.name)}  ·  from {where}  ·  {count}"
 
 
 def opening_words(text: str, limit: int = 300) -> str:
@@ -96,7 +97,7 @@ class BranchBar(QWidget):
         `pending`: a branch named before its first turn (the review's)."""
         self._branches = list(branches)
         current = next((b for b in branches if b.is_current), None)
-        self.button.setText(current.name if current else "—")
+        self.button.setText(short(current.name) if current else "—")
         self.button.setEnabled(bool(branches))
         self.map_button.setEnabled(bool(branches))
         if pending:

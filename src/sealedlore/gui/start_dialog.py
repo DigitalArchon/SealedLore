@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.sizing import size_to_screen
 from sealedlore.gui.start_players import StartPlayers
 from sealedlore.gui.start_presence import StartPresence
@@ -115,7 +116,7 @@ class StartDialog(QDialog):
         choices = story.setup.choose_one_of
         for character in cast:
             if character.id in choices if choices else character.is_player_available:
-                self.play_as.addItem(character.name, character.id)
+                self.play_as.addItem(short(character.name), character.id)
         index = self.play_as.findData(story.setup.suggested_character_id)
         self.play_as.setCurrentIndex(index if index >= 0 else min(1, self.play_as.count() - 1))
 
@@ -128,7 +129,7 @@ class StartDialog(QDialog):
         if len(start_places) > 1:
             self.begin_at = QComboBox()
             for entry in start_places:
-                self.begin_at.addItem(entry.title, entry.id)
+                self.begin_at.addItem(short(entry.title), entry.id)
             self.begin_at.setToolTip(BEGIN_AT_TIP)
             chosen = self.begin_at.findData(story.setup.start_place_id)
             self.begin_at.setCurrentIndex(max(chosen, 0))
@@ -257,7 +258,7 @@ class StartDialog(QDialog):
         column.addWidget(lead)
         grid = QGridLayout()
         for row, (card, label) in enumerate(self._swappable):
-            part = QLabel(label)
+            part = QLabel(short(label, 120))
             part.setToolTip(label)
             to_story = card.id in self._left_to_story
             who = QLabel(LEFT_TO_STORY if to_story else AS_WRITTEN)
@@ -310,7 +311,7 @@ class StartDialog(QDialog):
         for card_id, (who, swap, keep) in self._swap_rows.items():
             chosen = self._swaps.get(card_id)
             fallback = LEFT_TO_STORY if card_id in self._left_to_story else AS_WRITTEN
-            who.setText(f"→ {chosen.name}" if chosen is not None else fallback)
+            who.setText(f"→ {short(chosen.name)}" if chosen is not None else fallback)
             swap.setEnabled(card_id not in aside)
             keep.setEnabled(chosen is not None)
         names = {card.id: card.name for card, _label in self._swappable}
@@ -318,9 +319,9 @@ class StartDialog(QDialog):
             card_id = self.play_as.itemData(index)
             if card_id in names:
                 chosen = self._swaps.get(card_id)
-                text = names[card_id]
+                text = short(names[card_id])
                 if chosen is not None:
-                    text = f"{chosen.name} (in {names[card_id]}'s part)"
+                    text = f"{short(chosen.name)} (in {text}'s part)"
                 self.play_as.setItemText(index, text)
         # The rows below name whoever plays each part.
         for card_id, name in names.items():

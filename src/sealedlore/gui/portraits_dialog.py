@@ -52,6 +52,7 @@ from sealedlore.gui.model_picker import ModelField
 from sealedlore.gui.picture_cache import FIT
 from sealedlore.gui.picture_style import PictureStyleField
 from sealedlore.gui.picture_words import WORDS_ONLY
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.gui.worker import GenerationWorker, as_job
 from sealedlore.gui.workers import WorkerThread, stop_then_let_go
@@ -82,7 +83,7 @@ class _Row(QFrame):
         self.setObjectName("portraitRow")
         self.card = card
         self.character = card  # the portraits' name for it
-        self.tick = QCheckBox(card_name(card))
+        self.tick = QCheckBox(short(card_name(card)))
         self.tick.setChecked(True)
         self.prompt = GrowingText(WRITING, lines=4, most=12)
         self.prompt.setEnabled(False)

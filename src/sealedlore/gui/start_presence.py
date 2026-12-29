@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.gui.plain_text import short
 from sealedlore.models.character import Character
 
 DECIDES = "Opening decides"
@@ -71,7 +72,7 @@ class StartPresence(QWidget):
             # By index: PySide6 doesn't find an item whose data is None.
             index = 1 if character.id in present else 2 if character.id in absent else 0
             combo.setCurrentIndex(index)
-            label = QLabel(character.name)
+            label = QLabel(short(character.name))
             grid.addWidget(label, row, 0)
             grid.addWidget(combo, row, 1)
             self._choices[character.id] = combo
@@ -118,7 +119,7 @@ class StartPresence(QWidget):
     def rename(self, character_id: str, name: str) -> None:
         """Whoever plays the part now (a swap chosen in the Start dialog)."""
         if character_id in self._labels:
-            self._labels[character_id].setText(name)
+            self._labels[character_id].setText(short(name))
 
     def set_locked(self, held: str | None, set_aside: Collection[str] = ()) -> None:
         """The one being played is present; those set aside by that choice

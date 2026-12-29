@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.engine.plot_bring import GROUPS, Offer, Source
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.sizing import enter_only_on_buttons, size_to_screen
 
 TITLE = "Add from what you already have"
@@ -62,7 +63,7 @@ class BringDialog(QDialog):
         lead.setWordWrap(True)
         self.where = QComboBox()
         for choice in self._choices:
-            self.where.addItem(choice.name)
+            self.where.addItem(short(choice.name))
         self.where.currentIndexChanged.connect(self._show_source)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find by name")

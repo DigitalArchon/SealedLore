@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 
 from sealedlore.engine.response_style import PRESET_ORDER, PRESETS
 from sealedlore.gui.picture_style import PictureStyleField
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.plot_wishes import ABOUT as PLOT_ABOUT
 from sealedlore.gui.plot_wishes import PlotWishesForm
 from sealedlore.gui.sizing import GrowingText, may_discard, size_to_screen, typed_texts
@@ -425,7 +426,7 @@ class NewStoryGuide(QDialog):
         self.player.blockSignals(True)
         self.player.clear()
         for character in self._cast():
-            self.player.addItem(character.name or "(unnamed)", character.id)
+            self.player.addItem(short(character.name) or "(unnamed)", character.id)
         self.player.addItem(NOBODY, "")
         index = self.player.findData(current) if current is not None else -1
         self.player.setCurrentIndex(index if index >= 0 else 0)
