@@ -126,3 +126,60 @@ def test_the_start_dialog_fits_the_smallest_screen_whoever_is_in_the_story(app, 
     assert dialog.pictures.height() >= dialog.pictures.sizeHint().height()
     dialog.close()
     dialog.deleteLater()
+
+
+# --- Start with no endpoint -------------------------------------------------------------
+
+PARTS = """---
+title: Two parts
+---
+# World
+The valley.
+# Opening
+- location: The cabin
+You wake.
+# Characters
+## John
+- role: player
+- choose: start
+A soldier.
+## Jane
+- role: player
+- choose: start
+A farmer.
+## The medic
+- role: storyteller
+- swap: ask
+- part: the town's medic
+A medic.
+"""
+
+
+def story_of_parts(root: Path):
+    from sealedlore.engine.plot_md import parse_plot_markdown
+    from sealedlore.storage.repository import save_story_bundle
+    from sealedlore.storage.scenario import bundle_from_scenario
+
+    parsed = parse_plot_markdown(PARTS)
+    assert parsed.ok, [problem.describe() for problem in parsed.problems]
+    bundle = bundle_from_scenario(parsed.scenario)
+    save_story_bundle(bundle, root=root)
+    return bundle
+
+
+def test_start_with_no_endpoint_changes_nothing(app, tmp_path: Path, monkeypatch):
+    from sealedlore.gui.start_dialog import StartDialog
+    from sealedlore.storage.repository import load_story_bundle
+
+    bundle = story_of_parts(tmp_path)
+    said: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, title, *_: said.append(title))
+    monkeypatch.setattr(StartDialog, "exec", lambda _d: StartDialog.Accepted)
+    window = MainWindow(root=tmp_path, use_mock=False)
+    window.open_story(bundle.story.id)
+    window.start_story()
+    assert said == ["No endpoint set up"]
+    saved = load_story_bundle(bundle.story.id, root=tmp_path)
+    assert not saved.story.setup.set_aside and len(saved.story.setup.choose_one_of) == 2
+    assert [card.name for card in saved.cast] == ["John", "Jane", "The medic"]
+    window.close()

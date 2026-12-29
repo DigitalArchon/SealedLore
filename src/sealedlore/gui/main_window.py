@@ -2284,6 +2284,17 @@ class MainWindow(
         if self.session is None or self._busy or self.session.nodes or self.in_chat:
             return
         story = self.session.story
+        opening = story.setup.opening_text.strip()
+        written_by_model = bool(opening) and story.setup.opening_mode != "as_written"
+        if written_by_model and self.config.active_provider() is None and not self.use_mock:
+            # Before anything is chosen: said at the end, the swaps were made
+            # and whoever wasn't picked set aside for a story that didn't begin.
+            QMessageBox.information(
+                self,
+                "No endpoint set up",
+                "Set a base URL, API key and model in Settings first.",
+            )
+            return
         lore_by_id = {entry.id: entry for entry in self.session.bundle.lore}
         start_places = [lore_by_id[i] for i in story.setup.start_places if i in lore_by_id]
         offered = ([], [])
@@ -2375,6 +2386,7 @@ class MainWindow(
             # one of these" is set aside, and their portrait was lost.
             self.draw_card_pictures(*self.session.without_pictures())
 
+        # Read again: a swap says it with the names of whoever plays the parts.
         opening = story.setup.opening_text.strip()
         if not opening:
             list(self.session.begin(held))
@@ -2389,13 +2401,6 @@ class MainWindow(
             self.transcript.clear()
             self.transcript.add_message("Narrator", opening, "assistant")
             self._start(lambda: self.session.begin(held), streaming=False)
-            return
-        if self.config.active_provider() is None and not self.use_mock:
-            QMessageBox.information(
-                self,
-                "No endpoint set up",
-                "Set a base URL, API key and model in Settings first.",
-            )
             return
         self.session.provider = self._current_provider()
         self.transcript.clear()
