@@ -79,10 +79,17 @@ print(f"sources {len(sources)}")
 CHECK
 
 # As the build compiles them (build.sh): hash-checked, named without the
-# folder, one process, a fixed hash seed.
+# folder, one process, a fixed hash seed, and the same folders in the same
+# order: Python's own (the app and its packages in it), then Tinfoil's V3
+# verifier, which has a folder of its own from 3.6.0rc2. Left out, every one
+# of its files was reported as not what its source compiles to.
+FOLDERS=("$STDLIB")
+if [ -d "$ROOT/usr/lib/tinfoil-v3" ]; then
+    FOLDERS+=("$ROOT/usr/lib/tinfoil-v3")
+fi
 find "$ROOT" -name '__pycache__' -type d -prune -exec rm -rf {} +
 if ! python "$PYTHON" -s -P -m compileall -q \
-    --invalidation-mode checked-hash -s "$ROOT" "$STDLIB" >"$WORK/compile.log" 2>&1; then
+    --invalidation-mode checked-hash -s "$ROOT" "${FOLDERS[@]}" >"$WORK/compile.log" 2>&1; then
     echo "some source files don't compile:" >&2
     head -20 "$WORK/compile.log" >&2
     exit 1

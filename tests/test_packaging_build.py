@@ -644,3 +644,49 @@ def test_the_build_and_the_bytecode_check_take_no_code_from_the_current_folder()
         assert launches, name
         for flags in launches:
             assert {"-I", "-P"} & set(flags.split()), f"{name}: python {flags}"
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.skipif(sys.platform == "win32", reason="the AppImage and its AppRun are Linux's")
+def test_the_bytecode_check_compiles_every_folder_the_build_does(tmp_path):
+    """Run on a small AppDir compiled as build.sh compiles one: whole, it
+    passes; with one compiled file that isn't its source's, it fails and names
+    it. The verifier's folder was compiled by the build and not by the check,
+    so an untouched 3.6.0rc2 failed."""
+    built = re.search(r'-m compileall .*?-s "\$APPDIR" ((?:"\$\w+"|\s|\\)+)>/dev/null', BUILD, re.S)
+    assert built and re.findall(r"\$(\w+)", built.group(1)) == ["STDLIB", "TINFOIL_V3"]
+    version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    app = tmp_path / "AppDir"
+    stdlib = app / "opt" / version / "lib" / version
+    verifier = app / "usr" / "lib" / "tinfoil-v3" / "tinfoil"
+    for folder in (stdlib, verifier):
+        folder.mkdir(parents=True)
+        (folder / "one.py").write_text("ONE = 1\n")
+    own = app / "opt" / version / "bin" / version
+    own.parent.mkdir()
+    own.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    own.chmod(0o755)
+    env = {"PATH": os.environ["PATH"], "PYTHONHASHSEED": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+    subprocess.run(
+        [sys.executable, "-s", "-P", "-m", "compileall", "-q"]
+        + ["--invalidation-mode", "checked-hash", "-s", str(app), str(stdlib), str(verifier)],
+        env=env,
+        check=True,
+        timeout=60,
+    )
+
+    def check():
+        return subprocess.run(
+            ["bash", str(APPIMAGE / "verify_bytecode.sh"), str(app)],
+            env={**env, "TMPDIR": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    whole = check()
+    assert whole.returncode == 0, whole.stdout + whole.stderr
+    [compiled] = (verifier / "__pycache__").iterdir()
+    compiled.write_bytes(compiled.read_bytes()[:-1] + b"?")
+    changed = check()
+    assert changed.returncode == 1 and compiled.name in changed.stdout + changed.stderr
