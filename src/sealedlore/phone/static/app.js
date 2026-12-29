@@ -363,10 +363,14 @@
     if ($("composer") && S.composer) syncSendButton();
   }
 
+  // By the kind an entry or the state is tagged with. "tee" is a chat on a
+  // private model, or a story whose every model is an encrypted one (its
+  // passages marked so on the desktop): `tee_story` where the words differ.
   const PRIVATE_WORDS = {
     scene: "a private scene",
     memory: "kept in memory only",
     tee: "a chat on an attested private model",
+    tee_story: "a story on attested private models",
   };
   const PRIVATE_PLACEHOLDER = {
     scene: "Written in a private scene.",
@@ -377,6 +381,7 @@
     scene: "A picture made in a private scene.",
     memory: "A picture from a scene kept in memory only.",
     tee: "A picture from a chat on an attested private model.",
+    tee_story: "A picture from a story on attested private models.",
   };
   const PRIVATE_SUGGESTIONS = {
     scene: "Suggestions from a private scene.",
@@ -389,8 +394,19 @@
     tee: "A Question asked on an attested private model.",
   };
 
+  // A private kind's words, of what is open: a story's own for "tee" where
+  // they differ from a chat's.
+  function wordsOf(words, kind, story) {
+    if (kind === "tee" && story && !story.chat && words.tee_story) return words.tee_story;
+    return words[kind];
+  }
+
+  function openStoryRow() {
+    return (S.state && S.state.story) || null;
+  }
+
   function privatePlaceholder(words, kind) {
-    return button(words[kind] + " Tap to see it.", () => askToShow(kind), "placeholder");
+    return button(wordsOf(words, kind, openStoryRow()) + " Tap to see it.", () => askToShow(kind), "placeholder");
   }
 
   function renderBanner() {
@@ -405,7 +421,7 @@
       el("div", {
         cls: "box warn",
         text:
-          "This is " + PRIVATE_WORDS[kind] + ". What this page shows is on this phone now, " +
+          "This is " + wordsOf(PRIVATE_WORDS, kind, openStoryRow()) + ". What this page shows is on this phone now, " +
           "and SealedLore can't say what Tor Browser or Android keep of it.",
       })
     );
@@ -663,6 +679,7 @@
       "but it can't promise the same for this phone.",
     scene: "This is a private scene. Only the private model sees it; this phone now will too.",
     tee: "This chat runs on an attested private model. The model is attested; this phone is not.",
+    tee_story: "This story runs on attested private models. The models are attested; this phone is not.",
   };
 
   function privateKinds() {
@@ -692,7 +709,7 @@
   function askToShow(kind) {
     overlay([
       el("h1", { text: "Before this is shown" }),
-      el("p", { text: PRIVATE_NOTICE[kind] }),
+      el("p", { text: wordsOf(PRIVATE_NOTICE, kind, openStoryRow()) }),
       el("p", {
         text:
           "Tor Browser and Android may keep what this page shows: the open tab, screenshots " +

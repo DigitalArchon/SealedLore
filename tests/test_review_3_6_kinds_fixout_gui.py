@@ -21,9 +21,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from sealedlore.gui import window_phone  # noqa: E402
+from sealedlore.models.config import ProviderConfig  # noqa: E402
 from sealedlore.models.node import NARRATOR_SPEAKER_ID  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
 from sealedlore.storage.repository import StoryBundle, save_story_bundle  # noqa: E402
@@ -128,4 +129,81 @@ def test_a_phone_cant_leave_a_story_whose_private_scene_is_open(
     window._sync_private_ui()
     assert phone.ask("POST", "/api/stories/story-2/open", {})[0] == 200
     wait_for(app, lambda: window.session.story.id == "story-2")
+    window.close()
+
+
+# --- a story whose every model is end-to-end encrypted ----------------------------------------
+
+SEALED = "private/glm-5-3"
+
+
+def _all_sealed(window) -> None:
+    """Every model the story sends to is NanoGPT's encrypted one, as the
+    Private profile sets them."""
+    config = window.config
+    config.providers = [
+        ProviderConfig(
+            name="default", base_url="https://nano-gpt.com/api/v1", api_key="k", model=SEALED
+        )
+    ]
+    config.active_provider_name = "default"
+    for role in (
+        "summarization_model",
+        "scene_model",
+        "plot_model",
+        "lore_model",
+        "authoring_model",
+        "image_prompt_model",
+        "record_model",
+    ):
+        setattr(config, role, SEALED)
+    config.lore_selector = "similarity"
+    window.session.story.defaults.main_model = SEALED
+
+
+def test_a_story_wholly_on_encrypted_models_is_private_for_the_phones(
+    app, tmp_path, sockets, story, cast, monkeypatch
+):
+    """A story, as opposed to a chat, whose passages the desktop marks
+    "encrypted" went on the phones with no "Share something private?", and the
+    phone showed it with no "Before this is shown": a chat on the same model
+    was asked about and held back."""
+    asked: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda _p, title, *_a, **_k: asked.append(title) or QMessageBox.No
+    )
+    other = story.model_copy(update={"id": "other-sealed", "title": "Another sealed story"})
+    other.defaults = other.defaults.model_copy(update={"main_model": SEALED})
+    save_story_bundle(StoryBundle(story=other, cast=cast), root=tmp_path)
+    plain = story.model_copy(update={"id": "plain", "title": "A plain story"})
+    plain.defaults = plain.defaults.model_copy(update={"main_model": "glm-plain"})
+    save_story_bundle(StoryBundle(story=plain, cast=cast), root=tmp_path)
+    window, phone = open_window(tmp_path, sockets, story, cast, ["A sealed reply."], shared=False)
+    _all_sealed(window)
+    assert window.session.story_sealed()
+
+    # Open on the desktop, and in the Stories list: asked first.
+    assert window.phone_confirm_share(story.id, memory=False) is False
+    assert window.phone_confirm_share("other-sealed", memory=False) is False
+    assert asked == ["Share something private?"] * 2
+    # A guard: a story on a model that isn't private is shared unasked.
+    assert window.phone_confirm_share("plain", memory=False) is True
+    assert len(asked) == 2
+
+    # On the phones, it is held back as a chat on a private model is.
+    window.phone_share(story.id, True)
+    assert phone.ask("GET", "/api/state")[1]["private"] == "tee"
+    phone.ask("POST", "/api/turn", {"text": "I push.", "speaker": NARRATOR_SPEAKER_ID})
+    wait_for(app, lambda: not window._busy and window._phone.entries)
+    messages = phone.ask("GET", "/api/transcript")[1]["messages"]
+    assert messages and {message["private"] for message in messages} == {"tee"}
+
+    # A guard: with one job on a model that isn't sealed the story's passages
+    # aren't marked encrypted, and it is a story like any other again.
+    window.config.scene_model = "glm-plain"
+    window._phone_settled()
+    assert not window.session.story_sealed()
+    assert phone.ask("GET", "/api/state")[1]["private"] is None
+    assert {m["private"] for m in phone.ask("GET", "/api/transcript")[1]["messages"]} == {None}
+    assert window.phone_confirm_share(story.id, memory=False) is True
     window.close()

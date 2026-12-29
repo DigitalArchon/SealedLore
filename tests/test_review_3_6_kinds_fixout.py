@@ -6,8 +6,14 @@ guard."""
 from __future__ import annotations
 
 import builtins
+import json
+import re
+import shutil
+import subprocess
 from importlib import resources
 from pathlib import Path
+
+import pytest
 
 from sealedlore import cli
 from sealedlore.engine.plot_md import parse_plot_markdown
@@ -33,6 +39,26 @@ def _function(script: str, name: str) -> str:
     """The text of one of the page's functions, to its closing brace."""
     start = script.index(f"function {name}(")
     return script[start : script.index("\n  }\n", start)]
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node isn't installed")
+
+
+def _in_node(names: tuple[str, ...], call: str):
+    """`call`'s value, with these functions of the page run by node as they
+    are written (tests/test_review_3_6_phone.py does the same)."""
+    script = _page_script()
+    functions = [
+        re.search(rf"^  function {name}\(.*?^  }}$", script, re.S | re.M).group(0) for name in names
+    ]
+    done = subprocess.run(
+        ["node", "-e", "\n".join(functions) + f"\nconsole.log(JSON.stringify({call}))"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
 
 
 def _inputs(monkeypatch, lines: list[str]) -> None:
@@ -140,3 +166,32 @@ def test_the_page_asks_the_desktop_nothing_for_the_story_already_open():
     desktop was asked to open it, and read it again from disk."""
     opening = _function(_page_script(), "openStory")
     assert opening.index("S.state.story.id === id") < opening.index('call("POST"')
+
+
+def test_the_page_has_a_story_s_words_for_private_models():
+    """A story whose every model is an encrypted one is tagged for the page as
+    a chat on a private model is; the page's words for that said "This chat"."""
+    script = _page_script()
+    for table in ("PRIVATE_WORDS", "PRIVATE_PICTURE", "PRIVATE_NOTICE"):
+        body = script[script.index(f"const {table} = {{") :]
+        body = body[: body.index("};")]
+        assert "tee_story:" in body, table
+        assert "chat" not in body.split("tee_story:")[1], table
+    assert "wordsOf(PRIVATE_WORDS, kind, openStoryRow())" in _function(script, "renderBanner")
+    assert "wordsOf(PRIVATE_NOTICE, kind, openStoryRow())" in _function(script, "askToShow")
+    assert "wordsOf(words, kind, openStoryRow())" in _function(script, "privatePlaceholder")
+
+
+@needs_node
+def test_the_page_says_story_of_a_story_and_chat_of_a_chat():
+    words = '{scene: "a scene", tee: "a chat", tee_story: "a story"}'
+
+    def said(kind: str, story: str, table: str = words) -> str:
+        return _in_node(("wordsOf",), f'wordsOf({table}, "{kind}", {story})')
+
+    assert said("tee", "{chat: false}") == "a story"
+    assert said("tee", "{chat: true}") == "a chat"
+    assert said("tee", "null") == "a chat"
+    assert said("scene", "{chat: false}") == "a scene"
+    # Where a story's words are a chat's too, there is one entry.
+    assert said("tee", "{chat: false}", '{tee: "on a private model"}') == "on a private model"

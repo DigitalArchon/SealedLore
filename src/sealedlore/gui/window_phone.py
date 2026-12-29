@@ -338,8 +338,9 @@ class PhoneWindow:
 
     def phone_confirm_share(self, story_id: str, memory: bool) -> bool:
         """Before something private goes on the phones: a memory-only chat, a
-        story with a private scene to read in it, a chat on a private model;
-        the story open now or any other in the list."""
+        story with a private scene to read in it, a chat on a private model,
+        a story whose every model is an encrypted one; the story open now or
+        any other in the list."""
         if not (memory or self._holds_private(story_id)):
             return True
         from sealedlore.gui.phone_dialog import PHONE_KEEPS
@@ -358,10 +359,18 @@ class PhoneWindow:
         """Whether a phone reading the story would come to something private
         (phone/views.py `private_tag`). Only the story open now was asked
         about: a chat on an encrypted model shared from the Stories list went
-        on the phones unasked. One that can't be read is taken as private."""
+        on the phones unasked. One that can't be read is taken as private.
+
+        A story whose every model is end-to-end encrypted, its passages
+        marked "encrypted" on the desktop (`StorySession.story_sealed`), is
+        private as a chat on such a model is: it went on the phones unasked,
+        and was shown there with no warning. One not open is judged by its
+        storyteller alone (its other models are known only once it is open),
+        which asks about a few stories whose passages aren't marked."""
         session = self.session
         if session is not None and session.story.id == story_id:
-            story, private_chat = session.story, session.tee_chat
+            story = session.story
+            private_models = session.tee_chat or session.story_sealed()
         else:
             try:
                 raw = read_json(story_dir(story_id, self.root) / "story.json", remember=False)
@@ -370,11 +379,13 @@ class PhoneWindow:
                 return True
             endpoint = self.config.active_provider()
             model = story.defaults.main_model or (endpoint.model if endpoint is not None else "")
-            private_chat = story.chat and (
-                held(story.chat_privacy).private or privacy_of(model, self.config).private
-            )
+            found = privacy_of(model, self.config)
+            if story.chat:
+                private_models = held(story.chat_privacy).private or found.private
+            else:
+                private_models = found.sealed
         # A discarded scene's messages are on no line of the story to be read.
-        return private_chat or any(span.status != "discarded" for span in story.private_spans)
+        return private_models or any(span.status != "discarded" for span in story.private_spans)
 
     def phone_new_address(self) -> str | None:
         """A new onion address: the old key and every paired phone forgotten.
@@ -614,7 +625,9 @@ class PhoneWindow:
             return "memory" if span.keep == "memory" else "scene"
         if session.memory_only:
             return "memory"
-        if session.tee_chat:
+        # A chat on a private model, or a story whose every model is an
+        # encrypted one (its passages marked so on the desktop).
+        if session.tee_chat or session.story_sealed():
             return "tee"
         return None
 
@@ -813,6 +826,7 @@ def _entries(window) -> tuple[list[dict], dict[str, str]]:
     faces = window._faces_along(path) or {}
     starts = session.branch_start_names()
     spans = {span.id: span for span in session.story.private_spans}
+    private_models = session.tee_chat or session.story_sealed()
 
     def private(*span_ids: str | None) -> str | None:
         """The tag of the first span named, as the page gates by: a Question
@@ -822,7 +836,7 @@ def _entries(window) -> tuple[list[dict], dict[str, str]]:
             next((span for span in span_ids if span), None),
             spans,
             memory_chat=session.memory_only,
-            tee_chat=session.tee_chat,
+            private_models=private_models,
         )
 
     show_rolls = window.config.show_dice_rolls
