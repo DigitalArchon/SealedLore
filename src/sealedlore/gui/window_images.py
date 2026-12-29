@@ -11,6 +11,7 @@ Three rules:
 
 from __future__ import annotations
 
+import traceback
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -70,6 +71,9 @@ class ImagesWindow:
         # Pictures made for cards or as a background that couldn't be fetched,
         # still to be asked about (`_ask_to_fetch`).
         self._unfetched: list[FailedPicture] = []
+        # Pictures and videos whose filing failed for no reason of the disk's,
+        # which has been printed (`_file_later`).
+        self._filing_printed: set[str] = set()
         # The transcript's pictures, faces and video posters as shown, kept
         # across its rebuilds; emptied as a story closes.
         self.shown_pictures = PictureCache()
@@ -730,6 +734,7 @@ class ImagesWindow:
             return False
         if not shown:
             return False
+        self._say_begun_again(self.session.pictures)
         self._load_images()
         return True
 
@@ -743,19 +748,43 @@ class ImagesWindow:
         key = f"picture {job_id}"
         try:
             store.add_images(records)
-        except OSError as exc:
-            # Paid for: its file, which the store holds, and its record are
-            # written once there is room, if its story is still there.
-            if store.alive():
-                self._write_later(
-                    key,
-                    lambda: (
-                        store.alive() and self._on_image_finished(job_id, story_id, records, store)
-                    ),
-                    exc,
-                )
+        except Exception as exc:  # noqa: BLE001 - paid for: kept whatever it was
+            # Its file, which the store holds, and its record are written
+            # once they can be, if its story is still there: when there is
+            # room again, or whatever else kept the record out has passed.
+            # Only the disk's own refusals were kept so; anything else left
+            # this slot with the picture in no list, and nothing said.
+            self._file_later(
+                key, store, lambda: self._on_image_finished(job_id, story_id, records, store), exc
+            )
             return
         self._written(key)
+        try:
+            self._show_landed(story_id, records)
+        finally:
+            self._say_begun_again(store)
+
+    def _file_later(self, key: str, store: PictureStore, file, exc: Exception) -> None:
+        """What files a picture or a video that is paid for (`file`) ended in
+        `exc`: said over the window and done again until it is filed
+        (`_write_later`), unless its story has gone meanwhile. What isn't the
+        disk's doing is printed too, as an error nobody expected is."""
+        if not isinstance(exc, OSError) and key not in self._filing_printed:
+            self._filing_printed.add(key)  # once: it is tried every few seconds
+            traceback.print_exc()
+        if store.alive():
+            self._write_later(key, lambda: store.alive() and file(), exc)
+
+    def _say_begun_again(self, store: PictureStore | None) -> None:
+        """What the store had to do to record something, said once: its list
+        of pictures or videos couldn't be read, was set aside and begun
+        again (`DiskPictures.take_notices`)."""
+        said = store.take_notices() if store is not None else []
+        if said:
+            self.statusBar().showMessage(" ".join(said), 30000)
+
+    def _show_landed(self, story_id: str, records: list) -> None:
+        """Pictures now on record, shown wherever they belong."""
         if story_id == COLLECTION_ID:
             self._collection_pictures_landed()
             return
@@ -794,13 +823,10 @@ class ImagesWindow:
         key = f"picture {job_id}"
         try:
             store.write_held()
-        except OSError as exc:
-            if store.alive():
-                self._write_later(
-                    key,
-                    lambda: store.alive() and self._on_image_ended_empty(job_id, story_id, store),
-                    exc,
-                )
+        except Exception as exc:  # noqa: BLE001 - what was paid stays in the story's cost
+            self._file_later(
+                key, store, lambda: self._on_image_ended_empty(job_id, story_id, store), exc
+            )
             return
         self._written(key)
         if self.session is not None and self.session.story.id == story_id:

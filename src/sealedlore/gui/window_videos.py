@@ -224,26 +224,29 @@ class VideosWindow:
         self, story_id: str, record: GeneratedVideo, store: PictureStore
     ) -> None:
         """Paid for from now: on disk (or in the chat's memory) at once."""
-        self._keep_video(record, store)
-        if self.session is not None and self.session.story.id == story_id:
+        open_story = self.session is not None and self.session.story.id == story_id
+        if open_story:
             charged = f" (charged ${record.charged:.2f})" if record.charged is not None else ""
             self.statusBar().showMessage(
                 f"The video was accepted{charged}; it's being made.", 10000
             )
+        self._keep_video(record, store)
+        if open_story:
             self._refresh_image_views()
 
     def _keep_video(self, record: GeneratedVideo, store: PictureStore) -> None:
         """An accepted video's record, tried until it is there: without it, a
-        video paid for is never asked about again once the window closes."""
+        video paid for is never asked about again once the window closes.
+        Whatever keeps it out (`_file_later`): a videos.json that couldn't be
+        read ended this slot, and the video was paid for and never fetched."""
         try:
             store.put_video(record)
-        except OSError as exc:
-            if store.alive():  # else its story was deleted meanwhile
-                self._write_later(
-                    f"video {record.id}",
-                    lambda: store.alive() and self._keep_video(record, store),
-                    exc,
-                )
+        except Exception as exc:  # noqa: BLE001 - paid for: kept whatever it was
+            self._file_later(
+                f"video {record.id}", store, lambda: self._keep_video(record, store), exc
+            )
+            return
+        self._say_begun_again(store)
 
     def _on_video_progress(self, video_id: str, text: str) -> None:
         if self._video_progress.get(video_id) != text:
@@ -256,15 +259,19 @@ class VideosWindow:
         key = f"video {record.id}"
         try:
             store.put_video(record)
-        except OSError as exc:
-            if store.alive():
-                self._write_later(
-                    key,
-                    lambda: store.alive() and self._on_video_finished(story_id, record, store),
-                    exc,
-                )
+        except Exception as exc:  # noqa: BLE001 - paid for: kept whatever it was
+            self._file_later(
+                key, store, lambda: self._on_video_finished(story_id, record, store), exc
+            )
             return
         self._written(key)
+        try:
+            self._show_video_landed(story_id, record)
+        finally:
+            self._say_begun_again(store)
+
+    def _show_video_landed(self, story_id: str, record: GeneratedVideo) -> None:
+        """A video now on record as done or failed, shown and said."""
         open_story = self.session is not None and self.session.story.id == story_id
         if record.status == "failed":
             if open_story:

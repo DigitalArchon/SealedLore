@@ -28,8 +28,10 @@ from sealedlore.models.video import GeneratedVideo
 from sealedlore.storage.images import (
     IMAGES_FILE,
     VIDEOS_FILE,
+    UnreadRecords,
     add_generated_images,
     all_image_files,
+    begin_records_again,
     is_safe_relative,
     load_generated_images,
     load_videos,
@@ -41,7 +43,7 @@ from sealedlore.storage.images import (
     write_story_file,
 )
 from sealedlore.storage.paths import story_dir
-from sealedlore.storage.repository import append_api_log
+from sealedlore.storage.repository import append_api_log, set_aside
 
 
 class PictureStore(Protocol):
@@ -66,6 +68,11 @@ class PictureStore(Protocol):
     def log_paid(self, kind: str, body: dict[str, Any]) -> str: ...
     def write_held(self) -> None: ...
 
+    # What the store had to do to record something (a list of records that
+    # couldn't be read, set aside and begun again), for the author: each
+    # sentence given once.
+    def take_notices(self) -> list[str]: ...
+
 
 def file_name(relative: str) -> str:
     """A picture's name, as a save dialog offers it."""
@@ -88,6 +95,7 @@ class DiskPictures:
         # What the disk had no room for (`keep`, `log_paid`), oldest first.
         # A job adds to its end; the window's thread takes from its front.
         self._waiting: list[Callable[[], object]] = []
+        self._notices: list[str] = []  # `take_notices`
 
     def read(self, relative: str) -> bytes | None:
         return read_story_file(self.story_id, relative, self.root)
@@ -155,7 +163,42 @@ class DiskPictures:
 
     def add_images(self, records: Iterable[GeneratedImage]) -> None:
         self.write_held()
-        add_generated_images(self.story_id, records, self.root)
+        records = list(records)
+        try:
+            add_generated_images(self.story_id, records, self.root)
+        except UnreadRecords as exc:
+            self._begin_again(exc)
+            add_generated_images(self.story_id, records, self.root)
+
+    def _begin_again(self, unread: UnreadRecords) -> None:
+        """images.json or videos.json can't be read, and a record has to go in
+        it: a picture or a video that is paid for, which used to be lost
+        there without a word (adding it read the file first, and that raised
+        where nothing caught it). The file is kept beside itself as it is
+        (`images.json.broken`, as nodes.json's is: never written over), and
+        begun again with whatever of it can be read. An OSError (no room for
+        the copy, a file that can't be opened) leaves everything as it was,
+        for the caller to try again."""
+        path = story_dir(self.story_id, self.root) / unread.name
+        aside = set_aside(path, path.read_bytes())
+        kept = begin_records_again(self.story_id, unread.name, self.root)
+        what = "pictures" if unread.name == IMAGES_FILE else "videos"
+        if kept:
+            records = "the one record" if kept == 1 else f"the {kept} records"
+            begun = f"a new list was begun with {records} of it that could be read"
+            rest = f"Any of the {what} it listed that the new list doesn't are"
+        else:
+            begun = "a new list was begun"
+            rest = f"The {what} it listed are"
+        self._notices.append(
+            f"{unread.name}, the list of {what} made here, couldn't be read ({unread.why}). "
+            f"It is kept as {aside.name}, and {begun}, so that what was just made is on "
+            f"record. {rest} still in the images folder, but aren't shown any more."
+        )
+
+    def take_notices(self) -> list[str]:
+        said, self._notices = self._notices, []
+        return said
 
     def remove_image(self, image_id: str) -> None:
         remove_generated_image(self.story_id, image_id, self.root)
@@ -165,7 +208,11 @@ class DiskPictures:
 
     def put_video(self, record: GeneratedVideo) -> None:
         self.write_held()
-        put_video(self.story_id, record, self.root)
+        try:
+            put_video(self.story_id, record, self.root)
+        except UnreadRecords as exc:
+            self._begin_again(exc)
+            put_video(self.story_id, record, self.root)
 
     def remove_video(self, video_id: str) -> None:
         remove_video(self.story_id, video_id, self.root)
@@ -264,6 +311,10 @@ class MemoryPictures:
 
     def write_held(self) -> None:
         """Nothing is ever held."""
+
+    def take_notices(self) -> list[str]:
+        """Nor is there a file that couldn't be read."""
+        return []
 
     def remove(self, relative: str) -> None:
         with self._lock:

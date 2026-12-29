@@ -249,7 +249,7 @@ def _keep_damaged(root: Path | None) -> None:
     copied aside at the start: the copy, or OSError and no save."""
     raw = _DAMAGED_CONFIG.get(_config_key(root))
     if raw is not None:
-        _set_aside(config_file(root), raw)
+        set_aside(config_file(root), raw)
         del _DAMAGED_CONFIG[_config_key(root)]
 
 
@@ -825,7 +825,7 @@ def load_config_or_recover(root: Path | None = None) -> tuple[Config, str | None
     no default to go back to: nothing is sent there until it is entered again
     (`_unread_endpoint`). A file that isn't JSON
     at all (a torn write) starts over from the defaults. Either way the file
-    as it was is kept beside it first (`_set_aside`), never over an earlier
+    as it was is kept beside it first (`set_aside`), never over an earlier
     copy, so what was dropped can be copied back by hand. A file that can't
     be opened at all is left alone, and nothing is saved over it this run
     (`config_unread`). A keychain that couldn't give the keys back is noted
@@ -987,7 +987,7 @@ def _aside_names(path: Path) -> Iterator[Path]:
         yield path.with_name(path.name + (".broken" if number == 1 else f".broken-{number}"))
 
 
-def _set_aside(path: Path, raw: bytes) -> Path:
+def set_aside(path: Path, raw: bytes) -> Path:
     """The file's bytes as they were, copied beside it as `config.json.broken`,
     or `.broken-2` and on when that is taken: never over an earlier copy,
     which may hold what another start dropped. A copy already holding these
@@ -1022,7 +1022,7 @@ def _kept_aside(path: Path, raw: bytes, root: Path | None) -> str:
     """A damaged config.json copied beside it: the copy's name, or "" when it
     couldn't be written, and then the first save makes it (`_keep_damaged`)."""
     try:
-        return _set_aside(path, raw).name
+        return set_aside(path, raw).name
     except OSError:
         _DAMAGED_CONFIG[_config_key(root)] = raw
         return ""
@@ -1216,7 +1216,7 @@ def _take_away(path: Path) -> str:
     """Set `path` aside and remove it, for `_read_nodes`; what to tell the
     author of it. Removed only once its copy is written."""
     try:
-        aside = _set_aside(path, path.read_bytes())
+        aside = set_aside(path, path.read_bytes())
         path.unlink()
     except OSError:
         return ""

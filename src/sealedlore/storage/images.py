@@ -19,6 +19,9 @@ import shutil
 import sys
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
 
 from sealedlore.models.character import Character
 from sealedlore.models.image import GeneratedImage, ImageRef
@@ -115,12 +118,96 @@ def read_story_file(story_id: str, relative: str, root: Path | None = None) -> b
         return None
 
 
+# --- records that can't be read -------------------------------------------------
+
+
+class UnreadRecords(ValueError):
+    """images.json or videos.json that is there and isn't what SealedLore
+    writes: cut short, not JSON, not a list, a record of the wrong shape.
+    `name` is the file's, `why` a line for the author."""
+
+    def __init__(self, name: str, why: str) -> None:
+        super().__init__(f"{name} can't be read ({why})")
+        self.name = name
+        self.why = why
+
+
+def why_unread(exc: BaseException) -> str:
+    """Why one of the app's own files couldn't be read, in a line: the
+    parser's own first line, or for a record of the wrong shape the field it
+    stopped at (the model's own complaint runs to four lines and a link)."""
+    if isinstance(exc, ValidationError):
+        first = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+        where = ".".join(str(part) for part in first["loc"])
+        return (f"{where}: " if where else "") + str(first["msg"])
+    if isinstance(exc, UnicodeDecodeError):
+        return "it holds bytes that aren't text"
+    if isinstance(exc, RecursionError):
+        return "something in it is nested too deep"
+    return next(iter(str(exc).splitlines()), "")[:160] or type(exc).__name__
+
+
+def what_it_holds(data: Any) -> str:
+    """What a file holds where a list (or a set of named values) belongs, in
+    a word for the author."""
+    if data is None:
+        return "nothing (null)"
+    if isinstance(data, bool | int | float):
+        return "a number"
+    if isinstance(data, str):
+        return "a line of text"
+    return "a list" if isinstance(data, list) else "named values"
+
+
+_RECORDS: dict[str, type[BaseModel]] = {IMAGES_FILE: GeneratedImage, VIDEOS_FILE: GeneratedVideo}
+
+
+def _records(story_id: str, name: str, root: Path | None, *, readable: bool = False) -> list:
+    """The records in images.json or videos.json; none for no file. One that
+    isn't what SealedLore writes is UnreadRecords, never the TypeError a
+    `null` there used to raise past everything that catches a damaged file.
+    `readable`: what can be read of it all the same, which is nothing unless
+    it is a list, and then every record of the right shape."""
+    model = _RECORDS[name]
+    try:
+        data = read_json(story_dir(story_id, root) / name, [])
+    except (ValueError, RecursionError) as exc:
+        if readable:
+            return []
+        raise UnreadRecords(name, why_unread(exc)) from exc
+    if not isinstance(data, list):
+        if readable:
+            return []
+        raise UnreadRecords(name, f"it holds {what_it_holds(data)} where a list belongs")
+    found: list[BaseModel] = []
+    for number, item in enumerate(data, 1):
+        try:
+            found.append(model.model_validate(item))
+        except ValueError as exc:
+            if not readable:
+                raise UnreadRecords(name, f"record {number}, {why_unread(exc)}") from exc
+    return found
+
+
+def begin_records_again(story_id: str, name: str, root: Path | None = None) -> int:
+    """images.json or videos.json that can't be read, written anew with the
+    records of it that can (none of a file cut short): how many. For
+    `DiskPictures`, which has set the file aside first: something paid for
+    has to be recorded, and can't be while the file stands as it is."""
+    kept = _records(story_id, name, root, readable=True)
+    atomic_write_json(
+        story_dir(story_id, root) / name,
+        [record.model_dump() for record in kept],
+        inside=kept_folder(story_id, root),
+    )
+    return len(kept)
+
+
 # --- generated images ---------------------------------------------------------
 
 
 def load_generated_images(story_id: str, root: Path | None = None) -> list[GeneratedImage]:
-    data = read_json(story_dir(story_id, root) / IMAGES_FILE, [])
-    return [GeneratedImage.model_validate(item) for item in data]
+    return _records(story_id, IMAGES_FILE, root)
 
 
 def save_generated_images(
@@ -162,8 +249,7 @@ def remove_generated_image(
 
 
 def load_videos(story_id: str, root: Path | None = None) -> list[GeneratedVideo]:
-    data = read_json(story_dir(story_id, root) / VIDEOS_FILE, [])
-    return [GeneratedVideo.model_validate(item) for item in data]
+    return _records(story_id, VIDEOS_FILE, root)
 
 
 def save_videos(story_id: str, videos: Iterable[GeneratedVideo], root: Path | None = None) -> None:
