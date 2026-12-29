@@ -20,7 +20,7 @@ never written to the file.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -46,18 +46,41 @@ _ONE_OF = re.compile(r"^\s*one\s+of\b\s*:?\s*(.*)$", re.IGNORECASE | re.DOTALL)
 _CHOICE_BREAK = re.compile(r",|(?<=[\s,])or(?=\s)", re.IGNORECASE)
 
 
-def start_choice(location: str) -> list[str] | None:
+def start_choice(location: str, places: Iterable[str] | None = None) -> list[str] | None:
     """The places a location of `one of …` names, as written; None for a
-    location that offers no choice."""
+    location that offers no choice. With the file's `places`, one that names
+    none of them is a location like any other ("One of the outlying farms, at
+    dusk")."""
     found = _ONE_OF.match(location or "")
     if not found:
         return None
-    return [name.strip() for name in _CHOICE_BREAK.split(found.group(1)) if name.strip()]
+    names = [name.strip() for name in _CHOICE_BREAK.split(found.group(1)) if name.strip()]
+    if names and places is not None:
+        known = {_said(place) for place in places}
+        if not any(_said(name) in known for name in names):
+            return None
+    return names
 
 
 def start_location(names: list[str]) -> str:
     """The location offering these places, as a plot file says it."""
     return "one of " + ", ".join(names)
+
+
+def as_location(location: str, places: Iterable[str]) -> str:
+    """A location that offers no choice, as a plot file with these places
+    says it: with a backslash before one that would be read as a choice."""
+    choice = location.startswith("\\") or start_choice(location, places) is not None
+    return f"\\{location}" if choice else location
+
+
+def plain_location(location: str) -> str:
+    """The location itself, whatever `as_location` made of it."""
+    return location.removeprefix("\\")
+
+
+def _said(name: str) -> str:
+    return " ".join(name.casefold().split())
 
 
 class OpeningDoc(BaseModel):
@@ -234,15 +257,14 @@ class PlotDocument(BaseModel):
         def entry(names: list[str], index: int) -> None:
             found.append(lambda new: names.__setitem__(index, new))
 
-        starts = start_choice(self.opening.location) or []
+        starts = start_choice(self.opening.location, [place.name for place in self.places]) or []
         for index, other in enumerate(starts):
-            if kind == "place" and other.casefold().split() == name.casefold().split():
-
+            if kind == "place" and _said(other) == _said(name):
+                # Kept as a list for the whole rename: read again from the
+                # location, a comma typed on the way made two places of one.
                 def start(new: str, index: int = index) -> None:
-                    names = start_choice(self.opening.location) or []
-                    if index < len(names):
-                        names[index] = new
-                        self.opening.location = start_location(names)
+                    starts[index] = new
+                    self.opening.location = start_location(starts)
 
                 found.append(start)
         for holder in self._holders():

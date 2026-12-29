@@ -983,3 +983,59 @@ def test_items_read_out_of_step_are_an_error_the_window_can_show():
             made_of(document, Scenario(title="T", cast=cast))
     with pytest.raises(ValueError, match="The mill"):
         made_of(PlotDocument(places=[EntryDoc(name="The mill")]), Scenario(title="T"))
+
+
+# --- a location that begins "One of" ------------------------------------------------
+
+
+FARMS = "One of the outlying farms, at dusk"
+
+
+def test_a_location_that_begins_one_of_and_names_no_place_is_a_location():
+    parsed = parse_plot_markdown(KNOCK.replace("location: The clinic", f"location: {FARMS}"))
+    assert parsed.ok, [p.describe() for p in parsed.problems]
+    assert parsed.scenario.starting_scene.location == FARMS
+    assert parsed.scenario.start_places == []
+    # Said, in case a choice was meant and every name is misspelt.
+    assert [p.message for p in parsed.problems if "One of" in p.message] == [
+        f"“{FARMS}” names none of the file's places, so it is the location as it stands "
+        "and offers no choice of where to begin."
+    ]
+
+
+@pytest.mark.parametrize(
+    "location",
+    [FARMS, "One of two rooms over the tavern", "One of the wards, The clinic", "one of", "\\o/"],
+)
+def test_a_storys_location_goes_through_a_plot_file_unchanged(tmp_path, estimator, location):
+    from sealedlore.engine.plot_draft import story_text
+    from sealedlore.engine.story_plot import document_from_story
+
+    session = session_of(story(KNOCK), tmp_path, estimator)
+    session.story.setup.starting_scene.location = location
+    parsed = parse_plot_markdown(as_plot_file(session.bundle))
+    assert parsed.ok and parsed.scenario.starting_scene.location == location
+    assert parsed.scenario.start_places == []
+    # A plot written for it is taken, and the model is told the location as it is.
+    document = document_from_story(session.bundle, for_model=True)
+    assert f"- location: {location}\n" in story_text(document)
+    session.set_plot_document(document_from_story(session.bundle))
+    assert session.story.setup.starting_scene.location == location
+
+
+# --- renaming a starting place --------------------------------------------------------
+
+
+def test_a_starting_place_renamed_a_key_at_a_time_is_still_one_place():
+    from sealedlore.engine.plot_file import read_plot_document
+
+    text = KNOCK.replace("# Places", "# Places\n## The well\nDry.\n")
+    text = text.replace("location: The clinic", "location: one of The clinic, The well")
+    document = read_plot_document(text).document
+    place = next(place for place in document.places if place.name == "The clinic")
+    follow = document.references("place", place.name)
+    for name in ("", "The clinic,", "The clinic, o", "The clinic o", "The old clinic"):
+        place.name = name
+        for write in follow:
+            write(name)
+    assert document.opening.location == "one of The old clinic, The well"

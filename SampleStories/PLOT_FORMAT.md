@@ -113,6 +113,10 @@ that names one of the starts (true only for that start) is noted too. Write
 each place so that it stands on its own as where the story begins, since the
 player reads its description when choosing.
 
+A location that begins “one of” and names none of the file's places ("One of
+the outlying farms, at dusk") is a location like any other. With a backslash
+before it (`\One of the sheds, The mill`) it is one whatever it names.
+
 ## Characters
 
 ```markdown

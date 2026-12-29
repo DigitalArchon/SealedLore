@@ -55,6 +55,7 @@ from sealedlore.models.plot_file import (
     PictureDoc,
     PlotDocument,
     VariantDoc,
+    plain_location,
 )
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.story import TONES
@@ -404,7 +405,7 @@ def render_plot_markdown(document: PlotDocument, *, to_show: bool = False) -> Re
         writer.heading(1, "Opening")
         if opening.mode == "as_written":
             writer.field("mode", "as written")
-        writer.field("location", opening.location)
+        writer.field("location", plain_location(opening.location) if to_show else opening.location)
         writer.field("time", opening.time)
         writer.field("situation", opening.situation)
         writer.prose(opening.notes, 1, _OPENING_FIELDS)

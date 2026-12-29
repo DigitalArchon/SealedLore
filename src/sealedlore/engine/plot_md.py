@@ -47,7 +47,7 @@ from sealedlore.models.plot import (
     PlaceDef,
     Plot,
 )
-from sealedlore.models.plot_file import start_choice
+from sealedlore.models.plot_file import plain_location, start_choice
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
 from sealedlore.models.story import Perspective, Tone, WorldActivity, new_story_style
@@ -1473,7 +1473,9 @@ class _Parser:
         for message in start_lines(scenario):
             self.note(line, message)
 
-    def opening(self, block: _Block | None, scene: SceneState) -> tuple[str, str]:
+    def opening(
+        self, block: _Block | None, scene: SceneState, places: list[str]
+    ) -> tuple[str, str]:
         if block is None:
             return "", "generate"
         found = self.body(block, _OPENING_FIELDS)
@@ -1486,14 +1488,20 @@ class _Parser:
                 mode = "as_written"
             elif text not in ("generate", "generated"):
                 self.error(line, f"`mode` is “generate” or “as written”, not “{value}”.")
-        location = values.get("location", (0, ""))[1]
-        names = start_choice(location)
+        line, location = values.get("location", (0, ""))
+        names = start_choice(location, places)
         if names is not None:
             # Where the player begins, of these places: read once the
             # places are (`start_places`); the first stands until then.
-            self.start_names = (values["location"][0], names)
+            self.start_names = (line, names)
             location = names[0] if names else ""
-        scene.location = location or None
+        elif start_choice(location) is not None:
+            self.note(
+                line,
+                f"“{_clip(location)}” names none of the file's places, so it is the location as "
+                "it stands and offers no choice of where to begin.",
+            )
+        scene.location = plain_location(location) or None
         scene.time_of_day = values.get("time", (0, ""))[1] or None
         scene.situation = values.get("situation", (0, ""))[1] or None
         return found.prose, mode
@@ -1671,7 +1679,10 @@ class _Parser:
         title = front.get("title", (0, ""))[1] or self.fallback_title
         scene = SceneState()
         world = sections["world"].text() if "world" in sections else ""
-        opening, mode = self.opening(sections.get("opening"), scene)
+        named = (
+            [child.title for child in sections["places"].children] if "places" in sections else []
+        )
+        opening, mode = self.opening(sections.get("opening"), scene, named)
         cast, supporting, choose = self.characters(sections.get("characters"), scene)
         self.name_clashes(cast + supporting)
         places = self.places(sections.get("places"))

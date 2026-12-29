@@ -52,6 +52,7 @@ from sealedlore.models.plot_file import (
     PictureDoc,
     PlotDocument,
     VariantDoc,
+    as_location,
 )
 from sealedlore.models.scenario import Scenario
 from sealedlore.models.scene import SceneState
@@ -336,9 +337,6 @@ def document_from_story(
         storyteller_notes=story.storyteller_notes or "",
         opening=OpeningDoc(
             mode=setup.opening_mode,
-            location=_line(scene.location)
-            if aside
-            else _start_location(bundle) or _line(scene.location),
             time=_line(scene.time_of_day),
             situation=_line(scene.situation),
             notes=setup.opening_text,
@@ -373,6 +371,7 @@ def document_from_story(
             )
         )
 
+    start = "" if aside else _start_location(bundle)
     plot = without_start_places(story.plot, aside)
     entries = {entry.id: entry for entry in bundle.lore}
     # Two entries of one title would be one name to the importer (it refuses
@@ -396,6 +395,9 @@ def document_from_story(
         seen.add(_norm(entry.title))
         target = document.places if entry.id in start_ids else document.lore
         target.append(entry_doc(entry, pictures=whole))
+    document.opening.location = start or as_location(
+        _line(scene.location), [place.name for place in document.places]
+    )
 
     if plot is None and not bundle.nodes:
         # A story with no plot yet has no clock: one written for it now (by

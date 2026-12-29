@@ -65,6 +65,8 @@ from sealedlore.models.plot_file import (
     FactDoc,
     PlotDocument,
     VariantDoc,
+    as_location,
+    plain_location,
     start_choice,
     start_location,
 )
@@ -580,7 +582,7 @@ class OpeningPage(Page):
     def _fill(self) -> None:
         opening = self.item.opening
         (self.as_written if opening.mode == "as_written" else self.generate).setChecked(True)
-        names = start_choice(opening.location)
+        names = start_choice(opening.location, [place.name for place in self.item.places])
         self._starts = list(names or [])
         places = [(place.name, False) for place in self.item.places if not place.hidden]
         titles = {" ".join(title.casefold().split()): title for title, _ in places}
@@ -590,7 +592,7 @@ class OpeningPage(Page):
         self._start_order = list(self._starts)
         self.starts.load(self._starts, places)
         self.choose_start.setChecked(names is not None)
-        self.location.setText("" if names is not None else opening.location)
+        self.location.setText("" if names is not None else plain_location(opening.location))
         self._sync_start()
         self.time.setText(opening.time)
         self.situation.setText(opening.situation)
@@ -609,7 +611,9 @@ class OpeningPage(Page):
             ]:
                 opening.location = start_location(ticked)
         else:
-            opening.location = self.location.text()
+            opening.location = as_location(
+                self.location.text(), [place.name for place in self.item.places]
+            )
         opening.time = self.time.text()
         opening.situation = self.situation.text()
         opening.notes = self.notes.toPlainText()
