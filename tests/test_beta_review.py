@@ -413,6 +413,28 @@ def test_an_error_dialog_carries_the_endpoints_own_words():
     assert error_detail(ProviderError("plain")) == "plain"
 
 
+@pytest.mark.parametrize(
+    ("body", "shown"),
+    [
+        (
+            '{"error":{"message":"X is retired. You can choose Y.","code":"model_retired"},'
+            '"failure":{"code":"model_retired"}}',
+            "X is retired. You can choose Y.",
+        ),
+        ('{"error":"no credit"}', "no credit"),
+        ('{"message":"slow down"}', "slow down"),
+        ("Bad gateway", "Bad gateway"),
+        ('{"error":{"code":5}}', '{"error":{"code":5}}'),
+        ('{"detail":[{"msg":"a"}]}', '{"detail":[{"msg":"a"}]}'),
+    ],
+)
+def test_an_endpoints_error_is_shown_as_its_sentence_not_its_json(body, shown):
+    """Live (Dec 29 2026): a retired model's was 300 characters of JSON, cut
+    off, with the model to choose instead in the middle of it."""
+    exc = ProviderError("https://x.test returned HTTP 410", status_code=410, body=body)
+    assert error_detail(exc) == f"https://x.test returned HTTP 410\n\n{shown}"
+
+
 # --- what a private scene leaves behind ---------------------------------------
 
 

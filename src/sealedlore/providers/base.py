@@ -452,9 +452,30 @@ def error_detail(exc: BaseException, *, body_chars: int = 300) -> str:
     "insufficient balance" or "model not found"."""
     message = str(exc) or type(exc).__name__
     body = getattr(exc, "body", None)
-    if isinstance(body, str) and body.strip() and body.strip() not in message:
-        message += "\n\n" + body.strip()[:body_chars]
+    said = _said_in(body) if isinstance(body, str) else ""
+    if said and said not in message:
+        message += "\n\n" + said[:body_chars]
     return message
+
+
+def _said_in(body: str) -> str:
+    """The sentence in an endpoint's error, out of the JSON it comes in
+    (`{"error": {"message": ...}}` and the shapes near it); a body in no such
+    shape, as it came. Live, a retired model's error was shown as 300
+    characters of JSON, with "You can choose TEE/deepseek-v4.1-flash" in the
+    middle of it."""
+    from sealedlore.storage.atomic import outside_json
+
+    body = body.strip()
+    try:
+        found = outside_json(body)
+    except (ValueError, RecursionError):
+        return body
+    for _level in range(2):
+        if not isinstance(found, dict):
+            break
+        found = next((found[k] for k in ("error", "message", "detail") if found.get(k)), None)
+    return found.strip() if isinstance(found, str) and found.strip() else body
 
 
 class UnconfiguredProvider(ChatProvider):
