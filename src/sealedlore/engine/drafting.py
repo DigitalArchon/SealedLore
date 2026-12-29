@@ -39,7 +39,7 @@ from sealedlore.providers.base import (
 )
 from sealedlore.storage.image_meta import picture_kind
 from sealedlore.storage.images import REFS_DIR
-from sealedlore.storage.repository import StoryBundle, append_api_log, save_story_bundle
+from sealedlore.storage.repository import StoryBundle, append_api_log, save_new_story
 from sealedlore.storage.scenario import bundle_from_scenario
 from sealedlore.storage.tavern_lore import lore_from_book, their_lorebook
 
@@ -115,7 +115,8 @@ class StoryDraft:
         kept: Sequence[Character] = (),
         read: Callable[[str], bytes | None] | None = None,
     ) -> tuple[StoryBundle, list[str]]:
-        """Save the drafted story and log the call to it. Raises ValueError if unusable.
+        """Save the drafted story and log the call to it, both or neither.
+        Raises ValueError if unusable, OSError when it can't be written.
 
         `main_model` is what the story will be played with, which needn't be
         the (perhaps stronger) model that drafted it. `kept` and `read`: the
@@ -141,7 +142,11 @@ class StoryDraft:
         style = bundle.story.style
         style.person = self.person or style.person
         style.tense = self.tense or style.tense
-        save_story_bundle(bundle, root=root)
+        save_new_story(bundle, root, also=lambda: self._log(bundle.story.id, warnings, root))
+        return bundle, warnings
+
+    def _log(self, story_id: str, warnings: list[str], root: Path | None) -> None:
+        """The call into the story's API log, now the story exists."""
         request_id = new_id()
         entry = {
             "id": request_id,
@@ -154,9 +159,9 @@ class StoryDraft:
             # draft's entry is as it always was.
             entry["detail"] = asdict(self.detail)
         entry["payload"] = self.provider.build_payload(self.request)
-        append_api_log(bundle.story.id, entry, root=root)
+        append_api_log(story_id, entry, root=root)
         append_api_log(
-            bundle.story.id,
+            story_id,
             {
                 "id": new_id(),
                 "kind": "draft_response",
@@ -168,7 +173,6 @@ class StoryDraft:
             },
             root=root,
         )
-        return bundle, warnings
 
 
 def put_in_characters(

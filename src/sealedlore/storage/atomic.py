@@ -56,6 +56,12 @@ _WHY = {
 }
 
 
+def is_the_disks(exc: OSError) -> bool:
+    """Whether it is the disk that refused, for a reason `save_problem` has
+    words for."""
+    return exc.errno in _WHY
+
+
 # The same for a file that couldn't be opened to be read.
 _WHY_UNREAD = _WHY | dict.fromkeys(
     (errno.EACCES, errno.EPERM), "SealedLore isn't allowed to open it"
@@ -74,7 +80,8 @@ def save_problem(exc: BaseException, *, writing: bool = True) -> str:
         return why.get(exc.errno, exc.strerror or str(exc) or type(exc).__name__)
     if isinstance(exc, RecursionError):
         return "something in it is nested too deep"
-    return str(exc) or type(exc).__name__
+    # Its first line: a model's own complaint runs to many.
+    return next(iter(str(exc).splitlines()), "")[:200] or type(exc).__name__
 
 
 @contextmanager

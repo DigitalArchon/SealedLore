@@ -5,10 +5,13 @@ is made here."""
 
 from __future__ import annotations
 
+import ast
+import errno
 import json
 import os
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -18,19 +21,35 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
+from sealedlore.engine.drafting import StoryDraft  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
+from sealedlore.gui.window_collection import SAVE_DELAY_MS  # noqa: E402
 from sealedlore.gui.window_phone import NO_TOR, SETTINGS_UNREAD  # noqa: E402
+from sealedlore.models.character import Character  # noqa: E402
 from sealedlore.models.config import Config, ProviderConfig  # noqa: E402
-from sealedlore.storage import collection, disk  # noqa: E402
-from sealedlore.storage.paths import COLLECTION_ID  # noqa: E402
+from sealedlore.models.generation import ReasoningConfig  # noqa: E402
+from sealedlore.models.image import GeneratedImage, ImageRef  # noqa: E402
+from sealedlore.models.lorebook import StoredLorebook  # noqa: E402
+from sealedlore.models.story import Story  # noqa: E402
+from sealedlore.models.video import GeneratedVideo  # noqa: E402
+from sealedlore.providers.base import ProviderError  # noqa: E402
+from sealedlore.providers.mock import MockChatProvider  # noqa: E402
+from sealedlore.storage import atomic, collection, disk, lorebooks, repository  # noqa: E402
+from sealedlore.storage.collection_backup import write_backup  # noqa: E402
+from sealedlore.storage.library import story_listings  # noqa: E402
+from sealedlore.storage.paths import COLLECTION_ID, story_dir  # noqa: E402
 from sealedlore.storage.repository import (  # noqa: E402
+    StoryBundle,
     load_config,
     load_story_bundle,
     read_api_log,
     save_config,
+    save_story_bundle,
 )
+from tests.conftest import make_exchange  # noqa: E402
 
 
 @pytest.fixture
@@ -594,3 +613,463 @@ def test_saving_settings_over_ones_that_couldnt_be_opened_asks_and_keeps_them(
     finally:
         window.close()
     assert asked == ["Replace the settings that couldn't be opened?"] * 2
+
+
+# --- S1, S3: a full disk ----------------------------------------------------------------
+
+
+@pytest.fixture
+def disk_(monkeypatch):
+    """A disk that can be full: no file can be written, nor the log added to."""
+
+    class Disk:
+        full = False
+
+    made, appended = atomic.tempfile.mkstemp, atomic.append_jsonl
+
+    def refuse() -> None:
+        if Disk.full:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(atomic.tempfile, "mkstemp", lambda *a, **k: (refuse(), made(*a, **k))[1])
+    monkeypatch.setattr(repository, "append_jsonl", lambda *a, **k: (refuse(), appended(*a, **k)))
+    return Disk
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """Every question asked, by its title, answered from `answers`; one more
+    than was expected fails."""
+
+    class Asked(list):
+        answers: list = []
+
+    asked = Asked()
+
+    def question(_parent, title, text, *_args, **_kwargs):
+        asked.append(f"{title}: {text}")
+        answer = asked.answers.pop(0)
+        return answer() if callable(answer) else answer
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return asked
+
+
+@pytest.fixture
+def farm(app, tmp_path, story, cast, disk_):
+    """A story of two exchanges, open, on a disk with room."""
+    bundle = StoryBundle(story=story, cast=cast, nodes=make_exchange(2))
+    bundle.story.active_leaf_id = "a1"
+    bundle.story.held_character_id = "char-serrik"
+    save_story_bundle(bundle, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.resize(1366, 768)
+    window.show()
+    window.open_story(story.id)
+    yield window
+    disk_.full = False
+    window.close()
+
+
+def _until(app, condition, seconds: float = 20.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        app.processEvents()
+        time.sleep(0.005)
+
+
+def _turn(app, window, text: str) -> None:
+    window.composer.input.setPlainText(text)
+    window.send_turn()
+    _until(app, lambda: not window._busy)
+
+
+def _saved(window) -> StoryBundle:
+    return load_story_bundle(window.session.story.id, window.root)
+
+
+def _over_the_window(window) -> str:
+    banner = window.saving_banner
+    return "" if banner.isHidden() else banner.message.text()
+
+
+def _type(app, field, text: str) -> None:
+    field.setFocus()
+    field.moveCursor(field.textCursor().MoveOperation.End)
+    QTest.keyClicks(field, text)
+
+
+def _pause(app) -> None:
+    """Past the moment after the last key when what was typed is saved."""
+    QTest.qWait(SAVE_DELAY_MS + 150)
+    app.processEvents()
+
+
+TURN = "I open the door, slowly, and look out at the snow."
+
+
+def test_a_turn_that_got_no_answer_comes_back_though_the_disk_is_full(app, farm, disk_, said):
+    """It left the story, which couldn't be saved, and never reached the
+    composer; the controls stayed the job's."""
+    farm._current_provider().error = ProviderError("the endpoint is down")
+    real = farm._start
+
+    def start(*args, **kwargs):
+        done = real(*args, **kwargs)
+        disk_.full = True
+        return done
+
+    farm._start = start
+    _turn(app, farm, TURN)
+    assert farm.composer.input.toPlainText() == TURN
+    assert [node.content for node in farm.session.nodes].count(TURN) == 0
+    assert farm.composer.send_button.isEnabled() and not farm.composer.stop_button.isEnabled()
+    assert len(said) == 1 and "the endpoint is down" in said[0]
+    assert "can't save this story: the disk is full" in _over_the_window(farm)
+    # Sent again once there is room, it is there once, on the disk too.
+    disk_.full = False
+    farm._start = real
+    farm._current_provider().error = None
+    _turn(app, farm, TURN)
+    assert [node.content for node in _saved(farm).nodes].count(TURN) == 1
+    assert _over_the_window(farm) == ""
+
+
+def test_a_passage_that_came_while_the_disk_was_full_is_kept_once_there_is_room(
+    app, farm, disk_, said
+):
+    """Its record in the API log too, which is what it cost."""
+    kinds = len(read_api_log(farm.session.story.id, farm.root))
+    disk_.full = True
+    _turn(app, farm, TURN)
+    shown = farm.session.nodes[-1]
+    assert shown.kind == "assistant" and shown.content
+    assert len(_saved(farm).nodes) == 4, "nothing of it is on the disk"
+    assert "can't save this story" in _over_the_window(farm)
+    assert farm.composer.send_button.isEnabled() and said == []
+    # The first save after there is room, whoever makes it, has all of it.
+    disk_.full = False
+    farm._try_saving()
+    assert _saved(farm).nodes[-1].content == shown.content
+    logged = read_api_log(farm.session.story.id, farm.root)[kinds:]
+    assert [entry["kind"] for entry in logged[:2]] == ["request", "response"]
+    assert logged[1]["request_log_ref"] == logged[0]["id"]
+    assert _over_the_window(farm) == "" and farm.session.unsaved is None
+    assert "saved again" in farm.statusBar().currentMessage()
+
+
+def test_what_goes_wrong_as_a_job_ends_never_leaves_the_window_locked(app, farm, capsys):
+    """Whatever it is: the turn is the author's again, and the controls."""
+    farm._current_provider().error = ProviderError("the endpoint is down")
+    farm._warn_plain = lambda *_a: None
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("a fault of our own")
+
+    farm.session.delete_from = broken
+    _turn(app, farm, TURN)
+    assert farm.composer.input.toPlainText() == TURN
+    assert farm.composer.send_button.isEnabled() and not farm.composer.stop_button.isEnabled()
+    farm._current_provider().error = None
+    farm._reload_unless_editing = broken
+    _turn(app, farm, "I wait.")
+    assert farm.composer.send_button.isEnabled() and not farm.composer.stop_button.isEnabled()
+    assert "a fault of our own" in capsys.readouterr().err
+
+
+def test_what_is_typed_on_a_full_disk_is_said_once_and_kept(app, farm, disk_, said, asked):
+    """Ten minutes of it: one note that stays, no box at every key, and all
+    of it on the disk once there is room."""
+    farm.show_cast_board(True, "char-serrik", card=True)
+    before = farm.session.cast[0].summary
+    disk_.full = True
+    for words in (" Limps", " since", " the siege."):
+        _type(app, farm.cast_panel.summary, words)
+        _pause(app)
+    farm.set_show_dice_rolls(not farm.config.show_dice_rolls)
+    assert said == [] and asked == []
+    note = _over_the_window(farm)
+    assert "can't save this story and your settings: the disk is full" in note
+    assert farm.saving_banner.isVisible(), "over the cast board too"
+    assert farm._saves_retry.isActive()
+    farm.saving_banner.retry_button.click()
+    assert _over_the_window(farm) == note and "Still not saved" in farm.statusBar().currentMessage()
+    assert _saved(farm).cast[0].summary == before
+    disk_.full = False
+    farm._saves_retry.timeout.emit()  # what the window does every twenty seconds
+    assert _saved(farm).cast[0].summary == before + " Limps since the siege."
+    assert load_config(farm.root).show_dice_rolls == farm.config.show_dice_rolls
+    assert _over_the_window(farm) == "" and not farm._saves_retry.isActive()
+    assert said == [] and asked == []
+
+
+def test_your_characters_and_lorebooks_typed_on_a_full_disk_are_kept(app, farm, disk_, said):
+    ann = collection.kept("Ann")
+    farm._collection_session().cast.append(ann)
+    assert farm._save_collection()
+    lorebooks.save_lorebook(StoredLorebook(name="Farm lore", book={"entries": {}}), farm.root)
+    [book] = farm._lorebooks()
+    disk_.full = True
+    for name in ("Anna", "Annabel"):
+        ann.name = name
+        farm._collection_save.start()
+        book.name = f"{name}'s lore"
+        farm._lorebook_changed(book.id)
+        _pause(app)
+    assert said == []
+    assert "your characters and your lorebooks: the disk is full" in _over_the_window(farm)
+    disk_.full = False
+    farm._try_saving()
+    assert load_story_bundle(COLLECTION_ID, farm.root).cast[0].name == "Annabel"
+    assert [b.name for b in lorebooks.load_lorebooks(farm.root).books] == ["Annabel's lore"]
+    assert _over_the_window(farm) == ""
+
+
+def test_a_replaced_characters_picture_goes_once_the_save_that_drops_it_is_there(
+    app, farm, tmp_path, monkeypatch, disk_, said
+):
+    """Restored from a backup, on a disk with room for the files and none for
+    the list: the one on disk still names it."""
+    session = farm._collection_session()
+    ann = collection.kept("Ann")
+    session.cast.append(ann)
+    backup = tmp_path / "ann.sealedlore-characters.zip"
+    write_backup(backup, session.cast, session.pictures)
+    session.pictures.write("images/refs/hers.png", _png())
+    ann.reference_images = [ImageRef(id="hers", file="images/refs/hers.png")]
+    assert farm._save_collection()
+    monkeypatch.setattr(farm, "_ask_replace_kept", lambda _names: True)
+    with monkeypatch.context() as patched:
+        patched.setattr(repository, "write_records", lambda *_a, **_k: _no_room())
+        farm.restore_collection(backup)
+    on_disk = load_story_bundle(COLLECTION_ID, farm.root).cast[0]
+    assert session.pictures.read(on_disk.reference_images[0].file) == _png()
+    farm._try_saving()
+    assert load_story_bundle(COLLECTION_ID, farm.root).cast[0].reference_images == []
+    farm.restore_collection(backup)
+    assert _over_the_window(farm) == "" and len(said) == 1
+
+
+def test_quitting_on_a_full_disk_asks_and_a_no_keeps_everything(
+    app, tmp_path, farm, disk_, asked, said
+):
+    farm.show_cast_board(True, "char-serrik", card=True)
+    disk_.full = True
+    _type(app, farm.cast_panel.summary, " Limps.")
+    asked.answers = [QMessageBox.Cancel]
+    farm.close()
+    assert farm.isVisible() and len(asked) == 1
+    assert "can't save this story" in asked[0] and "the disk is full" in asked[0]
+    assert farm.session.cast[0].summary.endswith(" Limps.")
+    # Room made while it asks, and Retry: saved, and it closes.
+    asked.answers = [lambda: setattr(disk_, "full", False) or QMessageBox.Retry]
+    farm.close()
+    assert not farm.isVisible() and len(asked) == 2 and said == []
+    assert _saved(farm).cast[0].summary.endswith(" Limps.")
+
+
+def test_quitting_without_what_cant_be_saved_does_the_rest_of_it(
+    app, farm, disk_, asked, monkeypatch, capsys
+):
+    """Phone access stopped, the client let go, whatever else fails."""
+    done: list[str] = []
+    for name in ("stop_phone_access", "_end_tor_now", "_close_collection", "_discard_provider"):
+        real = getattr(farm, name)
+        monkeypatch.setattr(farm, name, lambda real=real, name=name: (done.append(name), real()))
+
+    def broken() -> None:
+        raise RuntimeError("a fault of our own")
+
+    monkeypatch.setattr(farm, "stop_link_fetch", broken)
+    disk_.full = True
+    farm.set_show_dice_rolls(not farm.config.show_dice_rolls)
+    asked.answers = [QMessageBox.Discard]
+    farm.close()
+    assert not farm.isVisible() and len(asked) == 1
+    assert done == ["stop_phone_access", "_end_tor_now", "_close_collection", "_discard_provider"]
+    assert not farm._saves_retry.isActive()
+    assert "a fault of our own" in capsys.readouterr().err
+
+
+def test_quitting_in_the_middle_of_a_turn_on_a_full_disk_asks_once_it_has_stopped(
+    app, farm, disk_, asked
+):
+    provider = farm._current_provider()
+    provider.responses, provider.chunk_size, provider.delay = ["Snow falls. " * 200], 12, 0.02
+    disk_.full = True
+    farm.composer.input.setPlainText(TURN)
+    farm.send_turn()
+    _until(app, lambda: farm.session.nodes[-1].kind == "assistant")
+    asked.answers = [QMessageBox.Cancel]
+    farm.close()
+    assert asked == [], "the job is stopped first"
+    _until(app, lambda: not farm._busy and asked)
+    assert farm.isVisible() and len(asked) == 1 and not farm._close_when_idle
+    assert farm.composer.send_button.isEnabled()
+    kept = farm.session.nodes[-1].content
+    disk_.full = False
+    farm.close()
+    assert not farm.isVisible() and len(asked) == 1
+    assert load_story_bundle(farm.session.story.id, farm.root).nodes[-1].content == kept
+
+
+def test_another_story_isnt_opened_over_one_that_cant_be_saved(app, farm, disk_, asked):
+    other = StoryBundle(story=Story(title="Doomsville"))
+    save_story_bundle(other, root=farm.root)
+    first = farm.session.story.id
+    disk_.full = True
+    farm.show_cast_board(True, "char-serrik", card=True)
+    _type(app, farm.cast_panel.summary, " Limps.")
+    asked.answers = [QMessageBox.Cancel, QMessageBox.Cancel, QMessageBox.Discard]
+    farm.open_story(other.story.id)
+    assert farm.session.story.id == first
+    farm.close_story()
+    assert farm.session is not None and farm.session.cast[0].summary.endswith(" Limps.")
+    farm.open_story(other.story.id)
+    assert farm.session.story.id == other.story.id and len(asked) == 3
+    assert "this story isn't saved" in asked[0].casefold() and "the disk is full" in asked[0]
+    # Nothing of the one left is said to be unsaved any more.
+    disk_.full = False
+    farm._try_saving()
+    assert _over_the_window(farm) == ""
+
+
+def test_a_new_story_that_cant_be_saved_is_tried_again_or_given_up(app, farm, disk_, asked):
+    farm.start_story = lambda: None
+    was = {listing.id for listing in story_listings(farm.root)}
+
+    def new() -> StoryBundle:
+        bundle = StoryBundle(story=Story(title="Doomsville"), cast=[Character(name="John")])
+        bundle.pending_files = {"images/refs/john.png": _png()}
+        return bundle
+
+    disk_.full = True
+    asked.answers = [QMessageBox.Retry, QMessageBox.Discard]
+    farm._open_new_bundle(new())
+    assert len(asked) == 2 and "the disk is full" in asked[0]
+    assert {listing.id for listing in story_listings(farm.root)} == was
+    asked.answers = [lambda: setattr(disk_, "full", False) or QMessageBox.Retry]
+    bundle = new()
+    farm._open_new_bundle(bundle)
+    assert farm.session.story.id == bundle.story.id
+    kept = story_dir(bundle.story.id, farm.root) / "images" / "refs" / "john.png"
+    assert kept.read_bytes() == _png(), "the pictures it brought come with the second try"
+
+
+def test_a_draft_paid_for_is_written_once_there_is_room(app, farm, disk_, asked):
+    """With the log of the call that made it, and not twice."""
+    reply = {
+        "title": "Doomsville",
+        "world": "Winter, four years on.",
+        "cast": [{"name": "John", "summary": "Keeps the farm."}],
+        "opening": {"kind": "as_written", "text": "Snow falls on the farm."},
+    }
+    provider = MockChatProvider([json.dumps(reply)])
+    draft = StoryDraft(provider, "a farm in winter", "mock/model", reasoning=ReasoningConfig())
+    list(draft.stream())
+    was = {listing.id for listing in story_listings(farm.root)}
+    disk_.full = True
+    asked.answers = [
+        QMessageBox.Retry,
+        lambda: setattr(disk_, "full", False) or QMessageBox.Retry,
+    ]
+    bundle, _warnings = farm._written_or_given_up(lambda: draft.build(root=farm.root))
+    now = {listing.id for listing in story_listings(farm.root)} - was
+    assert now == {bundle.story.id} and len(asked) == 2
+    kinds = [entry["kind"] for entry in read_api_log(bundle.story.id, farm.root)]
+    assert kinds == ["draft_request", "draft_response"]
+
+
+def test_a_picture_or_video_paid_for_is_filed_once_there_is_room(app, farm, disk_, said):
+    store = farm.session.pictures
+    farm._grab_frames = lambda _video: None
+    store.write("images/one.png", _png())
+    picture = GeneratedImage(file="images/one.png", prompt="snow", model="hidream", size="")
+    pending = GeneratedVideo(
+        id="v1", prompt="snow falls", model="wan", status="pending", api="nanogpt", base_url="x"
+    )
+    finished = pending.model_copy(update={"status": "failed", "error": "refused"})
+    disk_.full = True
+    farm._on_image_finished("job-1", farm.session.story.id, [picture], store)
+    farm._on_video_accepted(farm.session.story.id, pending, store)
+    assert "can't save a picture or video just made" in _over_the_window(farm)
+    farm._try_saving()
+    assert store.images() == [] and store.videos() == []
+    # The video ends before there is room: its older record never replaces it.
+    farm._on_video_finished(farm.session.story.id, finished, store)
+    disk_.full = False
+    farm._try_saving()
+    assert [image.id for image in store.images()] == [picture.id]
+    assert [(video.id, video.status) for video in store.videos()] == [("v1", "failed")]
+    assert _over_the_window(farm) == "" and said == []
+
+
+def test_the_background_stays_while_the_story_on_disk_names_it(app, farm, disk_, monkeypatch):
+    farm.session.set_background(_png(), ".png")
+    old = farm.session.story.background_image
+    with monkeypatch.context() as patched:
+        patched.setattr(repository, "write_records", lambda *_a, **_k: _no_room())
+        farm.session.set_background(_png(), ".jpg")
+        farm.session.clear_background()
+    assert farm.session.pictures.read(old) is not None
+    assert _saved(farm).story.background_image == old
+
+
+def _no_room() -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_settings_that_cant_be_saved_are_said_when_the_author_saves_them(app, farm, disk_, said):
+    disk_.full = True
+    farm.config.show_dice_rolls = not farm.config.show_dice_rolls
+    farm._settings_saved(farm.session.story, farm.session.model)
+    assert len(said) == 1 and "couldn't be saved: the disk is full" in said[0]
+    disk_.full = False
+    farm._try_saving()
+    assert load_config(farm.root).show_dice_rolls == farm.config.show_dice_rolls
+
+
+def test_the_phones_address_leaves_the_keychain_only_once_the_settings_let_go_of_it(
+    app, farm, disk_, memory_keychain
+):
+    farm.config.phone.onion.api_key = "ED25519-V3:old"
+    farm.config.phone.service_id = "old"
+    assert farm._save_config()
+    assert "ED25519-V3:old" in memory_keychain.store.values()
+    disk_.full = True
+    farm.phone_new_address()
+    assert "ED25519-V3:old" in memory_keychain.store.values()
+    disk_.full = False
+    farm._try_saving()
+    assert load_config(farm.root).phone.service_id == ""
+
+
+def test_what_else_the_disk_refuses_is_said(app, farm):
+    """An exception nobody catches (gui/app.py): the disk's, in words."""
+    farm.tell_unwritten(OSError(errno.ENOSPC, "No space left on device"))
+    assert "couldn't be saved: the disk is full" in farm.statusBar().currentMessage()
+    farm.statusBar().clearMessage()
+    farm.tell_unwritten(ValueError("a fault of our own"))
+    farm.tell_unwritten(FileNotFoundError(2, "No such file"))
+    assert farm.statusBar().currentMessage() == ""
+
+
+def test_the_window_saves_only_where_a_failure_is_told():
+    """Held for what comes next: `self._save_config`, `session.save` (told by
+    its watch) and `_save_new` say a save that failed; a call of the
+    storage's own from the window's code is one that doesn't."""
+    gui = Path(MainWindow.__module__.replace(".", "/")).parent
+    folder = Path(__file__).parents[1] / "src" / gui
+    # The model listings are a day's cache, and catch the disk's refusal
+    # themselves; the plot editor is told why, and keeps what is in it.
+    told = {
+        "save_config": {"window_saves.py", "image_jobs.py", "video_jobs.py"},
+        "save_story_bundle": {"window_plot.py"},
+        "save_new_story": {"window_saves.py", "window_plot.py"},
+    }
+    for path in sorted(folder.glob("*.py")):
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+                if call.func.id in told:
+                    assert path.name in told[call.func.id], f"{path.name}:{call.lineno}"

@@ -464,6 +464,12 @@ class GenerationResult:
         return self.stopped_early or self.refused
 
 
+# `StorySession.on_saving`: the session, "story" or "settings", and why it
+# couldn't be written, or None for a story that is on disk again. Called on
+# whichever thread saved.
+SavingWatch = Callable[["StorySession", str, Exception | None], None]
+
+
 def _as(suggestion: CharacterSuggestion) -> Character:
     """A suggestion as a card, to match names against (`same_person`)."""
     return Character(id="", name=suggestion.name, aliases=list(suggestion.aliases))
@@ -659,9 +665,19 @@ class StorySession(
         estimator: TokenEstimator | None = None,
         learn_corrections: bool = True,
         embeddings: EmbeddingBackend | None = None,
+        on_saving: SavingWatch | None = None,
     ) -> None:
         self.bundle = bundle
         self.config = config
+        # Told when the story or the settings can't be written (a full disk),
+        # and then when they are again; the window's (gui/window_saves.py).
+        # With nobody to tell (the command line) a save that fails raises.
+        self.on_saving = on_saving
+        # Why the story's last save failed: what has changed since the one
+        # before it is in memory alone. None when the disk has everything.
+        self.unsaved: Exception | None = None
+        # Log entries the disk had no room for, oldest first.
+        self._unlogged: list[dict[str, Any]] = []
         self._settle_models()
         # What each routed call's bill said about its route, latest per route
         # (`route_checks`); `host_price` is the window's lookup of a host's
@@ -753,6 +769,7 @@ class StorySession(
         learn_corrections: bool = True,
         embeddings: EmbeddingBackend | None = None,
         newer_ok: bool = False,
+        on_saving: SavingWatch | None = None,
     ) -> StorySession:
         bundle = load_story_bundle(story_id, root=root, newer_ok=newer_ok)
         session = cls(
@@ -763,6 +780,7 @@ class StorySession(
             estimator=estimator,
             learn_corrections=learn_corrections,
             embeddings=embeddings,
+            on_saving=on_saving,
         )
         session.clean_stored_images()
         return session
@@ -5269,7 +5287,7 @@ class StorySession(
         ):
             # A model change had become the provider's default as well.
             provider.model = snapshot.provider_model
-            save_config(self.config, root=self.root)
+            self._save_config()
         for record in self.bundle.reviews:
             if record.id == snapshot.record_id:
                 record.undone = True
@@ -5590,19 +5608,69 @@ class StorySession(
             if self.memory_only:
                 self.memory_log.append(entry)
             else:
-                append_api_log(self.story.id, entry, root=self.root)
+                self._unlogged.append(entry)
+                self._write_log()
         return entry_id
 
-    def _save_config(self) -> None:
-        if not self.memory_only:
-            save_config(self.config, root=self.root)
+    def _write_log(self) -> None:
+        """What waits for the API log, written in the order it came. When the
+        disk has no room and somebody is told of it (`on_saving`), it waits
+        for the next entry or save: a call that has been paid for, and the
+        turn it was for, aren't lost with its record."""
+        with self._closing:
+            while self._unlogged:
+                try:
+                    append_api_log(self.story.id, self._unlogged[0], root=self.root)
+                except OSError as exc:
+                    if self.on_saving is None:
+                        self._unlogged.clear()
+                        raise
+                    self._not_saved(exc)
+                    return
+                except BaseException:
+                    self._unlogged.pop(0)  # the entry's own doing: it never can be
+                    raise
+                self._unlogged.pop(0)
 
-    def save(self) -> None:
+    def _save_config(self) -> None:
+        if self.memory_only:
+            return
+        try:
+            save_config(self.config, root=self.root)
+        except OSError as exc:
+            if self.on_saving is None:
+                raise
+            self.on_saving(self, "settings", exc)
+
+    def save(self) -> bool:
+        """The story as it stands, on disk; whether it is. When it can't be
+        written, whoever is told (`on_saving`) is, and nothing is raised: what
+        called this goes on with the story in memory (a turn given back to the
+        composer, a passage shown), and the next save has all of it."""
         # A memory-only private scene never reaches the disk (session_private);
         # nor does a memory-only chat, at all.
         if self.memory_only:
-            return
-        save_story_bundle(self.bundle_to_save(), root=self.root)
+            return True
+        try:
+            save_story_bundle(self.bundle_to_save(), root=self.root)
+        except (OSError, ValueError, RecursionError) as exc:
+            if self.on_saving is None:
+                raise
+            self._not_saved(exc)
+            return False
+        self._write_log()
+        if self._unlogged:
+            return False
+        if self.unsaved is not None:
+            self.unsaved = None
+            if self.on_saving is not None:
+                self.on_saving(self, "story", None)
+        return True
+
+    def _not_saved(self, exc: Exception) -> None:
+        self.unsaved = exc
+        if self.on_saving is not None:
+            self.on_saving(self, "story", exc)
 
     def let_go(self) -> None:
         """The window is going and the job working on this session couldn't

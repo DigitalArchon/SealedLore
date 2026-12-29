@@ -168,7 +168,7 @@ from sealedlore.gui.window_phone import PhoneWindow
 from sealedlore.gui.window_plot import PlotWindow
 from sealedlore.gui.window_private import REEMBED_PAUSED, PrivateWindow
 from sealedlore.gui.window_retakes import RetakesWindow
-from sealedlore.gui.window_saves import SavesWindow
+from sealedlore.gui.window_saves import CLOSE_SAVE_WAIT_SECONDS, SavesWindow
 from sealedlore.gui.window_story_suggestions import (
     ACTION_TIP as SUGGESTIONS_TIP,
 )
@@ -251,9 +251,7 @@ from sealedlore.storage.repository import (
     read_api_log,
     read_api_log_since,
     refill_keys,
-    save_config,
     save_over_newer,
-    save_story_bundle,
 )
 from sealedlore.storage.repository import delete_story as remove_story
 from sealedlore.storage.scenario import (
@@ -298,9 +296,6 @@ PAGE_ABOUT = {
 # How long after the window shows the tokenizer's warm-up starts: past the
 # first paint, well before anyone has chosen a story.
 WARM_UP_DELAY_MS = 300
-# How long the window's last save of the settings, as it closes, waits for
-# another thread's save of them.
-CLOSE_SAVE_WAIT_SECONDS = 2.0
 
 
 def _breakable(path: Path) -> str:
@@ -486,7 +481,7 @@ class MainWindow(
         # starting: it is set aside and the author is told (below).
         self.config, config_notice = load_config_or_recover(root=root)
         # Hosts marked bad (Help → Model trouble) live in the config.
-        bad_hosts().attach(self.config, lambda: save_config(self.config, root=self.root))
+        bad_hosts().attach(self.config, self._save_config)
         # A picture cropped anywhere offers the shapes this config's models draw.
         crop_dialog.use_config(self, lambda window: window.config)
         self.session: StorySession | None = None
@@ -1602,7 +1597,8 @@ class MainWindow(
         `before_setup`: what else is done to the story once it is open and
         before Setup (a story from a lorebook: its people made characters).
         """
-        save_story_bundle(bundle, root=self.root)
+        if not self._save_new(bundle):
+            return
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)
         if self.session is None or self.session.story.id != bundle.story.id:
@@ -1947,7 +1943,7 @@ class MainWindow(
 
     def _keep_stories_sort(self, sort: str) -> None:
         self.config.stories_sort = sort
-        save_config(self.config, root=self.root)
+        self._save_config()
 
     def _open_found_story(self, story_id: str, words: str) -> None:
         """A search's result opened: at what was searched for, where it is in
@@ -1982,9 +1978,8 @@ class MainWindow(
         )
         # Once, before anything is written: a chat kept in memory only was
         # asked about here, and again as the copy opened.
-        if not self._leave_for_new():
+        if not self._leave_for_new() or not self._save_new(bundle):
             return
-        save_story_bundle(bundle, root=self.root)
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)
         next_step = (
@@ -2105,6 +2100,7 @@ class MainWindow(
             self.session.close(wait_seconds=0)
             self.session.save()
         self.session = None
+        self._sync_unsaved_story()
         self.composer.choices.clear()
         self._sync_answers_action()
         # Its messages' drawings go with it (a memory-only chat's words
@@ -2443,7 +2439,9 @@ class MainWindow(
         # Leaving a memory-only chat or scene loses it, whichever story opens
         # next (the same one again comes back from disk, without it): asked,
         # and let go only once the story to open has been read.
-        if self.session is not None and not self._private_may_close():
+        if self.session is not None and not (
+            self._private_may_close() and self._may_leave_unsaved()
+        ):
             return
         newer_ok = False
         while True:
@@ -2457,19 +2455,26 @@ class MainWindow(
                     learn_corrections=not self.use_mock,
                     embeddings=self._current_embeddings(),
                     newer_ok=newer_ok,
+                    on_saving=self._watch_saving,
                 )
                 break
             except NewerStory as exc:
                 if newer_ok or not self._open_newer_anyway(exc):
                     return
                 newer_ok = True
-            except (FileNotFoundError, ValueError) as exc:
+            except (OSError, ValueError) as exc:
                 # Nothing has changed yet: the window is as it was. The view
                 # used to be switched first, and a story that couldn't be read
                 # left an empty transcript under a greyed composer where the
                 # start page had been, with no way back but opening and
                 # closing another.
-                self._warn_plain("Could not open story", str(exc))
+                known = isinstance(exc, OSError) and exc.errno is not None
+                self._warn_plain(
+                    "Could not open story",
+                    f"The story couldn't be opened: {save_problem(exc, writing=False)}."
+                    if known
+                    else str(exc),
+                )
                 return
         if self.session is not None:
             self._discard_edits(leaving=True)
@@ -2543,6 +2548,7 @@ class MainWindow(
     def _after_open(self) -> None:
         """Everything that follows a story being opened, from disk or (a
         memory-only chat) from memory."""
+        self._sync_unsaved_story()
         # The story left's messages' drawings go with it (`_close_story`).
         forget_drawn_text()
         self.shown_pictures.forget()
@@ -2758,7 +2764,7 @@ class MainWindow(
     def _archive_automatically(self) -> None:
         """Turn automatic archival on; the next turn archives in the background."""
         self.config.auto_archive = True
-        save_config(self.config, root=self.root)
+        self._save_config()
         self.over_budget.hide()
         self.statusBar().showMessage(
             "Automatic archival is on: chapters will be written in the background from "
@@ -2779,7 +2785,7 @@ class MainWindow(
     def save_story(self) -> None:
         if self.session is not None:
             self.session.save()
-        save_config(self.config, root=self.root)
+        self._save_config()
         self.stories.refresh(selected_id=self.session.story.id if self.session else None)
 
     def _reload_unless_editing(self) -> None:
@@ -3006,7 +3012,7 @@ class MainWindow(
         if self.config.show_dice_rolls == on:
             return
         self.config.show_dice_rolls = on
-        save_config(self.config, root=self.root)
+        self._save_config()
         if not self._busy:
             self.reload_transcript()
 
@@ -4068,8 +4074,11 @@ class MainWindow(
         first turn leaves its name for the turn sent in its place.
         """
         assert self.session is not None
-        self.session.delete_from(node.id, take_back=True)
-        self.composer.restore_turn(node)
+        try:
+            self.session.delete_from(node.id, take_back=True)
+        finally:
+            # Whatever became of the story, what the author wrote is theirs.
+            self.composer.restore_turn(node)
 
     # --- archival and summaries (§5.2, §5.3) --------------------------------
 
@@ -4690,9 +4699,13 @@ class MainWindow(
         # picture begun meanwhile is asked about), and skipped, it was left
         # streaming, with the job's controls and a stale transcript.
         self.transcript.end_streaming()
-        self._phone_job_finished()
-        returned = self._return_unanswered()
-        self._finish_job()
+        # Each step whatever became of the one before: the window was left
+        # with the job's controls, and the turn in neither the story nor the
+        # composer, when a full disk stopped the first of them.
+        self._go_on_past(self._phone_job_finished)
+        returned = bool(self._go_on_past(self._return_unanswered))
+        self._go_on_past(self._finish_job)
+        self._go_on_past(self._update_controls)
         if self._close_when_idle:
             # thread.finished fires just before the thread exits; wait out that
             # moment, or closeEvent could still see it running and ignore the
@@ -5056,7 +5069,7 @@ class MainWindow(
             self.session.save()
         else:
             self.config.model_routes[role] = route
-            save_config(self.config, root=self.root)
+            self._save_config()
         self._update_controls()
 
     def _needs_provider(self) -> bool:
@@ -5074,7 +5087,7 @@ class MainWindow(
         chosen = model.strip() or None
         if chosen != self.config.authoring_model:
             self.config.authoring_model = chosen
-            save_config(self.config, root=self.root)
+            self._save_config()
 
     def start_from_text(self) -> None:
         """Start from your own text (gui/paste_start_dialog.py): a pasted
@@ -5105,10 +5118,14 @@ class MainWindow(
         if not accepted or made is None or sorting is None:
             return
         bundle = bundle_from_scenario(made.scenario)
-        save_story_bundle(bundle, root=self.root)
-        sorting.log(bundle.story.id, root=self.root)
-        if made.opening_turn:
-            keep_first_turn(bundle.story.id, made.opening_turn, self.root)
+
+        def also() -> None:
+            sorting.log(bundle.story.id, root=self.root)
+            if made.opening_turn:
+                keep_first_turn(bundle.story.id, made.opening_turn, self.root)
+
+        if not self._save_new(bundle, also):
+            return
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)
         if self.session is None or self.session.story.id != bundle.story.id:
@@ -5162,16 +5179,19 @@ class MainWindow(
         dialog.deleteLater()
         if not accepted or draft is None:
             return
+        chosen = (
+            {"kept": self._kept(), "read": self._collection_store().read}
+            if getattr(draft, "characters", None)
+            else {}
+        )
         try:
-            if getattr(draft, "characters", None):
-                bundle, warnings = draft.build(
-                    root=self.root, kept=self._kept(), read=self._collection_store().read
-                )
-            else:
-                bundle, warnings = draft.build(root=self.root)
+            built = self._written_or_given_up(lambda: draft.build(root=self.root, **chosen))
         except ValueError as exc:
             self._warn_plain("Could not use the draft", str(exc))
             return
+        if built is None:
+            return
+        bundle, warnings = built
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)
         if self.session is None or self.session.story.id != bundle.story.id:
@@ -5747,7 +5767,7 @@ class MainWindow(
             self.config.model_routes.pop("story", None)
         else:
             self.config.model_routes["story"] = route
-        save_config(self.config, root=self.root)
+        self._save_config()
 
     def _refresh_route_button(self) -> None:
         shown = self._story_route_endpoint() is not None
@@ -6026,7 +6046,7 @@ class MainWindow(
 
     def _on_spoilers_toggled(self, on: bool) -> None:
         self.config.show_plot_spoilers = on
-        save_config(self.config, root=self.root)
+        self._save_config()
         self.refresh_panels()
         # The Prompt page shows the storyteller's notes only with spoilers.
         # Nothing is assembled while a job is the story's one writer.
@@ -6393,7 +6413,9 @@ class MainWindow(
             # the author's own doing: a locked keychain is asked for its password
             # here, once (keychain.users_own), and never by a save after anything else
             with keychain.users_own():
-                save_config(self.config, root=self.root)
+                saved = self._save_config()
+            if not saved:
+                self._say_not_saved("Settings not saved", "Your settings")
         if keychain.last_problem and self.config.key_storage == "keychain":
             self.statusBar().showMessage(
                 f"API keys are in config.json for now: {keychain.last_problem}.", 20000
@@ -6445,8 +6467,8 @@ class MainWindow(
         dialog.deleteLater()  # read, then freed: kept, every one opened stayed
         if not accepted:
             return
-        if self._may_save_settings():
-            save_config(self.config, root=self.root)
+        if self._may_save_settings() and not self._save_config():
+            self._say_not_saved("Prompts not saved", "The prompts for every story")
         if self.session is not None:
             # Undo restores the story's settings wholesale; after a save here
             # it would take these edits with it.
@@ -6595,13 +6617,16 @@ class MainWindow(
 
     def _may_close(self, running: bool) -> bool:
         """Every question closing the window asks, before anything is stopped:
-        a turn waiting to go, a message's edit, and a memory-only scene or
-        chat, none of them let go until all are answered; then pictures and
-        videos still being made, which stop as soon as they are answered
+        a turn waiting to go, a message's edit, a memory-only scene or
+        chat, and what can't be saved (with a job `running`, once it is done:
+        closeEvent), none of them let go until all are answered; then pictures
+        and videos still being made, which stop as soon as they are answered
         (window_images, window_videos)."""
         if running and self._queued is not None and not self._may_lose_queued():
             return False
         if not self._private_may_close():
+            return False
+        if not running and not self._unsaved_allows_close():
             return False
         return self._images_allow_close() and self._videos_allow_close()
 
@@ -6675,7 +6700,7 @@ class MainWindow(
         told. With no keychain they stay, as Settings says."""
         if not keychain.keys_in_file(self.config):
             return
-        save_config(self.config, root=self.root)
+        self._save_config()
         if not keychain.keys_in_file(self.config):
             self.statusBar().showMessage(
                 f"Your API keys and passwords were moved out of config.json into "
@@ -6722,49 +6747,66 @@ class MainWindow(
         elif running:
             event.ignore()  # still stopping: thread.finished closes the window
             return
-        elif not self._images_allow_close() or not self._videos_allow_close():
-            # The job is done; only a picture or video begun while it stopped
-            # is asked about, and kept, the window stays as the job left it.
+        elif (
+            not (self._job_let_go or self._unsaved_allows_close())
+            or not self._images_allow_close()
+            or not self._videos_allow_close()
+        ):
+            # The job is done; only what couldn't be saved, or a picture or
+            # video begun while it stopped, is asked about, and kept, the
+            # window stays as the job left it.
             self._close_when_idle = False
             event.ignore()
             return
-        let_go = self._job_let_go
-        if not let_go:
-            # What was typed on the pages a moment ago, kept.
-            self._flush_edits()
-            # What the answers agreed to lose, now that nothing else writes the story.
-            self._discard_memory_scene()
-        self.stories.stop_search()
-        self.stop_link_fetch()
-        # Nothing else is waited for: the model listings, attestations, the
-        # hosts fetch and a speed test run on daemon threads (gui/workers.py),
-        # and what they bring back now is dropped. Quitting waited up to 35
-        # seconds for each of them in turn, and a QThread still running after
-        # that was destroyed, which aborts. A speed test's requests are ended.
-        speed_tests().stop_all()
-        # The phones are told it stopped, nothing listens any more, tor ends:
-        # waited for here (a bounded while), so none outlives us holding its lock.
-        self.stop_phone_access()
-        self._end_tor_now()
-        # Under a full page the composer and the docks are put away: their
-        # sizes are remembered as the story has them.
-        self.show_collection(False)
-        self.show_lorebooks(False)
-        self.show_cast_board(False)
-        # Nothing more is set going: a job out ends with the story's close.
-        self._lore_vectors_soon.stop()
-        self._lore_vectors_timer.stop()
-        if self.session is not None and not let_go:
-            self.session.close()
-            self.session.save()
-        self._close_collection()
-        if not let_go:
-            self._discard_provider()  # in use still by the job let go of
-        self._remember_layout()
-        # Not waited for long behind a save of the job's (one let go of may
-        # hold the config's lock for good).
-        save_config(self.config, root=self.root, wait=CLOSE_SAVE_WAIT_SECONDS)
+        # From here on it closes, and every step is taken whatever another
+        # raises: a full disk used to stop it at the first save, with phone
+        # access and tor still running and the rest never kept.
+        for step in self._closing_steps(self._job_let_go):
+            self._go_on_past(step)
+        self._saves_retry.stop()
         super().closeEvent(event)
+
+    def _closing_steps(self, let_go: bool) -> list[Callable[[], object]]:
+        """What closing the window does once nothing more is asked, in order.
+        `let_go`: its job couldn't be ended (`_let_go_of_job`)."""
+        steps: list[Callable[[], object]] = []
+        if not let_go:
+            # What the answers agreed to lose, now that nothing else writes the story.
+            steps.append(self._discard_memory_scene)
+        steps += [
+            self.stories.stop_search,
+            self.stop_link_fetch,
+            # Nothing else is waited for: the model listings, attestations, the
+            # hosts fetch and a speed test run on daemon threads (gui/workers.py),
+            # and what they bring back now is dropped. Quitting waited up to 35
+            # seconds for each of them in turn, and a QThread still running after
+            # that was destroyed, which aborts. A speed test's requests are ended.
+            speed_tests().stop_all,
+            # The phones are told it stopped, nothing listens any more, tor ends:
+            # waited for here (a bounded while), so none outlives us holding its lock.
+            self.stop_phone_access,
+            self._end_tor_now,
+            # Under a full page the composer and the docks are put away: their
+            # sizes are remembered as the story has them.
+            lambda: self.show_collection(False),
+            lambda: self.show_lorebooks(False),
+            lambda: self.show_cast_board(False),
+            # Nothing more is set going: a job out ends with the story's close.
+            self._lore_vectors_soon.stop,
+            self._lore_vectors_timer.stop,
+        ]
+        if self.session is not None and not let_go:
+            steps += [self.session.close, self.session.save]
+        steps.append(self._close_collection)
+        if not let_go:
+            steps.append(self._discard_provider)  # in use still by the job let go of
+        steps += [
+            self._remember_layout,
+            # Not waited for long behind a save of the job's (one let go of may
+            # hold the config's lock for good).
+            lambda: self._save_config(wait=CLOSE_SAVE_WAIT_SECONDS),
+        ]
+        return steps
 
     def _let_go_of_job(self) -> None:
         """The window is closing and its job hasn't ended LET_GO_MS after

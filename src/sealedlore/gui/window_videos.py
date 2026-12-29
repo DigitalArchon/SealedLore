@@ -37,7 +37,6 @@ from sealedlore.models.video import GeneratedVideo
 from sealedlore.providers.videos import VideoClient
 from sealedlore.storage.images import VIDEOS_DIR, story_path
 from sealedlore.storage.picture_store import DiskPictures, PictureStore, file_name
-from sealedlore.storage.repository import save_config
 from sealedlore.storage.video_meta import VIDEO_SUFFIXES, video_kind
 
 # The names a video goes by, of either kind.
@@ -190,7 +189,7 @@ class VideosWindow:
             self.config.video_model = request.model.id
             self.config.video_params = dict(request.settings)
             self.session.keep_prompt_writer(writer)
-            save_config(self.config, root=self.root)
+            self._save_config()
         client = self.session.video_client()
         if client is None:
             return
@@ -225,16 +224,23 @@ class VideosWindow:
         self, story_id: str, record: GeneratedVideo, store: PictureStore
     ) -> None:
         """Paid for from now: on disk (or in the chat's memory) at once."""
-        try:
-            store.put_video(record)
-        except OSError as exc:
-            self._warn_plain("Couldn't keep the video's record", str(exc))
+        self._keep_video(record, store)
         if self.session is not None and self.session.story.id == story_id:
             charged = f" (charged ${record.charged:.2f})" if record.charged is not None else ""
             self.statusBar().showMessage(
                 f"The video was accepted{charged}; it's being made.", 10000
             )
             self._refresh_image_views()
+
+    def _keep_video(self, record: GeneratedVideo, store: PictureStore) -> None:
+        """An accepted video's record, tried until it is there: without it, a
+        video paid for is never asked about again once the window closes."""
+        try:
+            store.put_video(record)
+        except OSError as exc:
+            self._write_later(
+                f"video {record.id}", lambda: store.alive() and self._keep_video(record, store), exc
+            )
 
     def _on_video_progress(self, video_id: str, text: str) -> None:
         if self._video_progress.get(video_id) != text:
@@ -244,11 +250,17 @@ class VideosWindow:
         self, story_id: str, record: GeneratedVideo, store: PictureStore
     ) -> None:
         self._video_progress.pop(record.id, None)
+        key = f"video {record.id}"
         try:
             store.put_video(record)
         except OSError as exc:
-            self._warn_plain("Couldn't keep the video", str(exc))
+            self._write_later(
+                key,
+                lambda: store.alive() and self._on_video_finished(story_id, record, store),
+                exc,
+            )
             return
+        self._written(key)
         open_story = self.session is not None and self.session.story.id == story_id
         if record.status == "failed":
             if open_story:

@@ -130,7 +130,9 @@ def test_characters_here_already_are_kept_or_replaced_as_asked(tmp_path: Path):
         done = restore(backup, bundle, store, replace=True)
     assert done.replaced == ["Elena", "Elena"]
     assert bundle.cast[0].full_description == "{{char}} keeps the farmhouse."
-    assert store.read("images/refs/new.png") is None, "the replaced one's own picture goes"
+    # The replaced one's own picture is the caller's to remove, once saved.
+    assert done.unnamed == ["images/refs/new.png"]
+    assert store.read("images/refs/new.png") is not None
     assert store.read("images/refs/p1.png") == png(10)
 
 

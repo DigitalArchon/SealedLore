@@ -65,7 +65,7 @@ from sealedlore.providers.local_embeddings import make_embeddings
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import folder_lock, keychain
 from sealedlore.storage.archive import ArchiveError, import_archive, write_archive
-from sealedlore.storage.atomic import save_problem
+from sealedlore.storage.atomic import is_the_disks, save_problem
 from sealedlore.storage.images import all_image_files, reference_files
 from sealedlore.storage.paths import (
     config_file,
@@ -1194,6 +1194,11 @@ def run_command(args: argparse.Namespace) -> int:
             return 1
         try:
             return int(args.func(args))
+        except OSError as exc:
+            if not is_the_disks(exc):
+                raise
+            print(f"Stopped: something couldn't be saved ({save_problem(exc)}).", file=sys.stderr)
+            return 1
         finally:
             lock.release()
 

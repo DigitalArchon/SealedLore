@@ -45,13 +45,14 @@ from sealedlore.gui.lorebooks_page import (
     LorebooksPage,
 )
 from sealedlore.gui.modal_job import run_with_progress
+from sealedlore.gui.window_saves import LOREBOOKS
 from sealedlore.gui.worker import as_job
 from sealedlore.models.character import Character
 from sealedlore.models.lore import lore_fingerprint
 from sealedlore.models.lorebook import StoredLorebook
 from sealedlore.providers.base import StreamCancelled
 from sealedlore.storage import collection, lorebooks
-from sealedlore.storage.atomic import atomic_write_bytes
+from sealedlore.storage.atomic import atomic_write_bytes, save_problem
 from sealedlore.storage.scenario import bundle_from_scenario
 from sealedlore.storage.tavern_cards import keep_placeholders
 from sealedlore.storage.tavern_lore import (
@@ -118,8 +119,8 @@ class LorebooksWindow:
     def _save_lorebook(self, book: StoredLorebook) -> bool:
         try:
             lorebooks.save_lorebook(book, self.root)
-        except (OSError, ValueError) as exc:
-            self._warn_plain("Couldn't save the lorebook", f"{book.name}: {exc}")
+        except (OSError, ValueError, RecursionError) as exc:
+            self._warn_plain("Couldn't save the lorebook", f"{book.name}: {save_problem(exc)}")
             return False
         return True
 
@@ -136,11 +137,20 @@ class LorebooksWindow:
         # key): quit within that moment, the old name stayed on disk.
         self.lorebooks_page.take_name()
         self._lorebook_save.stop()
-        dirty, self._lorebooks_dirty = self._lorebooks_dirty, set()
-        for book_id in dirty:
+        # One that can't be written stays among them, said over the window and
+        # tried again (window_saves): a box here came up at every pause in
+        # typing, and what was typed was forgotten all the same.
+        for book_id in list(self._lorebooks_dirty):
             book = self._kept_lorebook(book_id)
             if book is not None:
-                self._save_lorebook(book)
+                try:
+                    lorebooks.save_lorebook(book, self.root)
+                except (OSError, ValueError, RecursionError) as exc:
+                    self._note_unsaved(LOREBOOKS, exc)
+                    continue
+            self._lorebooks_dirty.discard(book_id)
+        if not self._lorebooks_dirty:
+            self._saved_again(LOREBOOKS)
 
     def keep_lorebook(self, read: ReadLorebook, name: str, came_from: str) -> StoredLorebook | None:
         """A lorebook read in, kept: a copy of its own, named for itself (or
@@ -696,7 +706,7 @@ class LorebooksWindow:
                 card.tavern.tags = [tag]
             kept_session.cast.append(card)
             made.append(card)
-        if not self._save_collection():
+        if not self._save_collection(undone="Nobody was added to them."):
             for card in made:
                 kept_session.cast.remove(card)
             return []

@@ -101,6 +101,9 @@ class Restored:
     # Files the backup names but doesn't hold, or holds in a form nothing
     # could clean of its hidden data.
     missing: int = 0
+    # The replaced characters' own files, which nobody names any more: the
+    # caller's to remove, once the save that stops naming them is on disk.
+    unnamed: list[str] = field(default_factory=list)
 
 
 def is_backup(path: Path, data: bytes | None = None) -> bool:
@@ -322,13 +325,8 @@ def restore(
             f"The backup's files couldn't be written here ({exc}). Nothing of it was put back: "
             "your characters are as they were."
         ) from exc
-    # Only now, with everything of the backup's in place: a replaced
-    # character's own files, where nobody names them any more.
     used = {file for other in bundle.cast for file in files_of(other)}
-    for old in replaced:
-        for file in files_of(old):
-            if file not in used:
-                store.remove(file)
+    done.unnamed = [file for old in replaced for file in files_of(old) if file not in used]
     return done
 
 

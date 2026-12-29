@@ -228,12 +228,12 @@ def test_nobody_is_linked_when_your_characters_couldnt_be_kept(app, window, monk
     answer(monkeypatch, everyone=True)
     warned: list[str] = []
     monkeypatch.setattr(window, "_warn_plain", lambda title, text: warned.append(title))
-    kept_session = window._collection_session()
+    window._collection_session()
 
-    def fail() -> None:
+    def fail(*_args, **_kwargs) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(kept_session, "save", fail)
+    monkeypatch.setattr("sealedlore.engine.session.save_story_bundle", fail)
     window.cast_panel.save_button.click()
     assert warned == ["Couldn't keep your characters"]
     assert window._kept() == []

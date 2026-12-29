@@ -846,11 +846,22 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     bundle.pending_files = {}
 
 
-def save_new_story(bundle: StoryBundle, root: Path | None = None) -> None:
+def save_new_story(
+    bundle: StoryBundle, root: Path | None = None, *, also: Callable[[], None] | None = None
+) -> None:
     """A story that has no folder yet, written whole or not at all: one cut
-    short by a full disk was listed, without its cast or its pictures."""
-    with _new_folder(story_dir(bundle.story.id, root)):
-        save_story_bundle(bundle, root=root)
+    short by a full disk was listed, without its cast or its pictures.
+    `also`: what else belongs in its folder (the log of the call that made
+    it). Failed, the bundle is as it was, to be tried again."""
+    files = bundle.pending_files
+    try:
+        with _new_folder(story_dir(bundle.story.id, root)):
+            save_story_bundle(bundle, root=root)
+            if also is not None:
+                also()
+    except BaseException:
+        bundle.pending_files = files
+        raise
 
 
 @contextmanager

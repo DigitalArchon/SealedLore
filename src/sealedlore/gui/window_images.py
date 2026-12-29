@@ -53,7 +53,6 @@ from sealedlore.providers.images import IMAGE_TIMEOUT_SECONDS
 from sealedlore.storage.image_meta import picture_kind
 from sealedlore.storage.paths import COLLECTION_ID
 from sealedlore.storage.picture_store import PictureStore, file_name
-from sealedlore.storage.repository import save_config
 
 
 class ImagesWindow:
@@ -419,7 +418,7 @@ class ImagesWindow:
         # kept in memory only, which teaches the settings nothing.)
         private = self.session.in_private or self.session.tee_chat or self.session.memory_only
         if not private and self.session.keep_prompt_writer(writer):
-            save_config(self.config, root=self.root)
+            self._save_config()
         # The prompt writer's call, paid whether or not a picture follows.
         for usage in self.session.unreported_usage:
             self.status_strip.add_cost(usage)
@@ -540,7 +539,7 @@ class ImagesWindow:
             return False
         if chosen != self.config.portrait_model:
             self.config.portrait_model = chosen
-            save_config(self.config, root=self.root)
+            self._save_config()
         self._start_card_pictures(requests, session)
         return bool(requests)
 
@@ -677,7 +676,11 @@ class ImagesWindow:
         rebuilt = self._take_opening_pictures()
         if rebuilt:
             self._reload_unless_editing()
-        names = self.session.take_card_pictures()
+        try:
+            names = self.session.take_card_pictures()
+        except OSError as exc:
+            self._write_later("cards", self._take_card_pictures, exc)
+            return rebuilt
         if names:
             # The pictures only: the author may be typing on a card.
             self.cast_panel.refresh_pictures()
@@ -708,7 +711,13 @@ class ImagesWindow:
         the story: True when any went in, for the transcript to show."""
         if self.session is None or self._story_in_use():
             return False
-        if not self.session.show_opening_pictures():
+        try:
+            shown = self.session.show_opening_pictures()
+        except OSError as exc:
+            # Never the end of the job that wrote the opening.
+            self._write_later("cards", self._take_card_pictures, exc)
+            return False
+        if not shown:
             return False
         self._load_images()
         return True
@@ -718,13 +727,21 @@ class ImagesWindow:
         self.status_strip.set_pictures(count)
 
     def _on_image_finished(
-        self, _job_id: str, story_id: str, records: list, store: PictureStore
+        self, job_id: str, story_id: str, records: list, store: PictureStore
     ) -> None:
+        key = f"picture {job_id}"
         try:
             store.add_images(records)
         except OSError as exc:
-            self._warn_plain("Couldn't keep the picture", str(exc))
+            # Paid for, and its file is there: filed once there is room, if
+            # its story is still there.
+            self._write_later(
+                key,
+                lambda: store.alive() and self._on_image_finished(job_id, story_id, records, store),
+                exc,
+            )
             return
+        self._written(key)
         if story_id == COLLECTION_ID:
             self._collection_pictures_landed()
             return

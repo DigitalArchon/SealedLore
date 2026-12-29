@@ -576,7 +576,7 @@ class CardLinkWindow:
                 copy=lambda ref: copy_picture(ref, session.pictures, collection_store),
             )
             collection.touch(card)
-            self._save_collection()
+            saved = self._save_collection()
             session.save()
             # Both sides changed: the story's character too, when a summary it
             # never touched follows the description saved (`_follow_derived`).
@@ -584,7 +584,8 @@ class CardLinkWindow:
             self.cast_panel.select_character(character.id)
             if self.collection_shown():
                 self.collection_page.card_changed(card.id)
-            self.statusBar().showMessage(f"Saved to {card.name}'s card.", 8000)
+            if saved:
+                self.statusBar().showMessage(f"Saved to {card.name}'s card.", 8000)
         elif choice == VERSION:
             self._version_from_story(character, card, story_marks)
         elif choice == KEEP:
@@ -711,7 +712,7 @@ class CardLinkWindow:
             names.add(kept.name.casefold())
             kept_session.cast.append(kept)
             made.append(kept)
-        if not self._save_collection():
+        if not self._save_collection(undone="Nobody was added to them."):
             for kept in made:
                 kept_session.cast.remove(kept)
                 for ref in kept.reference_images:

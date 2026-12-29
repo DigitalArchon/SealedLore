@@ -19,7 +19,7 @@ from sealedlore.models.tavern import CardAsset
 from sealedlore.storage import card_files
 from sealedlore.storage.image_meta import picture_kind
 from sealedlore.storage.images import IMAGES_DIR
-from sealedlore.storage.repository import StoryBundle, save_config, save_story_bundle
+from sealedlore.storage.repository import StoryBundle
 
 
 class CardStartWindow:
@@ -58,7 +58,7 @@ class CardStartWindow:
         ):
             # Offered next time. A memory-only chat teaches the config nothing.
             self.config.chat_user_name, self.config.chat_user_about = you, about
-            save_config(self.config, root=self.root)
+            self._save_config()
         story = Story(
             title=setup.title or card.name,
             mode="chat",
@@ -94,7 +94,8 @@ class CardStartWindow:
             self.open_memory_chat(bundle, files=files)
         else:
             bundle.pending_files = files
-            save_story_bundle(bundle, root=self.root)
+            if not self._save_new(bundle):
+                return
             self.stories.refresh(selected_id=story.id)
             self.open_story(story.id)
         if self.session is None or self.session.story.id != story.id:

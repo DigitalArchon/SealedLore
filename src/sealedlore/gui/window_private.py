@@ -1281,10 +1281,11 @@ class PrivateWindow:
         """Closing, or leaving the story (New, Import, Duplicate), in the
         middle of a memory-only scene loses it: ask. Yes discards the scene.
         A chat kept in memory only asks the same (window_chat). A message's
-        edit still open is asked about first, whatever the story. Nothing is
+        edit still open is asked about first, whatever the story, and what
+        couldn't be saved of it last (window_saves). Nothing is
         let go until every question is answered: a Cancel at the second
         question used to find the edit already gone."""
-        if not self._private_may_close():
+        if not self._private_may_close() or not self._may_leave_unsaved():
             return False
         self._discard_edits(leaving=True)
         self._discard_memory_scene()

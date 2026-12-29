@@ -16,7 +16,6 @@ from PySide6.QtWidgets import QApplication, QDialog
 
 from sealedlore.gui import text_size, theme
 from sealedlore.gui.fonts_dialog import FontsDialog
-from sealedlore.storage.repository import save_config
 
 
 def _keyed(text: str, taken: set[str], first: int = 0) -> str:
@@ -112,7 +111,7 @@ class TextSizeWindow:
         theme.set_theme(key)
         self._check_theme()
         if changed:
-            save_config(self.config, root=self.root)
+            self._save_config()
         self._restyle(f"Theme: {theme.current().label}")
 
     def choose_fonts(self) -> None:
@@ -127,7 +126,7 @@ class TextSizeWindow:
             chosen.story,
             chosen.mono,
         )
-        save_config(self.config, root=self.root)
+        self._save_config()
         theme.set_fonts(chosen.ui, chosen.story, chosen.mono)
         self._restyle("Fonts changed")
 
@@ -149,7 +148,7 @@ class TextSizeWindow:
         self.config.text_scale = value
         self._check_text_size()
         if changed:
-            save_config(self.config, root=self.root)
+            self._save_config()
         if not changed and value == text_size.scale():
             return
         self._restyle(f"Text size {round(value * 100)}%", scale=value)

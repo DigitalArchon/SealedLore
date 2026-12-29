@@ -21,7 +21,7 @@ from sealedlore.models.node import CHAT_USER_ID
 from sealedlore.models.story import Story
 from sealedlore.providers.base import ChatProvider, ProviderError
 from sealedlore.providers.privacy import move_note, move_refusal
-from sealedlore.storage.repository import StoryBundle, save_config, save_story_bundle
+from sealedlore.storage.repository import StoryBundle
 
 MEMORY_TITLE = "(in memory only)"
 
@@ -41,7 +41,7 @@ class ChatWindow:
 
     def saved_prompts(self) -> SavedPrompts:
         """The system prompts the author keeps for chats (gui/saved_prompts.py)."""
-        return SavedPrompts(self.config, lambda: save_config(self.config, root=self.root))
+        return SavedPrompts(self.config, self._save_config)
 
     def new_chat(self) -> None:
         if self._busy:
@@ -79,7 +79,8 @@ class ChatWindow:
         if story.chat_keep == "memory":
             self.open_memory_chat(bundle)
             return
-        save_story_bundle(bundle, root=self.root)
+        if not self._save_new(bundle):
+            return
         self.stories.refresh(selected_id=story.id)
         self.open_story(story.id)
 

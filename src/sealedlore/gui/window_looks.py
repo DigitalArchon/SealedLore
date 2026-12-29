@@ -14,7 +14,6 @@ from sealedlore.engine.looks import faces_along
 from sealedlore.engine.scene_state import same_person
 from sealedlore.gui.stage import STAGE_HEIGHT
 from sealedlore.models.node import Node
-from sealedlore.storage.repository import save_config
 
 # The height of a face on a passage.
 FACE_HEIGHT = 56
@@ -48,14 +47,14 @@ class LooksWindow:
     def set_looks_stage(self, on: bool) -> None:
         if self.config.looks_stage != on:
             self.config.looks_stage = on
-            save_config(self.config, root=self.root)
+            self._save_config()
         self._sync_stage()
 
     def set_looks_passages(self, on: bool) -> None:
         if self.config.looks_passages == on:
             return
         self.config.looks_passages = on
-        save_config(self.config, root=self.root)
+        self._save_config()
         if not self._busy:
             self.reload_transcript()
 

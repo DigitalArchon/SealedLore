@@ -12,7 +12,7 @@ from sealedlore.gui.cast_room import cast_room
 from sealedlore.gui.lore_cast_dialog import LoreCastDialog
 from sealedlore.models.character import Character
 from sealedlore.storage.paths import story_dir
-from sealedlore.storage.repository import StoryBundle, save_story_bundle
+from sealedlore.storage.repository import StoryBundle
 from sealedlore.storage.repository import delete_story as remove_story
 
 # Cards are condensed this long after the cast last changed, and a job out
@@ -182,7 +182,8 @@ class CastWindow:
         was asked about twice."""
         if not self._leave_for_new():
             return False
-        save_story_bundle(bundle, root=self.root)
+        if not self._save_new(bundle):
+            return False
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)
         return self.session is not None and self.session.story.id == bundle.story.id

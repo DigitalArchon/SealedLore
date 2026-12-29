@@ -237,10 +237,11 @@ def test_a_backup_of_characters_never_writes_over_a_picture_kept_here(tmp_path: 
     # The same backup again, with the backup's in place of mine: what is here
     # already and the same is not kept twice.
     with open_backup(path) as backup:
-        restore(backup, mine, store, replace=True)
+        done = restore(backup, mine, store, replace=True)
     assert [c.name for c in mine.cast] == ["Elena Ruiz", "Marcus", "Ben"]
     files = {p.name for p in (tmp_path / "data").rglob("*.png")}
-    assert files == {Path(moved).name}, "Elena's is the backup's now, her old one gone"
+    unnamed = {Path(file).name for file in done.unnamed}
+    assert files - unnamed == {Path(moved).name}, "Elena's is the backup's now, her old one goes"
     assert mine.cast[0].reference_images[0].file == moved
 
 

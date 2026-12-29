@@ -22,6 +22,7 @@ class SavingBanner(QFrame):
     window's centre, a page that takes the whole window included, and it
     stays: said once in the status bar, it was gone before it was read."""
 
+    retry_requested = Signal()
     dismissed = Signal()
 
     def __init__(self) -> None:
@@ -32,12 +33,15 @@ class SavingBanner(QFrame):
         self.message.setObjectName("stalenessText")
         self.message.setWordWrap(True)
 
+        self.retry_button = QPushButton("Try again now")
+        self.retry_button.clicked.connect(self.retry_requested)
         self.dismiss_button = QPushButton("Close this note")
         self.dismiss_button.clicked.connect(self.dismissed)
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(6)
+        actions.addWidget(self.retry_button)
         actions.addWidget(self.dismiss_button)
         actions.addStretch(1)
 
@@ -47,6 +51,14 @@ class SavingBanner(QFrame):
         layout.addWidget(self.message)
         layout.addLayout(actions)
         self.hide()
+
+    def say(self, text: str, *, retry: bool) -> None:
+        """`retry`: it is being tried again, and this goes once it works;
+        otherwise it is a note, and the author closes it."""
+        self.message.setText(text)
+        self.retry_button.setVisible(retry)
+        self.dismiss_button.setVisible(not retry)
+        self.show()
 
 
 class StalenessBanner(QFrame):

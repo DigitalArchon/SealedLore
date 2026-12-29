@@ -130,7 +130,9 @@ class SwapWindow:
         kept = kept_from_story(card, "described at a story's start")
         cast = self._collection_session().cast
         cast.append(kept)
-        if not self._save_collection():
+        if not self._save_collection(
+            undone=f"{card.name} plays the part in this story all the same."
+        ):
             cast.remove(kept)
             return card
         self.statusBar().showMessage(f"{kept.name} is kept in Your characters.", 12000)

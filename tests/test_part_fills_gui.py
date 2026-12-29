@@ -204,7 +204,7 @@ def test_failed_keep_uses_the_described_character_without_a_collection_link(
             return QDialog.Accepted
 
         monkeypatch.setattr(DescribeCharacterDialog, "exec", describe)
-        monkeypatch.setattr(window, "_save_collection", lambda: False)
+        monkeypatch.setattr(window, "_save_collection", lambda **_: False)
         card = window._describe_now("The survivor", None, window)
         assert card.name == "Dax Holloway" and card.collection is None
         assert window._collection_session().cast == []

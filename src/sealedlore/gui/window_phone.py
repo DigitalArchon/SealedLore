@@ -52,7 +52,7 @@ from sealedlore.storage import keychain
 from sealedlore.storage.atomic import read_json
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import data_home, story_dir
-from sealedlore.storage.repository import config_unread, save_config
+from sealedlore.storage.repository import config_newer, config_unread
 from sealedlore.tree import path_to
 
 if TYPE_CHECKING:
@@ -376,13 +376,16 @@ class PhoneWindow:
         phone.onion.api_key = ""
         phone.service_id = ""
         phone.devices = []
-        if "phone" in self.config.keychain_slots:
-            self.config.keychain_slots = [s for s in self.config.keychain_slots if s != "phone"]
+        listed = "phone" in self.config.keychain_slots
+        self.config.keychain_slots = [s for s in self.config.keychain_slots if s != "phone"]
+        held = config_newer(self.root) is not None or config_unread(self.root) is not None
+        # Out of the keychain only once the settings no longer name it: a save
+        # that failed left them naming a key that was gone.
+        if self._save_config() and listed and not held:
             try:
                 keychain.remove("phone", self.root)
             except keychain.KeychainError:
                 pass  # gone or out of reach: it is listed nowhere now
-        save_config(self.config, root=self.root)
         reason = self.start_phone_access() if was_on else None
         self._sync_phone_controls()
         return reason
@@ -405,7 +408,7 @@ class PhoneWindow:
         """A key tor made: kept (in the keychain) so the address stays."""
         self.config.phone.onion.api_key = key
         self.config.phone.service_id = service_id
-        save_config(self.config, root=self.root)
+        self._save_config()
 
     # --- the server's life ---------------------------------------------------------
 
@@ -444,12 +447,12 @@ class PhoneWindow:
             last_seen_day=date.today().isoformat(),
         )
         self.config.phone.devices.append(device)
-        save_config(self.config, root=self.root)
+        self._save_config()
         return device
 
     def phone_revoke(self, device_id: str) -> None:
         self.config.phone.devices = [d for d in self.config.phone.devices if d.id != device_id]
-        save_config(self.config, root=self.root)
+        self._save_config()
         if self._phone is not None:
             self._phone.api.hub.drop_device(device_id, "revoked")
         self._sync_phone_controls()
@@ -482,7 +485,7 @@ class PhoneWindow:
         else:
             listed = [s for s in self.config.phone.shared_stories if s != story_id]
             self.config.phone.shared_stories = listed + ([story_id] if shared else [])
-            save_config(self.config, root=self.root)
+            self._save_config()
         self._phone_settled()
         self._sync_phone_controls()
 
@@ -1184,7 +1187,7 @@ class _Backend:
     def forget(self, device: str) -> None:
         config = self.window.config
         config.phone.devices = [d for d in config.phone.devices if d.id != device]
-        save_config(config, root=self.window.root)
+        self.window._save_config()
 
     def warn(self, message: str) -> None:
         self.window.statusBar().showMessage(message, 10_000)

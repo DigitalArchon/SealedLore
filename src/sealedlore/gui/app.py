@@ -125,6 +125,20 @@ def _log_crashes(root: Path | None) -> None:
     faulthandler.enable(file=log, all_threads=True)
 
 
+def _tell_unwritten(window: MainWindow) -> None:
+    """What the author did that ended in an exception nobody caught still
+    prints its traceback, and what the disk refused is said in the window too
+    (window_saves.tell_unwritten), from the window's own thread."""
+    printed = sys.excepthook
+
+    def hook(kind, exc, trace) -> None:
+        printed(kind, exc, trace)
+        if threading.current_thread() is threading.main_thread():
+            window.tell_unwritten(exc)
+
+    sys.excepthook = hook
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     # Before anything else: whatever crashes from here on is dumped nowhere.
     _no_core_dumps()
@@ -153,6 +167,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         QMessageBox.warning(None, "SealedLore is already running", str(exc))
         return 1
     window = MainWindow(root=options.data_dir, use_mock=options.mock)
+    _tell_unwritten(window)
     if options.story:
         window.open_story(options.story)
     window.place_on_screen()

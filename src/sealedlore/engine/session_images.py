@@ -625,25 +625,31 @@ class ImageRuntime:
         ):
             return False
         records = []
-        for picture in wanted:
-            data = self.pictures.read(picture.file)
-            suffix = picture_kind(data) if data else None
-            if data is None or suffix is None:
-                continue
-            record = GeneratedImage(
-                anchor_node_id=first.id,
-                file=f"{IMAGES_DIR}/{new_id()}{suffix}",
-                prompt="",
-                model="",
-                size="",
-                from_card=picture.from_card,
-                card_file=picture.card_file,
-            )
-            self.pictures.write(record.file, data)
-            records.append(record)
+        try:
+            for picture in wanted:
+                data = self.pictures.read(picture.file)
+                suffix = picture_kind(data) if data else None
+                if data is None or suffix is None:
+                    continue
+                record = GeneratedImage(
+                    anchor_node_id=first.id,
+                    file=f"{IMAGES_DIR}/{new_id()}{suffix}",
+                    prompt="",
+                    model="",
+                    size="",
+                    from_card=picture.from_card,
+                    card_file=picture.card_file,
+                )
+                self.pictures.write(record.file, data)
+                records.append(record)
+            if records:
+                self.pictures.add_images(records)
+        except OSError:
+            # A full disk: tried again later, and with copies of its own.
+            for record in records:
+                self.pictures.remove(record.file)
+            raise
         self.story.opening_pictures_at = first.id
-        if records:
-            self.pictures.add_images(records)
         self.save()
         return bool(records)
 
@@ -659,19 +665,18 @@ class ImageRuntime:
         relative = f"{IMAGES_DIR}/background{suffix}"
         old = self.story.background_image
         self.pictures.write(relative, data)
-        if old and old != relative:
-            self.pictures.remove(old)
         self.story.background_image = relative
         self.story.background_drawn_as = drawn_as
-        self.save()
+        # The old one goes only once the story on disk no longer names it.
+        if self.save() and old and old != relative:
+            self.pictures.remove(old)
 
     def clear_background(self) -> None:
         """No background: its file goes (a copy: a picture it was drawn as stays)."""
-        if self.story.background_image:
-            self.pictures.remove(self.story.background_image)
-        self.story.background_image = None
+        old, self.story.background_image = self.story.background_image, None
         self.story.background_drawn_as = ""
-        self.save()
+        if self.save() and old:
+            self.pictures.remove(old)
 
     def take_background_pictures(self) -> bool:
         """The latest picture drawn to be the background and not yet taken

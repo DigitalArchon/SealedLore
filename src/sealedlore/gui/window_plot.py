@@ -37,10 +37,16 @@ from sealedlore.gui.plot_editor import PlotEditorWindow
 from sealedlore.models.plot_file import PlotDocument
 from sealedlore.providers.base import ProviderError, StreamCancelled, error_detail
 from sealedlore.storage import lorebooks
+from sealedlore.storage.atomic import save_problem
 from sealedlore.storage.images import reference_files
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import story_dir
-from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
+from sealedlore.storage.repository import (
+    StoryBundle,
+    load_story_bundle,
+    save_new_story,
+    save_story_bundle,
+)
 from sealedlore.storage.scenario import fresh_playthrough
 
 WRITING = "Writing the plot… it takes a minute or two."
@@ -313,9 +319,19 @@ class PlotWindow:
         except (PlotDocumentError, ValueError) as exc:
             self._tell_plot_editor("Not saved", str(exc))
             return None
-        save_story_bundle(bundle, root=self.root)
+        try:
+            save_new_story(bundle, root=self.root)
+        except OSError as exc:
+            self._plot_not_written(exc)
+            return None
         self.stories.refresh(selected_id=self.session.story.id if self.session else None)
         return bundle.story.id, notes
+
+    def _plot_not_written(self, exc: OSError) -> None:
+        """The editor keeps what is in it, unsaved, to save again."""
+        self._tell_plot_editor(
+            "Not saved", f"The story can't be saved: {save_problem(exc).rstrip('.')}."
+        )
 
     def plot_editor_update(
         self, story_id: str, document: PlotDocument, before: PlotDocument, read: PictureReader
@@ -336,7 +352,11 @@ class PlotWindow:
         except (PlotDocumentError, ValueError) as exc:
             self._tell_plot_editor("Not saved", str(exc))
             return None
-        save_story_bundle(bundle, root=self.root)
+        try:
+            save_story_bundle(bundle, root=self.root)
+        except OSError as exc:
+            self._plot_not_written(exc)
+            return None
         self.stories.refresh(selected_id=session.story.id if session else None)
         return notes
 

@@ -63,6 +63,7 @@ from sealedlore.gui.image_codec import encoded
 from sealedlore.gui.picture_choose import choose_character, given_words
 from sealedlore.gui.picture_labels import edit_labels
 from sealedlore.gui.ref_images import PICTURE_FILTER, clean_incoming, image_of, store_reference
+from sealedlore.gui.window_saves import CHARACTERS
 from sealedlore.ids import new_id
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef
@@ -201,7 +202,7 @@ class CollectionWindow:
         self._collection_save = QTimer(self)
         self._collection_save.setSingleShot(True)
         self._collection_save.setInterval(SAVE_DELAY_MS)
-        self._collection_save.timeout.connect(self._save_collection)
+        self._collection_save.timeout.connect(lambda: self._save_collection(quiet=True))
 
     def _collection_menu_action(self, menu) -> None:
         from PySide6.QtGui import QAction
@@ -235,9 +236,10 @@ class CollectionWindow:
                 root=self.root,
                 estimator=self.estimator,
                 learn_corrections=not self.use_mock,
+                on_saving=self._watch_saving,
             )
             if self._collection_problem:
-                self._collection.save = lambda: None  # never over a folder unread
+                self._collection.save = lambda: False  # never over a folder unread
             else:
                 self._settle_collection_files()
                 self._forget_unused_pictures()
@@ -251,9 +253,7 @@ class CollectionWindow:
         old = collection.settle_files(session.cast, session.pictures)
         if not old:
             return
-        try:
-            session.save()
-        except OSError:
+        if not session.save():
             return  # the old records stand on disk, and so do their files
         for file in old:
             session.pictures.remove(file)
@@ -270,9 +270,14 @@ class CollectionWindow:
         is the Cast page's, and nothing had opened them before it."""
         return self._collection_session().pictures
 
-    def _save_collection(self) -> bool:
+    def _save_collection(self, *, quiet: bool = False, undone: str = "") -> bool:
         """Kept on disk; whether it was. A picture no card names any more goes
-        with the save that drops it (`_forget_unused_pictures`)."""
+        with the save that drops it (`_forget_unused_pictures`). One that
+        can't be written is said over the window and tried again
+        (window_saves), and in a box the first time, unless `quiet`: for what
+        was typed, tried again, or is asked about as the window closes.
+        `undone`: what is said instead, each time, by one who takes back what
+        couldn't be kept."""
         self._collection_save.stop()
         if self._collection_problem:
             # Said once a run, not at every pause in typing; the page's line
@@ -283,25 +288,18 @@ class CollectionWindow:
             return False
         if self._collection is None:
             return False
-        try:
-            self._collection.save()
-        except OSError as exc:
-            self._warn_plain("Couldn't keep your characters", str(exc))
-            return False
-        except (ValueError, RecursionError) as exc:
-            # Not the disk's doing: something one of them holds can't be
-            # written (data nested past what can be). Said, rather than every
-            # edit after it going unkept without a word.
-            reason = (
-                "one of them holds data nested too deep to be written"
-                if isinstance(exc, RecursionError)
-                else str(exc).splitlines()[0][:200]
-            )
-            self._warn_plain(
-                "Couldn't keep your characters",
-                f"Your characters couldn't be saved ({reason}), so the changes since the last "
-                "save aren't kept.",
-            )
+        first = CHARACTERS not in self._unsaved
+        if not self._collection.save():
+            if undone:
+                why = self._unsaved.get(CHARACTERS, "")
+                self._warn_plain(
+                    "Couldn't keep your characters",
+                    f"Your characters can't be saved: {why}. {undone}",
+                )
+            elif first and not quiet:
+                self._say_not_saved(
+                    "Couldn't keep your characters", "Your characters", self._collection.unsaved
+                )
             return False
         self._forget_unused_pictures()
         return True
@@ -321,7 +319,7 @@ class CollectionWindow:
         written: everything but a field's edit is kept as it is made, and an
         untouched folder stays untouched."""
         if self._collection_save.isActive():
-            self._save_collection()
+            self._save_collection(quiet=True)
 
     # --- all of them at once: a backup, and putting one back -------------------------------
 
@@ -432,7 +430,9 @@ class CollectionWindow:
                     # Kept before anything else is brought over: whatever
                     # went wrong with the log left them in memory alone,
                     # gone with the window.
-                    self._save_collection()
+                    if self._save_collection():
+                        for file in done.unnamed:
+                            session.pictures.remove(file)
                     # What drawing them cost comes back with them (the log is
                     # append-only), an entry at a time: never held whole.
                     try:
@@ -741,7 +741,6 @@ class CollectionWindow:
             return
         collection.touch(card)
         self._save_collection()
-        self._forget_unused_pictures()
         self.collection_page.refresh_pictures()
         self._refresh_collection_sheet()
 
@@ -1362,8 +1361,8 @@ class CollectionWindow:
                 return
             if old is not None:
                 collection.touch(card)
-                self._save_collection()
-                store.remove(old)
+                if self._save_collection():
+                    store.remove(old)
                 for file in (old, assets[index].file):
                     self.collection_page.forget_file(file)
             return

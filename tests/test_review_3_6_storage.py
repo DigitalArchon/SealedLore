@@ -19,12 +19,14 @@ import pytest
 
 from sealedlore import tree
 from sealedlore.engine.branches import branches
+from sealedlore.engine.session import StorySession, TurnRequest
 from sealedlore.engine.usage import usage_report
 from sealedlore.models import node as node_model
 from sealedlore.models.config import Config, ProviderConfig, SavedPrompt
-from sealedlore.models.node import Node, Usage
-from sealedlore.models.story import Story
+from sealedlore.models.node import DIRECTOR_SPEAKER_ID, Node, Usage
+from sealedlore.models.story import OpeningPicture, Story
 from sealedlore.providers import base
+from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import atomic, collection, disk, keychain, repository
 from sealedlore.storage.archive import archive_data, read_archive
 from sealedlore.storage.collection_backup import new_log_entries, open_backup, write_backup
@@ -40,6 +42,7 @@ from sealedlore.storage.repository import (
     load_story_bundle,
     read_api_log,
     save_config,
+    save_new_story,
     save_story_bundle,
 )
 from tests.conftest import make_exchange
@@ -753,3 +756,124 @@ def test_configure_leaves_settings_it_cant_read_and_says_so(tmp_path, monkeypatc
             cli.main(command)
     assert "can't be read" in str(stopped.value) and "Nothing was changed" in str(stopped.value)
     assert path.read_bytes() == theirs
+
+
+# --- S1, S3: a story on a disk with no room ------------------------------------------------
+
+
+@pytest.fixture
+def full(monkeypatch):
+    """Turns the disk full, and back: no file can be written, nor the log
+    added to."""
+
+    class Full:
+        now = False
+
+    made, appended = atomic.tempfile.mkstemp, atomic.append_jsonl
+
+    def refuse() -> None:
+        if Full.now:
+            _no_room()
+
+    monkeypatch.setattr(atomic.tempfile, "mkstemp", lambda *a, **k: (refuse(), made(*a, **k))[1])
+    monkeypatch.setattr(repository, "append_jsonl", lambda *a, **k: (refuse(), appended(*a, **k)))
+    return Full
+
+
+def _no_room() -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def _farm_session(root: Path, told: list | None = None, *replies: str) -> StorySession:
+    bundle = StoryBundle(story=Story(title="Doomsville"), nodes=make_exchange(2))
+    bundle.story.active_leaf_id = "a1"
+    save_story_bundle(bundle, root=root)
+    return StorySession.load(
+        bundle.story.id,
+        config=Config(),
+        provider=MockChatProvider(list(replies) or ["Snow falls."]),
+        root=root,
+        learn_corrections=False,
+        on_saving=None if told is None else lambda _s, what, exc: told.append((what, exc)),
+    )
+
+
+def test_a_save_that_fails_is_told_to_the_window_and_raised_to_the_command_line(tmp_path, full):
+    told: list = []
+    watched, alone = _farm_session(tmp_path, told), _farm_session(tmp_path)
+    full.now = True
+    watched.story.title = "Doomsville in winter"
+    assert watched.save() is False
+    assert isinstance(watched.unsaved, OSError)
+    assert [what for what, _exc in told] == ["story"] and told[0][1] is watched.unsaved
+    alone.story.title = "Hellsville"
+    with pytest.raises(OSError):
+        alone.save()
+    full.now = False
+    assert watched.save() is True and watched.unsaved is None
+    assert told[1:] == [("story", None)]
+    assert load_story_bundle(watched.story.id, tmp_path).story.title == "Doomsville in winter"
+    assert watched.save() and len(told) == 2, "said once, not with every save"
+
+
+def test_a_turn_played_on_a_full_disk_is_whole_and_so_is_its_log(tmp_path, full):
+    """The author's turn is saved before it is sent, the request logged as it
+    goes and the reply as it comes: any one of them failing ended the turn."""
+    told: list = []
+    session = _farm_session(tmp_path, told, "She opens the door.")
+    full.now = True
+    list(session.send(TurnRequest(speaker_id=DIRECTOR_SPEAKER_ID, user_text="I knock.")))
+    assert session.nodes[-1].content == "She opens the door."
+    assert len(load_story_bundle(session.story.id, tmp_path).nodes) == 4
+    assert read_api_log(session.story.id, tmp_path) == []
+    full.now = False
+    # A call logged once there is room comes after those that waited.
+    session._log("aside_request", {"payload": {"model": "m"}})
+    kinds = [entry["kind"] for entry in read_api_log(session.story.id, tmp_path)]
+    assert kinds[:2] == ["request", "response"] and kinds[-1] == "aside_request"
+    assert session.save()
+    saved = load_story_bundle(session.story.id, tmp_path)
+    assert [node.content for node in saved.nodes[-2:]] == ["I knock.", "She opens the door."]
+    assert len(read_api_log(session.story.id, tmp_path)) == len(kinds)
+
+
+def test_a_new_story_that_couldnt_be_written_can_be_written_again(tmp_path, full):
+    """Whole: its pictures too, which had been let go of, and what else its
+    folder is to hold or none of it."""
+    bundle = StoryBundle(story=Story(title="Doomsville"))
+    bundle.pending_files = {"images/refs/john.png": b"\x89PNG"}
+    with pytest.raises(OSError):
+        save_new_story(bundle, tmp_path, also=_no_room)
+    assert not story_dir(bundle.story.id, tmp_path).exists()
+    save_new_story(bundle, tmp_path)
+    kept = story_dir(bundle.story.id, tmp_path) / "images" / "refs" / "john.png"
+    assert kept.read_bytes() == b"\x89PNG" and bundle.pending_files == {}
+
+
+def test_opening_pictures_a_full_disk_refuses_are_put_there_later_and_once(tmp_path, monkeypatch):
+    session = _farm_session(tmp_path, [])
+    for name in ("one", "two"):
+        session.pictures.write(f"images/refs/{name}.png", b"\x89PNG\r\n\x1a\n" + bytes(16))
+        session.story.setup.opening_pictures.append(OpeningPicture(file=f"images/refs/{name}.png"))
+    session.nodes[:] = [session.nodes[1].model_copy(update={"id": "o", "parent_id": None})]
+    session.story.active_leaf_id = "o"
+    folder = story_dir(session.story.id, tmp_path) / "images"
+    was = {path.name for path in folder.iterdir()}
+    with monkeypatch.context() as patched:
+        patched.setattr(DiskPictures, "add_images", lambda *_a: _no_room())
+        with pytest.raises(OSError):
+            session.show_opening_pictures()
+    assert {path.name for path in folder.iterdir()} == was, "no copies left behind"
+    assert session.show_opening_pictures()
+    assert len(session.pictures.images()) == 2
+    assert not session.show_opening_pictures()
+
+
+def test_a_command_the_disk_refuses_says_so(tmp_path, monkeypatch, full, capsys):
+    from sealedlore import cli
+
+    monkeypatch.setattr(cli, "no_core_dumps", lambda: None)
+    full.now = True
+    command = ["--data-dir", str(tmp_path), "configure", "--api-key", "sk-new-0004"]
+    assert cli.main(command) == 1
+    assert "couldn't be saved (the disk is full)" in capsys.readouterr().err

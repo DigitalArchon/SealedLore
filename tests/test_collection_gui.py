@@ -167,15 +167,22 @@ def test_a_save_that_fails_for_what_a_character_holds_says_so(app, window, monke
     # How deep a save goes before it gives up is Python's: 3,000 levels raised
     # RecursionError on 3.12 and was written on 3.14 (the lab). The save is
     # made to fail as each would, so the handler is what is tested.
-    for error in (RecursionError("maximum recursion depth exceeded"), ValueError("Circular")):
+    for error, why in (
+        (RecursionError("maximum recursion depth exceeded"), "nested too deep"),
+        (ValueError("Circular"), "Circular"),
+    ):
 
-        def failing(error=error):
+        def failing(*_args, error=error, **_kwargs):
             raise error
 
-        monkeypatch.setattr(session, "save", failing)
-        warned.clear()
-        assert window._save_collection() is False
-        assert warned and "couldn't be saved" in warned[0]
+        with monkeypatch.context() as patched:
+            patched.setattr("sealedlore.engine.session.save_story_bundle", failing)
+            assert window._save_collection() is False
+        # In a box the first time, and over the window for as long as it is so.
+        assert len(warned) == 1 and "couldn't be saved" in warned[0]
+        note = window.saving_banner.message.text()
+        assert "can't save your characters" in note and why in note
+    assert window._save_collection() and window.saving_banner.isHidden()
 
 
 def test_a_new_character_and_a_search_for_one(app, window, monkeypatch):
@@ -472,10 +479,10 @@ def test_a_deleted_cards_files_stay_while_the_folder_still_names_them(
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
     monkeypatch.setattr(window, "_warn_plain", lambda *a: None)
 
-    def full(*_args):
+    def full(*_args, **_kwargs):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(window._collection, "save", full)
+    monkeypatch.setattr("sealedlore.engine.session.save_story_bundle", full)
     window.collection_page.action_requested.emit("delete", elena.id)
     assert portrait.exists(), "the save failed: cast.json on disk still names it"
 
