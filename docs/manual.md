@@ -711,6 +711,23 @@ a newer version are used as far as this one understands them and aren't saved
 over: a change you make lasts until you quit, unless you save Settings and say
 to save over them.
 
+**When something can't be saved.** If the disk is full, or SealedLore isn't
+allowed to write in its folder, a note at the top of the window says what isn't
+saved and why, and stays for as long as that is so. You can go on writing: what
+you do is kept while SealedLore stays open. It tries again every 20 seconds
+(**Try again now** does it at once), and once there is room everything is saved
+and the note goes. Quitting, or leaving the story, asks first when something
+still isn't saved: **Cancel** goes back to it, **Retry** tries once more, and
+**Discard** leaves without it.
+
+**When your settings can't be opened.** If the settings file is there but can't
+be read as SealedLore starts (it belongs to another account, or another program
+holds it), a note says so, and SealedLore runs on its default settings, with no
+endpoint set up. Your settings file is left as it is: put right what the note
+says and start SealedLore again. Settings you change meanwhile last until you
+quit, unless you save Settings and say to replace the old ones, which are then
+kept beside the new file, renamed.
+
 **Searching every story.** The box at the top of the list searches everything:
 every message on every branch, the chapters, your Questions, the world, the
 opening and the cards. A story is listed if it has all the words, with the
