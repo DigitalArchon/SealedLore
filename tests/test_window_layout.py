@@ -135,6 +135,7 @@ def _same_line(a: QWidget, b: QWidget) -> bool:
 
 
 def test_the_docks_grow_with_the_window_until_a_separator_is_dragged(app, window: MainWindow):
+    needs_real_fonts()
     window.resize(1366, 768)
     settle(app)
     narrow = window.stories_dock.width()

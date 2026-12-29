@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -55,6 +56,7 @@ from tests.test_model_trouble import (  # noqa: E402
 )
 from tests.test_phone_ui import place, turned_on, window_with  # noqa: E402, F401
 from tests.test_tavern import png_card, v2  # noqa: E402
+from tests.test_ui_tidy import needs_real_fonts  # noqa: E402
 
 FLASH = "deepseek/v4.1-flash"
 
@@ -102,6 +104,7 @@ class Screen:
 def test_a_window_keeps_its_width_as_a_story_opens_and_closes(app, ferry, monkeypatch):
     """With larger text the centre held on to the width it had alone, and the
     panel beside the story pushed the window past the screen's edge."""
+    needs_real_fonts()
     monkeypatch.setattr(ferry, "screen", lambda: Screen())
     ferry.resize(1100, 800)
     ferry.show()
@@ -117,6 +120,7 @@ def test_a_window_keeps_its_width_as_a_story_opens_and_closes(app, ferry, monkey
 
 
 def test_the_stories_list_shown_beside_a_story_keeps_it_too(app, ferry, monkeypatch):
+    needs_real_fonts()
     monkeypatch.setattr(ferry, "screen", lambda: Screen())
     ferry.resize(1080, 800)
     ferry.show()
@@ -219,6 +223,7 @@ def test_a_list_is_asked_for_again_with_another_key(app, ferry):
 # --- pairing a phone ----------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="phone access is Linux only for now")
 def test_pair_pressed_again_shows_a_code_that_works(app, place, story):  # noqa: F811
     window = window_with(place, story, [])
     window.open_phone_devices()

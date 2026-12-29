@@ -293,6 +293,7 @@ def test_settings_says_under_every_key_where_it_goes(tmp_path: Path):
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
 
+    from sealedlore.gui.plain_text import breakable
     from sealedlore.gui.settings_dialog import SettingsDialog
 
     QApplication.instance() or QApplication([])
@@ -302,7 +303,8 @@ def test_settings_says_under_every_key_where_it_goes(tmp_path: Path):
     assert all(f"Saved in {keychain.where()}" in n.text() for n in dialog._key_notes)
 
     dialog.key_storage.setCurrentIndex(dialog.key_storage.findData("file"))
-    expected = f"Saved in plain text in {tmp_path / 'config.json'}."
+    # A long folder is given places to break in, or it would widen the dialog.
+    expected = breakable(f"Saved in plain text in {tmp_path / 'config.json'}.")
     assert all(n.text() == expected for n in dialog._key_notes)
     dialog._save()
     assert dialog.config.key_storage == "file"

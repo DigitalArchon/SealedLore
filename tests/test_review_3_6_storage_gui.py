@@ -27,7 +27,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 from sealedlore.engine.drafting import StoryDraft  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.gui.window_collection import SAVE_DELAY_MS  # noqa: E402
-from sealedlore.gui.window_phone import NO_TOR, SETTINGS_UNREAD  # noqa: E402
+from sealedlore.gui.window_phone import NO_TOR, NO_TOR_WINDOWS, SETTINGS_UNREAD  # noqa: E402
 from sealedlore.models.character import Character  # noqa: E402
 from sealedlore.models.config import Config, ProviderConfig  # noqa: E402
 from sealedlore.models.generation import ReasoningConfig  # noqa: E402
@@ -458,7 +458,9 @@ def test_a_long_word_in_a_file_never_widens_the_window(app, window, said):
     from sealedlore.models.summary import Summary
     from sealedlore.storage.repository import StoryBundle, save_story_bundle
     from tests.conftest import make_exchange
+    from tests.test_ui_tidy import needs_real_fonts
 
+    needs_real_fonts()
     john = Character(name=LONG, summary=LONG)
     nodes = make_exchange(4, speaker_id=john.id)
     nodes[2].meta.branch_name = LONG
@@ -576,7 +578,7 @@ def test_settings_that_cant_be_opened_are_said_and_left_as_they_are(app, tmp_pat
         window.show_collection(True)
         assert not banner.isHidden()
         window.show_collection(False)
-        assert window.start_phone_access() in (SETTINGS_UNREAD, NO_TOR)
+        assert window.start_phone_access() in (SETTINGS_UNREAD, NO_TOR, NO_TOR_WINDOWS)
         banner.dismiss_button.click()
         assert banner.isHidden()
     finally:
