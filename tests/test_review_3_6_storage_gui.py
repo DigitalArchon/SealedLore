@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import threading
 import zipfile
 from pathlib import Path
 
@@ -19,7 +21,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
-from sealedlore.storage import collection  # noqa: E402
+from sealedlore.storage import collection, disk  # noqa: E402
 from sealedlore.storage.paths import COLLECTION_ID  # noqa: E402
 from sealedlore.storage.repository import load_story_bundle, read_api_log  # noqa: E402
 
@@ -71,3 +73,152 @@ def test_characters_put_back_are_kept_whatever_their_log_holds(app, window, tmp_
     assert [entry["id"] for entry in read_api_log(COLLECTION_ID, window.root)] == ["l2"]
     assert window.collection_shown()
     assert said == []
+
+
+# --- S9: a plot file on a share, reached by a link in the home folder ---------------
+
+
+def _png() -> bytes:
+    from PySide6.QtGui import QImage
+
+    from sealedlore.gui.image_codec import encoded
+
+    image = QImage(4, 4, QImage.Format_RGB32)
+    image.fill(0x5A6B7C)
+    return encoded(image, "PNG")
+
+
+@pytest.fixture
+def share(tmp_path: Path, monkeypatch) -> Path:
+    """A folder said to be a network share; whatever looks at it on the
+    window's thread fails the test: once the share has gone, that look waits
+    as long as the system does."""
+    import builtins
+    import io
+
+    share = tmp_path / "mnt" / "nas"
+    share.mkdir(parents=True)
+    under = str(share.resolve())
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "NAS").symlink_to(share)
+    named = str(home / "NAS")
+    mounts = f"20 1 0:20 / / rw - ext4 /dev/sda1 rw\n21 1 0:21 / {under} rw - cifs //nas/s rw\n"
+    monkeypatch.setattr(disk, "_mount_table", lambda: mounts)
+
+    def guard(real, *, link_itself: bool = False):
+        def guarded(file=".", *args, **kwargs):
+            if isinstance(file, (str, os.PathLike)):
+                path = os.fspath(file)
+                there = path.startswith((under, named + "/")) or (path == named and not link_itself)
+                if there and threading.current_thread() is threading.main_thread():
+                    raise AssertionError(f"{path} looked at on the window's thread")
+            return real(file, *args, **kwargs)
+
+        return guarded
+
+    monkeypatch.setattr(io, "open", guard(io.open))
+    monkeypatch.setattr(builtins, "open", guard(builtins.open))
+    for name in ("open", "stat", "listdir", "scandir"):
+        monkeypatch.setattr(os, name, guard(getattr(os, name)))
+    for name in ("lstat", "readlink"):  # these look at the link, not what it names
+        monkeypatch.setattr(os, name, guard(getattr(os, name), link_itself=True))
+    return home / "NAS"
+
+
+def _on_the_share(share: Path, name: str, data: bytes) -> None:
+    """Written by a thread of its own, as only the window's is watched."""
+
+    def write() -> None:
+        path = share / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    writer.join()
+
+
+def _plot_file(*pictures: str) -> str:
+    lines = "\n".join(f"- picture: {picture}" for picture in pictures)
+    return f"""---
+title: Doomsville
+---
+
+# World
+
+Winter, years after the end.
+
+# Characters
+
+## John Smith
+
+- role: player
+{lines}
+
+He keeps the farm.
+"""
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="Linux's mount table")
+
+
+@posix_only
+def test_a_plot_files_pictures_on_a_share_come_without_the_window_looking(
+    app, window, share, tmp_path, monkeypatch
+):
+    _on_the_share(share, "john.png", _png())
+    _on_the_share(share, "notes.png", b"not a picture")
+    (tmp_path / "secret.png").write_bytes(_png())
+    writer = threading.Thread(
+        target=lambda: (share / "out.png").symlink_to(tmp_path / "secret.png")
+    )
+    writer.start()
+    writer.join()
+    text = _plot_file("john.png", "notes.png", "none.png", "out.png")
+    _on_the_share(share, "Doomsville.md", text.encode("utf-8"))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: QMessageBox.Yes)
+    parsed = window._read_plot_file(share / "Doomsville.md")
+    john = parsed.scenario.cast[0]
+    assert [Path(ref.file).suffix for ref in john.reference_images] == [".png"]
+    assert len(parsed.scenario.reference_files) == 1
+    notes = {problem.line: problem.message for problem in parsed.problems}
+    said_of = [notes[line] for line in sorted(notes)]
+    assert len(said_of) == 3, said_of
+    assert "isn't a picture" in said_of[0]
+    assert "no such file" in said_of[1]
+    assert "outside the plot file's folder" in said_of[2]
+
+
+@posix_only
+def test_a_share_that_has_gone_is_waited_for_once_not_once_a_picture(
+    app, window, share, monkeypatch
+):
+    from sealedlore.engine.plot_md import parse_plot_markdown
+    from sealedlore.gui.ref_images import load_plot_pictures
+
+    asked: list[str] = []
+
+    def gone(path, **_kwargs):
+        asked.append(Path(path).name)
+        raise disk.ShareGone(path)
+
+    monkeypatch.setattr(disk, "read_bytes", gone)
+    parsed = parse_plot_markdown(_plot_file("a.png", "b.png", "c.png"), fallback_title="x")
+    problems = load_plot_pictures(parsed, share)
+    assert asked == ["a.png"]
+    assert len(problems) == 3
+    assert all("network share" in problem.message for problem in problems)
+
+
+@posix_only
+def test_a_picture_linked_from_this_computer_to_a_share_is_outside_its_folder(share, tmp_path):
+    from sealedlore.gui.ref_images import inside
+
+    plots = tmp_path / "plots"
+    plots.mkdir()
+    (plots / "john.png").symlink_to(share / "john.png")
+    assert inside(plots, "john.png") is None
+    assert inside(share, "pictures/john.png") == share / "pictures" / "john.png"
+    assert inside(share, "../john.png") is None
+    assert inside(share, "/etc/john.png") is None

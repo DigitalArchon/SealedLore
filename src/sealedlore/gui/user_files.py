@@ -31,12 +31,13 @@ from PySide6.QtWidgets import QApplication, QProgressDialog, QWidget
 
 from sealedlore import threads
 from sealedlore.storage import disk
-from sealedlore.storage.disk import Cancelled, ShareGone
+from sealedlore.storage.disk import Cancelled, Outside, ShareGone
 from sealedlore.threads import BackgroundThread
 
 __all__ = [
     "Cancelled",
     "Folder",
+    "Outside",
     "ShareGone",
     "Waiting",
     "chosen_bytes",
@@ -162,17 +163,23 @@ def off_the_window(
 
 
 def read_bytes(
-    path: str | Path, *, limit: int | None = None, parent: QWidget | None = None
+    path: str | Path,
+    *,
+    limit: int | None = None,
+    parent: QWidget | None = None,
+    within: str | Path | None = None,
 ) -> bytes:
-    """The file's bytes (`limit`: refused past this many). On a network
-    share, off the window's thread (`off_the_window`): raises ShareGone when
-    the share doesn't answer, Cancelled on Cancel, OSError otherwise."""
+    """The file's bytes (`limit`: refused past this many; `within`: on a
+    share, refused (Outside) when a link leads it out of this folder). On a
+    network share, off the window's thread (`off_the_window`): raises
+    ShareGone when the share doesn't answer, Cancelled on Cancel, OSError
+    otherwise."""
     if not disk.remote(path):
         return disk.read_bytes(path, limit=limit)
     name = Path(path).name
     return off_the_window(
         f"Reading {name} from the network share…",
-        lambda cancel: disk.read_bytes(path, cancel=cancel, limit=limit),
+        lambda cancel: disk.read_bytes(path, cancel=cancel, limit=limit, within=within),
         parent=parent,
     )
 

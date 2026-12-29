@@ -20,8 +20,10 @@ upright, and one that is scaled is stored upright.
 from __future__ import annotations
 
 import base64
+import errno
+import os
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QImageReader, QKeySequence, QPixmap, QShortcut
@@ -285,13 +287,53 @@ def store_reference(data: bytes, suffix: str, store: PictureStore, caption: str 
 
 def inside(folder: Path, relative: str) -> Path | None:
     """`relative` under `folder`, or None if it leads out of it (by `..`, an
-    absolute path, or a link): a plot file may be someone else's."""
+    absolute path, or a link): a plot file may be someone else's. In a
+    folder on a network share it is told by its words alone, as the share
+    mustn't be looked at on the window's thread: a link there is found by
+    what reads the file (storage/disk.py `read_bytes`, `within`)."""
+    named = PurePath(relative)
+    if user_files.remote(folder):
+        within = named.parts and not named.anchor and ".." not in named.parts
+        return folder / named if within else None
+    if user_files.remote(folder / named):
+        return None  # from a folder on this computer, a link leads it out to the share
     try:
         base = folder.resolve()
         target = (base / relative).resolve()
     except (OSError, RuntimeError):
         return None
     return target if target.is_relative_to(base) and target != base else None
+
+
+_NO_SUCH_PICTURE = "there is no such file beside the plot file"
+
+
+class _GivenUp(ValueError):
+    """The share a plot file's pictures are on doesn't answer, or Cancel was
+    pressed: the rest there aren't tried."""
+
+
+def _picture_on_a_share(source: Path, folder: Path) -> tuple[bytes, str]:
+    """A plot file's picture on a network share, as `picture_bytes` gives
+    one. Nothing of the share is looked at on the window's thread, not even
+    whether the file is there: what reads it says so, and whether a link
+    leads it out of the plot file's folder."""
+    try:
+        data = user_files.read_bytes(source, limit=PICTURE_FILE_MOST, within=folder)
+    except user_files.Cancelled as exc:
+        raise _GivenUp("it wasn't read, as Cancel was pressed") from exc
+    except user_files.ShareGone as exc:
+        raise _GivenUp(str(exc)) from exc
+    except user_files.Outside as exc:
+        raise ValueError("it leads outside the plot file's folder") from exc
+    except OSError as exc:
+        if str(exc) == os.strerror(errno.ENOENT):
+            raise ValueError(_NO_SUCH_PICTURE) from exc
+        raise ValueError(f"it couldn't be read ({exc})") from exc
+    image = image_of(data)
+    if image.isNull():
+        raise ValueError(f"{source.name} isn't a picture this app can read")
+    return _prepared(image, data, source.suffix)
 
 
 def load_plot_pictures(parsed: ParsedPlotFile, folder: Path) -> list[PlotProblem]:
@@ -303,12 +345,16 @@ def load_plot_pictures(parsed: ParsedPlotFile, folder: Path) -> list[PlotProblem
     and its bytes ride in the scenario to be written with the new story. The
     front matter's `background:` is read the same way and becomes the
     picture behind the transcript. One that is missing or unreadable is left
-    out and returned as a note: it never stops the import.
+    out and returned as a note: it never stops the import. On a network
+    share each is read off the window's thread (`_picture_on_a_share`); once
+    the share doesn't answer, or Cancel is pressed, the rest there are left
+    out too, never waited for one by one.
     """
     scenario = parsed.scenario
     owners = {c.id: c for c in [*scenario.cast, *scenario.supporting]}
     owners.update({entry.id: entry for entry in scenario.lore})
     problems: list[PlotProblem] = []
+    given_up: ValueError | None = None
     for picture in parsed.pictures:
         owner = owners.get(picture.owner_id)
         source = inside(folder, picture.source)
@@ -318,10 +364,17 @@ def load_plot_pictures(parsed: ParsedPlotFile, folder: Path) -> list[PlotProblem
         try:
             if source is None:
                 raise ValueError("it leads outside the plot file's folder")
-            if not source.is_file():
-                raise ValueError("there is no such file beside the plot file")
-            data, suffix = picture_bytes(source)
+            if user_files.remote(source):
+                if given_up is not None:
+                    raise given_up
+                data, suffix = _picture_on_a_share(source, folder)
+            else:
+                if not source.is_file():
+                    raise ValueError(_NO_SUCH_PICTURE)
+                data, suffix = picture_bytes(source)
         except (OSError, ValueError) as exc:
+            if isinstance(exc, _GivenUp):
+                given_up = exc
             problems.append(
                 PlotProblem(
                     picture.line,

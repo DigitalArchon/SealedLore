@@ -6,11 +6,12 @@ whether a file is there waits until it does, and in the app's own process
 nothing can end that wait, not even quitting. So which mount a path is on is
 read from what the system answers itself, never from the share (`remote`:
 /proc/self/mountinfo on Linux; on Windows a UNC path or a mapped network
-drive), and a path on a network share (SMB, NFS, or FUSE: gvfs, sshfs,
-rclone, kio-fuse) is read, written or looked at by a Python of its own
-(`_child`), which is ended if it says nothing for SHARE_SECONDS (a share that
-is there answers in a fraction of a second) or if the caller is cancelled
-(`cancel`), and is then given END_SECONDS to go and not waited for after.
+drive; a link on this computer that leads to one is followed to it), and a
+path on a network share (SMB, NFS, or FUSE: gvfs, sshfs, rclone, kio-fuse) is
+read, written or looked at by a Python of its own (`_child`), which is ended
+if it says nothing for SHARE_SECONDS (a share that is there answers in a
+fraction of a second) or if the caller is cancelled (`cancel`), and is then
+given END_SECONDS to go and not waited for after.
 A path on this computer's own disks is read and written as it always was.
 (DA Media Browser's core/disk.py and core/procs.py, Nov 2026.)
 """
@@ -23,9 +24,10 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 from typing import BinaryIO
 
 from sealedlore.no_telemetry import child_environment
@@ -95,6 +97,12 @@ try:
         out.write(json.dumps(found).encode())
     elif op == "read":
         most = int(sys.argv[3])
+        if len(sys.argv) > 4:
+            # Only a file in this folder: a link in it may lead anywhere.
+            base = os.path.normcase(os.path.realpath(sys.argv[4]))
+            real = os.path.normcase(os.path.realpath(path))
+            if not real.startswith(base.rstrip(os.sep) + os.sep):
+                sys.exit(6)
         try:
             f = open(path, "rb")
         except FileNotFoundError as missing:
@@ -189,6 +197,10 @@ class ShareGone(OSError):
         )
 
 
+class Outside(OSError):
+    """A link leads the file out of the folder it was to be read from."""
+
+
 class Cancelled(Exception):
     """The caller gave up (Cancel) before the share answered."""
 
@@ -223,6 +235,8 @@ def _remote_on_windows(path: str) -> bool:
     import ntpath  # noqa: PLC0415 - Windows' own rules, wherever this is asked
 
     full = os.path.abspath(path) if sys.platform == "win32" else ntpath.normpath(path)
+    if full.startswith("\\\\?\\") and full[5:6] == ":":
+        full = full[4:]  # "\\\\?\\Z:\\…", as a link's target is given: a drive's path
     if full.startswith(("\\\\", "//")) and not full.startswith(("\\\\?\\", "\\\\.\\")):
         return True
     if full.upper().startswith("\\\\?\\UNC\\"):
@@ -260,21 +274,81 @@ def _mount_table() -> str | None:
 
 
 def remote(path: str | os.PathLike[str], mountinfo: str | None = None) -> bool:
-    """Whether `path` is on a network share (or a FUSE one): by the mount it
-    is under, read from the system's own table, never from the disk."""
+    """Whether `path` is on a network share (or a FUSE one), itself or
+    through a link: by the mount it is under, read from the system's own
+    table, never from the share."""
     if sys.platform == "win32":
-        return _remote_on_windows(str(path))
+        if _remote_on_windows(str(path)):
+            return True
+        # Windows takes ".." away by the words alone, before any link.
+        return _leads_away(os.path.abspath(path), _remote_on_windows)
     if mountinfo is None:
         mountinfo = _mount_table()
         if mountinfo is None:
             return False
-    full = os.path.normpath(os.path.abspath(str(path)))
-    best, kind = "", ""
-    for point, fstype in _mounts(mountinfo):
-        if (full == point or full.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
-            best, kind = point, fstype
-    family = kind.split(".", 1)[0]
-    return kind != "fuseblk" and (kind in _REMOTE or family in _REMOTE)
+    mounts = _mounts(mountinfo)
+
+    def away(full: str) -> bool:
+        best, kind = "", ""
+        for point, fstype in mounts:
+            if len(point) >= len(best) and (
+                full == point or full.startswith(point.rstrip("/") + "/")
+            ):
+                best, kind = point, fstype
+        family = kind.split(".", 1)[0]
+        return kind != "fuseblk" and (kind in _REMOTE or family in _REMOTE)
+
+    return _leads_away(str(path), away)
+
+
+# As many links as the system itself follows in one path.
+_LINKS_MOST = 40
+
+
+def _leads_away(
+    path: str,
+    away: Callable[[str], bool],
+    readlink: Callable[[str], str] = os.readlink,
+    names: ModuleType = os.path,
+) -> bool:
+    """Whether `path` is under a place `away` names (a network mount), the
+    links in it followed: "~/NAS" is often a link to one, and by its own name
+    it is in the home folder. Followed a part at a time and `away` asked of
+    each before its link is read, so nothing under such a place is ever
+    looked at: only links on this computer's own disks are. `names`: how
+    paths are written (Windows' own, wherever this is tested)."""
+    drive, rest = names.splitdrive(path if names.isabs(path) else names.abspath(path))
+    here, parts = drive + names.sep, _parts(rest, names)
+    links = 0
+    while True:
+        if away(here):
+            return True
+        if not parts:
+            return False
+        part = parts.pop(0)
+        if part == names.pardir:
+            here = names.dirname(here)  # no link in it: they are followed already
+            continue
+        step = names.join(here, part)
+        if away(step):
+            return True
+        try:
+            target = readlink(step)
+        except (OSError, ValueError):
+            here = step  # no link, or nothing there
+            continue
+        links += 1
+        if links > _LINKS_MOST:
+            return False  # a loop: it leads nowhere
+        drive, rest = names.splitdrive(target)
+        if drive or rest.startswith(("/", names.sep)):
+            here = (drive or names.splitdrive(here)[0]) + names.sep
+        parts = _parts(rest, names) + parts
+
+
+def _parts(path: str, names: ModuleType) -> list[str]:
+    plain = path.replace(names.altsep, names.sep) if names.altsep else path
+    return [part for part in plain.split(names.sep) if part and part != names.curdir]
 
 
 def _environment() -> dict[str, str]:
@@ -404,6 +478,8 @@ def _child(
             raise unread[0]
         if proc.returncode == 3:
             raise OSError(f"{Path(path).name} is larger than any file of its kind")
+        if proc.returncode == 6:
+            raise Outside(f"{Path(path).name} is a link that leads out of its folder")
         if proc.returncode == _GONE:
             raise ShareGone(path, said=True)
         raise OSError(said or f"{Path(path).name} couldn't be reached")
@@ -455,15 +531,20 @@ def read_bytes(
     *,
     cancel: threading.Event | None = None,
     limit: int | None = None,
+    within: str | os.PathLike[str] | None = None,
 ) -> bytes:
     """The file's bytes; one on a network share read by a Python of its own
-    (see the module's note). `limit`: refused (OSError) past this many bytes."""
+    (see the module's note). `limit`: refused (OSError) past this many bytes.
+    `within`: one on a share is read only if it is in this folder once its
+    links are followed (Outside), which that Python looks at; one on this
+    computer the caller has looked at itself."""
     if not remote(path):
         data = Path(path).read_bytes()
         if limit is not None and len(data) > limit:
             raise OSError(f"{Path(path).name} is larger than any file of its kind")
         return data
-    return _child("read", path, str(-1 if limit is None else limit), cancel=cancel)
+    only = () if within is None else (str(within),)
+    return _child("read", path, str(-1 if limit is None else limit), *only, cancel=cancel)
 
 
 def write_bytes(

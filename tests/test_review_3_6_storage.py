@@ -6,6 +6,8 @@ Doomsville's."""
 from __future__ import annotations
 
 import json
+import ntpath
+import os
 import subprocess
 import sys
 import time
@@ -293,3 +295,96 @@ def test_a_key_is_in_the_file_or_the_keychain_at_every_step_of_a_save(tmp_path, 
         config.key_storage = storage
         save_config(config, tmp_path)
     assert len(seen) >= 10 and all(seen)
+
+
+# --- S9: a link to a network share --------------------------------------------------
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="Linux's mount table")
+
+
+def _mounted(*points: tuple[str, str]) -> str:
+    return "".join(
+        f"{number} 1 0:{number} / {point} rw - {kind} source rw\n"
+        for number, (point, kind) in enumerate([("/", "ext4"), *points], start=20)
+    )
+
+
+@posix_only
+def test_a_link_to_a_share_is_on_the_share(tmp_path, monkeypatch):
+    """~/NAS, a link to where the share is mounted, was taken for a folder on
+    this computer: read and written on the window's thread."""
+    share, home = tmp_path / "mnt" / "nas", tmp_path / "home"
+    (share / "stories").mkdir(parents=True)
+    home.mkdir()
+    (home / "NAS").symlink_to(share)
+    (home / "Stories").symlink_to("NAS/stories")  # a link to one through a link
+    (home / "own").mkdir()
+    (home / "Mine").symlink_to("own")
+    (home / "loop").symlink_to("loop")
+    mounts = _mounted((str(share), "cifs"))
+    asked: list[str] = []
+    read = os.readlink
+    looked = [os.stat, os.lstat, os.scandir, os.listdir, os.access]
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("nothing is looked at but links")
+
+    def follow(path):
+        asked.append(str(path))
+        return read(path)
+
+    monkeypatch.setattr(disk._leads_away, "__defaults__", (follow, os.path))
+    with monkeypatch.context() as only_links:
+        for look in looked:
+            only_links.setattr(os, look.__name__, refuse)
+        for inside in (
+            "NAS/farm.json",
+            "Stories/farm.json",
+            "NAS",
+            "Mine/../NAS/x",
+            "Stories/../x",
+        ):
+            assert disk.remote(home / inside, mounts), inside
+        for outside in ("own/farm.json", "Mine/farm.json", "none/farm.json", "loop/x", ""):
+            assert not disk.remote(home / outside, mounts), outside
+    assert not [path for path in asked if path.startswith(str(share))], "the share is never asked"
+
+
+def test_a_link_to_a_share_on_windows_is_on_the_share():
+    links = {
+        "C:\\Users\\ann\\NAS": "\\\\?\\UNC\\nas\\share",
+        "C:\\Users\\ann\\Mapped": "\\\\?\\Z:\\stories",
+        "C:\\Users\\ann\\Mine": "\\\\?\\C:\\Users\\ann\\own",
+        "C:\\Users\\ann\\Near": "..\\ann\\Mapped",
+    }
+
+    def readlink(path: str) -> str:
+        if path not in links:
+            raise OSError(4390, "The file or directory is not a reparse point")
+        return links[path]
+
+    def away(path: str) -> bool:
+        return disk._remote_on_windows(path) or path.upper().startswith(("Z:", "\\\\?\\Z:"))
+
+    def leads_away(path: str) -> bool:
+        return disk._leads_away(path, away, readlink, ntpath)
+
+    for inside in ("NAS\\farm.json", "Mapped\\farm.json", "Near\\farm.json", "NAS"):
+        assert leads_away("C:\\Users\\ann\\" + inside), inside
+    for outside in ("own\\farm.json", "Mine\\farm.json", "farm.json"):
+        assert not leads_away("C:\\Users\\ann\\" + outside), outside
+
+
+@posix_only
+def test_a_file_on_a_share_is_read_only_from_the_folder_it_is_said_to_be_in(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk, "remote", lambda *_a, **_k: True)
+    plots = tmp_path / "plots"
+    (plots / "pictures").mkdir(parents=True)
+    (plots / "pictures" / "ann.png").write_bytes(b"ann")
+    (tmp_path / "private.png").write_bytes(b"private")
+    (plots / "pictures" / "out.png").symlink_to(tmp_path / "private.png")
+    (plots / "pictures" / "same.png").symlink_to("ann.png")
+    for name in ("ann.png", "same.png"):
+        assert disk.read_bytes(plots / "pictures" / name, within=plots) == b"ann"
+    with pytest.raises(disk.Outside):
+        disk.read_bytes(plots / "pictures" / "out.png", within=plots)

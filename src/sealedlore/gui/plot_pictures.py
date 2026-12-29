@@ -127,7 +127,7 @@ def _copy_pictures(pictures: Iterable[PictureDoc], old: Path, new: Path, cancel=
             # Each look and copy by a Python of storage/disk.py's own.
             try:
                 if not disk.is_file(target, disk.SHARE_SECONDS):
-                    data = disk.read_bytes(source, cancel=cancel)
+                    data = disk.read_bytes(source, cancel=cancel, within=old)
                     disk.write_bytes(target, data, cancel=cancel)
             except OSError:
                 failed.append(picture.file)
@@ -318,13 +318,13 @@ class PlotPictureStrip(QWidget):
         self._pictures, self._owner = pictures, owner
         self.list.clear()
         folder = self._folder()
-        # A plot file on a network share: its pictures aren't looked at or
-        # read here, on the window's thread, each time an item is chosen (a
-        # share that had gone froze the editor); they are named, and read
-        # off it when a story is made of the file.
-        away = folder is not None and disk.remote(folder)
         for index, picture in enumerate(pictures or []):
             path = inside(folder, picture.file) if folder is not None else None
+            # A plot file on a network share: its pictures aren't looked at or
+            # read here, on the window's thread, each time an item is chosen (a
+            # share that had gone froze the editor); they are named, and read
+            # off it when a story is made of the file.
+            away = path is not None and disk.remote(path)
             missing = path is None or (not away and not path.is_file())
             label = picture.caption or Path(picture.file).name
             if self._labels and (picture.look.strip() or picture.expression.strip()):
