@@ -1255,7 +1255,11 @@ class PrivateWindow:
         """What was typed in the box during the private scene just ended goes
         with it: kept, the next Send took it to the story's model, and from a
         memory-only scene a story opened again put it back (the leak rule). A
-        draft from before the scene, left as it was, stays."""
+        draft from before the scene, left as it was, stays. So do the choices
+        offered over the box: written by the scene's model from the scene,
+        they stayed there after it, and a click and Send took its words to
+        the story's model and, from a memory-only scene, to the disk."""
+        self.composer.choices.clear()
         before, self._draft_at_scene = self._draft_at_scene, None
         if before is not None and self.composer.draft() == before:
             return

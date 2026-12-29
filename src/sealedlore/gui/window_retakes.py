@@ -57,6 +57,12 @@ SUGGESTING = {
 }
 
 
+def _scene_open(session) -> str | None:
+    """The private scene open in `session` now, by its id."""
+    span = session.open_span
+    return span.id if span is not None else None
+
+
 class RetakesWindow:
     def _ask_note(self, **words: str) -> str | None:
         """The author's words from the note dialog, or None when they
@@ -268,10 +274,19 @@ class RetakesWindow:
         if session is None or self._busy or session.tee_block:
             return
         leaf = session.story.active_leaf_id
+        scene = _scene_open(session)
         session.provider = self._current_provider()
 
         def show(options: list[str] | None) -> None:
-            if options and self.session is session and session.story.active_leaf_id == leaf:
+            # Asked in a private scene, they are its model's words about it:
+            # shown only while that scene is open. (One ended with no summary
+            # leaves the story on the same message, so that alone didn't tell.)
+            if (
+                options
+                and self.session is session
+                and session.story.active_leaf_id == leaf
+                and _scene_open(session) == scene
+            ):
                 self.composer.choices.set_choices(options)
 
         self._start_suggesting(show, dialog=False, background=True)
