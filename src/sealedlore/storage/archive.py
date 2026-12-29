@@ -48,7 +48,12 @@ from sealedlore.storage.formats import STORY_FORMAT
 from sealedlore.storage.image_meta import stripped_or_same
 from sealedlore.storage.images import IMAGES_FILE, RECORD_FILES, VIDEOS_FILE, is_story_file
 from sealedlore.storage.paths import is_safe_story_id, story_dir
-from sealedlore.storage.repository import StoryBundle, append_api_log, save_story_bundle
+from sealedlore.storage.repository import (
+    StoryBundle,
+    append_api_log,
+    mend_messages,
+    save_story_bundle,
+)
 
 ARCHIVE_FORMAT = "sealedlore-archive"
 ARCHIVE_VERSION = 2
@@ -310,6 +315,9 @@ def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, lis
             for error in exc.errors()[:3]
         )
         raise ArchiveError(f"{name} has invalid content — {problems}") from exc
+    # Mended here as well as when a story is opened: a memory-only chat goes
+    # from its backup straight into the window.
+    mend_messages(bundle.nodes, bundle.notices)
     raw_log = data.get("api_log")
     api_log = [e for e in raw_log if isinstance(e, dict)] if isinstance(raw_log, list) else []
     return bundle, api_log

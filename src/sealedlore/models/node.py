@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.plot import Chronicle, Direction
@@ -33,6 +33,13 @@ DIRECTOR_SPEAKER_ID = "__director__"
 CHAT_USER_ID = "__user__"
 
 
+# As many tokens, and as many dollars, as one call can have taken: the same
+# as is taken from an endpoint (providers/base.py `stated_count`,
+# `stated_cost`).
+TOKENS_MOST = 1_000_000_000
+COST_MOST = 1_000_000.0
+
+
 class Usage(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -46,6 +53,25 @@ class Usage(BaseModel):
     # included model reports 0 and is free, not unpriced. Estimating it from
     # listed prices showed GLM 5.3 turns at ~1¢ on a flat-fee plan.
     cost_reported: bool = False
+
+    # A saved number no call can have is read as none: a story file may be
+    # someone else's, and one of hundreds of digits stopped every message of
+    # its story from being shown.
+    @field_validator(
+        "prompt_tokens",
+        "completion_tokens",
+        "cache_creation_tokens",
+        "cache_read_tokens",
+        mode="before",
+    )
+    @classmethod
+    def _a_count(cls, value: object) -> object:
+        return 0 if isinstance(value, (int, float)) and not 0 <= value <= TOKENS_MOST else value
+
+    @field_validator("cost", mode="before")
+    @classmethod
+    def _a_charge(cls, value: object) -> object:
+        return 0.0 if isinstance(value, (int, float)) and not 0 <= value <= COST_MOST else value
 
 
 class Roll(BaseModel):

@@ -2521,8 +2521,8 @@ class MainWindow(
         # A notice still showing is about the story left ("Scene: …" over a
         # chat just opened, a playtest of Oct 29 2026).
         self.statusBar().clearMessage()
-        for notice in self.session.bundle.notices:
-            self.statusBar().showMessage(notice, 20000)
+        if notices := self.session.bundle.notices:
+            self.statusBar().showMessage(" ".join(notices), 20000)
         # Length and outcome stick from turn to turn, but not from one story
         # to the next: this story's defaults are its own.
         self.composer.reset_turn_shape()
@@ -3424,9 +3424,10 @@ class MainWindow(
                 if where == "memory":
                     files, bundle.pending_files = bundle.pending_files, {}
                     self.open_memory_chat(bundle, files=files, log=api_log)
-                    self.statusBar().showMessage(
-                        f"Opened {bundle.story.title} in memory only", 6000
+                    said = " ".join(
+                        [f"Opened {bundle.story.title} in memory only.", *bundle.notices]
                     )
+                    self.statusBar().showMessage(said, 20000 if bundle.notices else 6000)
                     return
             elif not self._leave_for_new():
                 return
@@ -3439,7 +3440,8 @@ class MainWindow(
             return
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)
-        self.statusBar().showMessage(f"Imported {bundle.story.title}", 6000)
+        said = " ".join([f"Imported {bundle.story.title}.", *bundle.notices])
+        self.statusBar().showMessage(said, 20000 if bundle.notices else 6000)
 
     def _ask_memory_import(self, title: str) -> str | None:
         """ "memory", "disk", or None to cancel: where a memory-only chat's

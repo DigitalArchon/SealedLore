@@ -94,6 +94,43 @@ def _whole(index: Mapping[str, Node]) -> set[str]:
     return {node_id for node_id, whole in settled.items() if whole}
 
 
+def mend(nodes: Sequence[Node]) -> int:
+    """Make every message one that can be shown, and say how many began a
+    line of their own for it: none in a story SealedLore wrote, but a file
+    edited by hand, or made by something else, can name a parent it doesn't
+    hold, or messages that follow each other in a circle, and then no message
+    of its story could be shown at all. Such a message becomes a first
+    message, with whatever follows it. What each lists as following it is put
+    right too: `parent_id` says where a message belongs."""
+    index = index_nodes(nodes)
+    cut = 0
+    settled: set[str] = set()
+    for start in index.values():
+        line: set[str] = set()
+        node = start
+        while node.id not in settled:
+            line.add(node.id)
+            if node.parent_id is None:
+                break
+            parent = index.get(node.parent_id)
+            if parent is None or parent.id in line:
+                node.parent_id = None
+                cut += 1
+                break
+            node = parent
+        settled |= line
+    following: dict[str, list[str]] = {}
+    for node in index.values():
+        if node.parent_id is not None:
+            following.setdefault(node.parent_id, []).append(node.id)
+    for node in index.values():
+        children = [c for c in node.children if c not in index or index[c].parent_id == node.id]
+        children = list(dict.fromkeys([*children, *following.get(node.id, ())]))
+        if children != node.children:
+            node.children = children
+    return cut
+
+
 def standing_leaf(
     nodes: Sequence[Node], leaf_id: str | None, *, earlier: Sequence[Node] = ()
 ) -> str | None:

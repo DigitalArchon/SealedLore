@@ -69,7 +69,7 @@ from sealedlore.storage.paths import (
 )
 from sealedlore.storage.record_files import write_record, write_records
 from sealedlore.threads import let_go_here
-from sealedlore.tree import standing_leaf
+from sealedlore.tree import mend, standing_leaf
 
 
 class StoryBundle(BaseModel):
@@ -811,6 +811,7 @@ def load_story_bundle(
                 "came from is left as it was."
             )
         story.id = story_id
+    mend_messages(nodes, notices)
     _repair_leaf(story, nodes, directory, notices)
 
     return StoryBundle(
@@ -877,6 +878,19 @@ def _take_away(path: Path) -> str:
     except OSError:
         return ""
     return f", and is kept as {aside.name}"
+
+
+def mend_messages(nodes: list[Node], notices: list[str]) -> None:
+    """Messages that follow none the file holds are shown all the same, each
+    beginning a line of its own (`tree.mend`), and the author is told."""
+    if cut := mend(nodes):
+        notices.append(
+            "A message of this story follows one that isn't in its file: it begins a line of "
+            "its own, under Branch above the story."
+            if cut == 1
+            else f"{cut} messages of this story follow ones that aren't in its file: each "
+            "begins a line of its own, under Branch above the story."
+        )
 
 
 def _repair_leaf(story: Story, nodes: list[Node], directory: Path, notices: list[str]) -> None:

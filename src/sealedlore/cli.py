@@ -425,6 +425,8 @@ def cmd_import(args: argparse.Namespace) -> int:
         print(exc, file=sys.stderr)
         return 1
     print(f"Imported {bundle.story.title!r}\n  id: {bundle.story.id}")
+    for notice in bundle.notices:
+        print(f"  {notice}")
     return 0
 
 

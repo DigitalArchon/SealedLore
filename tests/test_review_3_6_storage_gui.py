@@ -349,3 +349,37 @@ def test_an_ordinary_picture_fills_a_space_as_it_did(app, shape, space):
     top = min((scaled.height() - height) // 6, scaled.height() - height)
     before = scaled.copy(left, top, width, height)
     assert cover(picture, width, height).toImage() == before.toImage()
+
+
+# --- S11: a story backup whose messages don't hold together --------------------------
+
+
+@pytest.mark.parametrize("keep", ["disk", "memory"])
+def test_a_backup_whose_messages_dont_hold_together_opens_with_them_shown(
+    app, window, said, tmp_path, monkeypatch, keep
+):
+    from sealedlore.models.story import Story
+    from sealedlore.storage.archive import archive_data
+    from sealedlore.storage.repository import StoryBundle
+    from tests.conftest import make_exchange
+
+    nodes = make_exchange(3)
+    story = Story(title="Doomsville", active_leaf_id=nodes[-1].id)
+    if keep == "memory":
+        story.mode, story.chat_keep = "chat", "memory"
+        monkeypatch.setattr(window, "_ask_memory_import", lambda _title: "memory")
+    data = archive_data(StoryBundle(story=story, nodes=nodes), [], {})
+    data["nodes"][2]["parent_id"] = "nobody"
+    data["nodes"][3]["meta"]["usage"] |= {"prompt_tokens": 3, "cache_read_tokens": 10**400}
+    path = tmp_path / "doomsville.sealedlore-archive.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    window.show()
+    window._import_archive(path)
+    app.processEvents()
+    assert said == []
+    assert "isn't in its file" in window.statusBar().currentMessage()
+    shown = [text for _id, text in window.transcript.searchable_texts]
+    assert shown == [node.content for node in nodes[2:]]
+    assert window.branch_bar.isVisible(), "the messages before it are a branch away"
+    assert len(window.session.branch_list()) == 2
+    monkeypatch.setattr(window, "_private_may_close", lambda *_a, **_k: True)

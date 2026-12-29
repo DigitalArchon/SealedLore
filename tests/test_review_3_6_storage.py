@@ -15,19 +15,30 @@ from pathlib import Path
 
 import pytest
 
+from sealedlore import tree
+from sealedlore.engine.branches import branches
 from sealedlore.engine.usage import usage_report
+from sealedlore.models import node as node_model
 from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.node import Node, Usage
+from sealedlore.models.story import Story
+from sealedlore.providers import base
 from sealedlore.storage import atomic, collection, disk, keychain
+from sealedlore.storage.archive import archive_data, read_archive
 from sealedlore.storage.collection_backup import new_log_entries, open_backup, write_backup
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import DiskPictures
 from sealedlore.storage.repository import (
+    StoryBundle,
     append_api_log,
     iter_api_log,
     load_config,
+    load_story_bundle,
     read_api_log,
     save_config,
+    save_story_bundle,
 )
+from tests.conftest import make_exchange
 
 # --- S5: a log line cut short inside a character ------------------------------------
 
@@ -388,3 +399,107 @@ def test_a_file_on_a_share_is_read_only_from_the_folder_it_is_said_to_be_in(tmp_
         assert disk.read_bytes(plots / "pictures" / name, within=plots) == b"ann"
     with pytest.raises(disk.Outside):
         disk.read_bytes(plots / "pictures" / "out.png", within=plots)
+
+
+# --- S11: a story file whose messages don't hold together ----------------------------
+
+
+def _doomsville(count: int = 4) -> StoryBundle:
+    nodes = make_exchange(count)
+    story = Story(title="Doomsville", active_leaf_id=nodes[-1].id)
+    return StoryBundle(story=story, nodes=nodes)
+
+
+def _shown(bundle: StoryBundle) -> set[str]:
+    """Every message some branch shows, whichever is read."""
+    seen: set[str] = set()
+    for node in bundle.nodes:
+        seen.update(n.id for n in tree.path_to(bundle.nodes, node.id))
+        tree.sibling_position(bundle.nodes, node.id)
+    read = [node.id for node in tree.path_to(bundle.nodes, bundle.story.active_leaf_id)]
+    for branch in branches(bundle.nodes, read):
+        tree.path_to(bundle.nodes, branch.end_id)
+    return seen
+
+
+def _circle(nodes: list[dict]) -> None:
+    nodes[0]["parent_id"] = nodes[3]["id"]
+
+
+def _others_child(nodes: list[dict]) -> None:
+    nodes[0]["children"] = [nodes[3]["id"], nodes[3]["id"]]
+
+
+@pytest.mark.parametrize(
+    ("change", "cut"),
+    [
+        (lambda nodes: nodes[2].__setitem__("parent_id", "nobody"), 1),
+        (lambda nodes: nodes[2].__setitem__("parent_id", nodes[2]["id"]), 1),
+        (_circle, 1),
+        (_others_child, 0),
+        (lambda nodes: nodes[4].__setitem__("children", []), 0),
+    ],
+    ids=["no parent", "its own parent", "a circle", "another's child", "a child not listed"],
+)
+def test_a_story_whose_messages_dont_hold_together_shows_them_all(tmp_path, change, cut):
+    """Read as they stood, not one message of the story could be shown."""
+    bundle = _doomsville()
+    data = archive_data(bundle, [], {})
+    change(data["nodes"])
+    backup = tmp_path / "doomsville.sealedlore-archive.json"
+    backup.write_text(json.dumps(data), encoding="utf-8")
+    read, _log = read_archive(backup)
+    assert _shown(read) == {node.id for node in bundle.nodes}
+    assert len(read.notices) == cut
+    # And one already in the data folder.
+    save_story_bundle(bundle, root=tmp_path / "data")
+    path = story_dir(bundle.story.id, tmp_path / "data") / "nodes.json"
+    path.write_text(json.dumps(data["nodes"]), encoding="utf-8")
+    loaded = load_story_bundle(bundle.story.id, tmp_path / "data")
+    assert _shown(loaded) == {node.id for node in bundle.nodes}
+    assert loaded.story.active_leaf_id == bundle.nodes[-1].id
+    assert len(loaded.notices) == cut
+    assert not cut or "isn't in its file" in loaded.notices[0]
+
+
+def test_a_whole_story_is_read_as_it_was_written(tmp_path):
+    """Holds what must not change: nothing to mend, nothing said."""
+    bundle = _doomsville()
+    fork = Node(
+        kind="assistant",
+        speaker_id="__narrator__",
+        content="Another take.",
+        parent_id=bundle.nodes[2].id,
+    )
+    bundle.nodes[2].children.append(fork.id)
+    bundle.nodes[2].children.append("a message of a scene kept in memory")
+    bundle.nodes.append(fork)
+    before = [node.model_dump() for node in bundle.nodes]
+    assert tree.mend(bundle.nodes) == 0
+    assert [node.model_dump() for node in bundle.nodes] == before
+
+
+def test_mending_a_very_long_file_takes_no_time():
+    nodes = [
+        Node(kind="user", speaker_id="john", content="", parent_id="nobody") for _ in range(20_000)
+    ]
+    for before, node in zip(nodes[10_000:], nodes[10_001:], strict=False):
+        node.parent_id = before.id
+    nodes[10_000].parent_id = nodes[-1].id
+    started = time.monotonic()
+    assert tree.mend(nodes) == 10_001
+    assert time.monotonic() - started < 2
+
+
+def test_a_saved_number_no_call_can_have_is_read_as_none(tmp_path):
+    bundle = _doomsville()
+    data = archive_data(bundle, [], {})
+    usage = data["nodes"][1]["meta"]["usage"]
+    usage |= {"prompt_tokens": 10, "cache_read_tokens": 10**400, "cost": float("inf")}
+    data["nodes"][3]["meta"]["usage"] |= {"prompt_tokens": -5, "completion_tokens": 7, "cost": 0.5}
+    backup = tmp_path / "doomsville.sealedlore-archive.json"
+    backup.write_text(json.dumps(data), encoding="utf-8")
+    nodes = read_archive(backup)[0].nodes
+    assert nodes[1].meta.usage == Usage(prompt_tokens=10)
+    assert nodes[3].meta.usage == Usage(completion_tokens=7, cost=0.5)
+    assert (node_model.TOKENS_MOST, node_model.COST_MOST) == (base.TOKENS_MOST, base.COST_MOST)
