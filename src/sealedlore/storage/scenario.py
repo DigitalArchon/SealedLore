@@ -31,7 +31,7 @@ from sealedlore.storage.atomic import (
 from sealedlore.storage.image_meta import MetadataError, strip_metadata, stripped_or_same
 from sealedlore.storage.images import is_safe_relative
 from sealedlore.storage.repository import StoryBundle
-from sealedlore.storage.tavern_lore import clean_title, is_pattern, split_keys
+from sealedlore.storage.tavern_lore import clean_title, is_pattern, split_keys, their_lorebook
 
 SCENARIO_SUFFIX = ".sealedlore-scenario.json"
 
@@ -294,6 +294,17 @@ def _as_it_reads(entry: LoreEntry) -> None:
             fields[name] = ", ".join(now) if isinstance(brought, str) else now
 
 
+def _from_whom_now(entry: LoreEntry, names: Mapping[str, str]) -> None:
+    """An entry about to be shared that came in a character's own lorebook says
+    so by the name they have now (`names`, by card), not one the author has
+    changed since; of someone no longer in the story, nothing."""
+    if entry.of_character is None or not entry.came_from.endswith(their_lorebook("")):
+        return
+    if entry.came_from not in {their_lorebook(name) for name in names.values()}:
+        name = names.get(entry.of_character, "").strip()
+        entry.came_from = their_lorebook(name) if name else ""
+
+
 def write_scenario(path: Path, scenario: Scenario) -> None:
     """A scenario is made to be shared: every picture goes with its hidden
     data removed, and one that can't have it removed stops the export.
@@ -306,7 +317,7 @@ def scenario_bytes(scenario: Scenario) -> bytes:
     share, written there off the window's thread (gui/user_files.py)."""
     # The story's own rules for both, which are built on this package.
     from sealedlore.engine.cast_fit import has_condensed  # noqa: PLC0415
-    from sealedlore.engine.swap import shared_templates  # noqa: PLC0415
+    from sealedlore.engine.swap import make_shareable  # noqa: PLC0415
 
     files: dict[str, str] = {}
     for relative, text in scenario.reference_files.items():
@@ -330,11 +341,13 @@ def scenario_bytes(scenario: Scenario) -> bytes:
         character.linked = None
         if character.condensed and not has_condensed(character):
             character.condensed = character.condensed_from = None  # of the words before
+    names = {card.id: card.name for card in (*shared.cast, *shared.supporting)}
     for entry in shared.lore:
         _as_it_reads(entry)
-    shared.part_templates = shared_templates(
-        bundle_from_scenario(shared.model_copy(update={"reference_files": {}}))
-    )
+        _from_whom_now(entry, names)
+    told = bundle_from_scenario(shared.model_copy(update={"reference_files": {}}))
+    make_shareable(told)
+    shared.part_templates, shared.swaps = told.story.part_templates, told.story.swaps
     data = shared.model_dump()
     data["reference_files"] = files
     return utf8(json.dumps(data, indent=2, ensure_ascii=False))

@@ -45,6 +45,7 @@ from sealedlore.engine.part_words import (
     has_placeholders,
     keys_of,
     name_pairs,
+    only_named_now,
     parts_named,
     words_of_names,
 )
@@ -427,7 +428,9 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
         if not text:
             continue
         template = bundle.story.part_templates.get(key)
-        if template is not None and fill(template, who) == text:
+        # The card a part was written with is shown nowhere for the author to
+        # change: where its words differ, someone they name was renamed by hand.
+        if template is not None and (key.startswith("part ") or fill(template, who) == text):
             found[key] = marked("kept", key, template)
             continue
         if template is not None and swapped:
@@ -440,12 +443,14 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
     return found
 
 
-def shared_templates(bundle: StoryBundle) -> dict[str, str]:
-    """The story's templates as a file made to be shared may carry them: each
-    says what its text says now and no more. One whose text the author has
-    changed since still held the words they took out; where someone has been
-    swapped in, whose names the new words say is marked in its place, as the
-    next swap would."""
+def make_shareable(bundle: StoryBundle) -> None:
+    """The story's templates, in a copy of it made to be shared, as the file may
+    carry them: each says what its text says now and no more, by the names
+    people have now. One whose text the author has changed since still held the
+    words they took out; where someone has been swapped in, whose names the new
+    words say is marked in its place, as the next swap would. A name found in a
+    text is kept beside whose it is, and stayed as it was when the author
+    renamed the card by hand, though the text said the new one."""
     story = bundle.story
     texts, who = story_texts(bundle), players(bundle)
     kept: dict[str, str] = {}
@@ -453,14 +458,19 @@ def shared_templates(bundle: StoryBundle) -> dict[str, str]:
     for key, template in story.part_templates.items():
         if key not in texts:
             continue
-        if fill(template, who) == (texts[key][0]() or ""):
+        read, write = texts[key]
+        said = fill(template, who)
+        if key.startswith("part ") and said != (read() or ""):
+            write(said)  # as `_as_templates` takes it: by the names they have now
+        if said == (read() or ""):
             kept[key] = template
         else:
             stale[key] = texts[key]
     if story.swaps and stale:
         marked = _as_templates(bundle, stale)
         kept.update((key, found) for key, found in marked.items() if TOKEN.search(found))
-    return kept
+    named = {key: only_named_now(template, who) for key, template in kept.items()}
+    story.part_templates = {key: found for key, found in named.items() if found is not None}
 
 
 def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:

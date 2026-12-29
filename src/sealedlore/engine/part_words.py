@@ -411,6 +411,18 @@ def as_named_now(template: str, players: Sequence[Player]) -> str:
     return TOKEN.sub(one, template)
 
 
+def only_named_now(template: str, players: Sequence[Player]) -> str | None:
+    """`as_named_now`, or None when a name in it can't be: one no mark can
+    hold ("M{a}e"), which left the name before it there."""
+    named = as_named_now(template, players)
+    by_id = {quote(player.original.id, safe=""): player for player in players}
+    for match in TOKEN.finditer(named):
+        found, how, form, _key, _role = match.groups()
+        if found in by_id and by_id[found].says(form, how) != form:
+            return None
+    return named if fill(named, players) == fill(template, players) else None
+
+
 _HE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)
 _SHE = re.compile(r"\b(?:she|her|hers|herself)\b", re.IGNORECASE)
 
