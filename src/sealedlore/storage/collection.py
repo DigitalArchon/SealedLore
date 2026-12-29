@@ -30,10 +30,12 @@ from sealedlore.models.collection import CollectionInfo
 from sealedlore.models.image import ImageRef
 from sealedlore.models.story import Story
 from sealedlore.models.tavern import CardAsset, TavernFields
+from sealedlore.storage.formats import STORY_FORMAT, with_format
 from sealedlore.storage.image_meta import MetadataError, picture_kind, raster_kind, strip_metadata
-from sealedlore.storage.images import ASSETS_DIR, REFS_DIR
-from sealedlore.storage.paths import COLLECTION_ID
+from sealedlore.storage.images import ASSETS_DIR, REFS_DIR, load_generated_images
+from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import PictureStore
+from sealedlore.storage.record_files import write_record
 from sealedlore.storage.repository import StoryBundle, load_story_bundle
 from sealedlore.storage.tavern_cards import (
     ICON_NAME,
@@ -60,7 +62,9 @@ def load_collection(root=None) -> StoryBundle:
     try:
         bundle = load_story_bundle(COLLECTION_ID, root)
     except FileNotFoundError:
-        return new_collection()
+        if not (story_dir(COLLECTION_ID, root) / "cast.json").is_file():
+            return new_collection()
+        bundle = _without_its_story(root)
     for character in bundle.cast:
         # Every one of them is kept and has a card's fields, written by hand
         # or not.
@@ -68,6 +72,34 @@ def load_collection(root=None) -> StoryBundle:
             character.collection = CollectionInfo()
         if character.tavern is None:
             character.tavern = TavernFields()
+    return bundle
+
+
+STORY_MADE_AGAIN = (
+    "Your characters' folder had lost its story.json (a file of settings, not of "
+    "characters): it was made again, and your characters are as they were."
+)
+
+
+def _without_its_story(root=None) -> StoryBundle:
+    """The characters of a folder whose story.json is gone or holds nothing,
+    while cast.json is there (a folder restored or copied without it, a sync
+    tool, a file taken away). story.json has none of them in it: only the
+    page's title and which drawn pictures have gone onto their cards. Read as
+    "nothing kept yet", the page opened empty without a word and the next
+    character kept was saved over all the others. It is made again, every
+    drawn picture on record counted as on its card already (counted as not,
+    the next picture to land put each on its card a second time)."""
+    try:
+        drawn = [image.id for image in load_generated_images(COLLECTION_ID, root)]
+    except (OSError, ValueError):
+        drawn = []  # the records can't be read: nothing of them is put on a card either
+    story = Story(id=COLLECTION_ID, title=COLLECTION_TITLE, card_pictures_taken=drawn)
+    write_record(
+        story_dir(COLLECTION_ID, root) / "story.json", with_format(story.model_dump(), STORY_FORMAT)
+    )
+    bundle = load_story_bundle(COLLECTION_ID, root)
+    bundle.notices.append(STORY_MADE_AGAIN)
     return bundle
 
 

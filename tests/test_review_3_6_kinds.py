@@ -3,10 +3,17 @@ fails on 80d55912 but where it says it is a guard."""
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
+import pytest
+
 import sealedlore.engine.session as session_module
+from sealedlore.models.image import GeneratedImage
+from sealedlore.storage import collection
+from sealedlore.storage.images import add_generated_images
+from sealedlore.storage.paths import COLLECTION_ID, collection_dir
 from sealedlore.storage.repository import save_story_bundle
 from tests.test_private import MARKER, build, enter, play, turn
 
@@ -101,3 +108,45 @@ def test_a_story_with_no_scene_open_is_saved_from_its_own_lists(tmp_path: Path):
     play(session, turn(held, f"I whisper {MARKER} to her."))
     session.discard_private()
     assert session.bundle_to_save() is session.bundle
+
+
+# --- Your characters, with the settings file beside them gone ------------------------------
+
+
+@pytest.mark.parametrize("left", ["missing", "null"])
+def test_your_characters_are_read_when_only_their_story_json_is_gone(tmp_path: Path, left: str):
+    """characters/story.json holds a title and no character. Gone (a folder
+    restored without it, a sync tool) while cast.json was whole, the page
+    opened empty without a word, and the next character kept was saved over
+    every other."""
+    root = tmp_path / "data"
+    bundle = collection.load_collection(root)
+    bundle.cast += [collection.kept("Marcus Hale"), collection.kept("Jane Moss")]
+    save_story_bundle(bundle, root=root)
+    add_generated_images(
+        COLLECTION_ID,
+        [GeneratedImage(id="drawn-1", file="images/a.png", prompt="p", model="m", size="1x1")],
+        root,
+    )
+    story_json = collection_dir(root) / "story.json"
+    if left == "missing":
+        story_json.unlink()
+    else:
+        story_json.write_text("null", encoding="utf-8")
+
+    again = collection.load_collection(root)
+    assert [c.name for c in again.cast] == ["Marcus Hale", "Jane Moss"]
+    assert again.notices == [collection.STORY_MADE_AGAIN]
+    # A picture drawn before is on its card already: it isn't put there again.
+    assert again.story.card_pictures_taken == ["drawn-1"]
+    again.cast.append(collection.kept("Newcomer"))
+    save_story_bundle(again, root=root)
+    kept = json.loads((collection_dir(root) / "cast.json").read_text(encoding="utf-8"))
+    assert [c["name"] for c in kept] == ["Marcus Hale", "Jane Moss", "Newcomer"]
+
+
+def test_a_folder_with_no_characters_is_still_nothing_kept_yet(tmp_path: Path):
+    """A guard: before the first character is kept nothing is read or written."""
+    root = tmp_path / "data"
+    assert collection.load_collection(root).cast == []
+    assert not collection_dir(root).exists()
