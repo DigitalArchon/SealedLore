@@ -922,6 +922,7 @@ def test_card_icons_read_each_picture_once(app, tmp_path, monkeypatch):
     from sealedlore.storage import picture_store
 
     for story_id in ("s", "other"):
+        picture_store.story_dir(story_id, tmp_path).mkdir(parents=True)
         write_story_file(story_id, "images/refs/a.png", PNG, tmp_path)
     reads: list[str] = []
     real = picture_store.DiskPictures.read

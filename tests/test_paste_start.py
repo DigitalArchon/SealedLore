@@ -31,6 +31,7 @@ from sealedlore.gui.paste_start_dialog import PasteStartDialog  # noqa: E402
 from sealedlore.models.generation import ReasoningConfig  # noqa: E402
 from sealedlore.models.node import CHAT_USER_ID  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
+from sealedlore.storage.paths import ensure_story_dir  # noqa: E402
 from sealedlore.storage.repository import read_api_log  # noqa: E402
 
 PASTE = """\
@@ -198,6 +199,7 @@ def test_the_call_is_logged_into_the_new_story_and_counted(tmp_path: Path):
     assert sorting.request.purpose == REQUEST_KIND
     list(sorting.stream())
     assert sorting.result().player == "Mara"
+    ensure_story_dir("story-1", tmp_path)  # the story is saved first
     sorting.log("story-1", root=tmp_path)
     kinds = [entry["kind"] for entry in read_api_log("story-1", root=tmp_path)]
     assert kinds == [REQUEST_KIND, RESPONSE_KIND]

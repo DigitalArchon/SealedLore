@@ -160,7 +160,10 @@ def write_records(
             known.get(key) or _item(dumped, compact)
             for key, dumped in zip(keys, dumps, strict=True)
         ]
-    digest = atomic_write_encoded(path, utf8(_joined(chunks, compact)), keep_backup=keep_backup)
+    # The story's folder is made by the save, before any of its files.
+    digest = atomic_write_encoded(
+        path, utf8(_joined(chunks, compact)), keep_backup=keep_backup, inside=path.parent
+    )
     _remember(where, _Written(keys, None if fixed else tuple(chunks), digest))
     if CHECKED:
         _check(path, [record.model_dump() for record in records], compact)
@@ -178,7 +181,8 @@ def write_record(path: Path, dumped: dict[str, Any]) -> None:
                 _check(path, dumped, False)
             return
     data = utf8(json.dumps(dumped, indent=2, ensure_ascii=False))
-    _remember(where, _Written((key,), None, atomic_write_encoded(path, data)))
+    digest = atomic_write_encoded(path, data, inside=path.parent)
+    _remember(where, _Written((key,), None, digest))
     if CHECKED:
         _check(path, dumped, False)
 

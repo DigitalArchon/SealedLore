@@ -52,6 +52,7 @@ from tests.conftest import make_exchange
 
 def _torn_log(root: Path, story_id: str) -> None:
     """A log whose second line a full disk cut in the middle of an "é"."""
+    story_dir(story_id, root).mkdir(parents=True)
     append_api_log(
         story_id, {"id": "l1", "kind": "image_response", "usage": {"cost": 0.25}}, root=root
     )

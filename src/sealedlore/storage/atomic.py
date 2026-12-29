@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -363,30 +363,51 @@ def atomic_write_json(
     keep_backup: bool = False,
     mode: int | None = None,
     for_others: bool = False,
+    inside: Path | None = None,
 ) -> None:
     """Write `data` as JSON to `path`, all or nothing.
 
     `mode` sets the file's permissions (the config file, which holds the API
     key, is written 0600); otherwise the process's umask decides.
     `for_others`: a file another program is to read (`json_for_others`).
+    `inside`: a folder that must be there (`make_folders`).
     """
     if for_others:
         text = json_for_others(data, indent=2)
     else:
         text = json.dumps(data, indent=2, ensure_ascii=False)
-    _write_atomic(path, utf8(text), keep_backup=keep_backup, mode=mode)
+    _write_atomic(path, utf8(text), keep_backup=keep_backup, mode=mode, inside=inside)
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+def atomic_write_bytes(path: Path, data: bytes, *, inside: Path | None = None) -> None:
     """Write `data` to `path`, all or nothing (a picture, a record from a
-    backup), readable by its owner alone."""
-    _write_atomic(path, data)
+    backup), readable by its owner alone. `inside`: as `atomic_write_json`'s."""
+    _write_atomic(path, data, inside=inside)
 
 
-def atomic_write_encoded(path: Path, data: bytes, *, keep_backup: bool = False) -> bytes:
+def atomic_write_encoded(
+    path: Path, data: bytes, *, keep_backup: bool = False, inside: Path | None = None
+) -> bytes:
     """JSON already made into bytes, written to `path` as `atomic_write_json`
     writes it; the digest of the bytes the file now holds."""
-    return _write_atomic(path, data, keep_backup=keep_backup)
+    return _write_atomic(path, data, keep_backup=keep_backup, inside=inside)
+
+
+def make_folders(folder: Path, inside: Path | None) -> None:
+    """`folder` made, with what it is in, where it isn't there. `inside`: a
+    story's own folder, which is never made here: FileNotFoundError when it has
+    gone. A write that comes late (a disk that held it up, a call that took its
+    time) finds the story deleted then, and leaves it so; asking first whether
+    it was still there left a moment between the two, and a story deleted in
+    it came back with nothing in it but a line of its log."""
+    if inside is None:
+        folder.mkdir(parents=True, exist_ok=True)
+        return
+    here = inside
+    for part in folder.relative_to(inside).parts:
+        here /= part
+        with suppress(FileExistsError):
+            os.mkdir(here)
 
 
 # How much is read, or held to be written, at a time (`append_jsonl_file`,
@@ -503,7 +524,12 @@ _MKSTEMP_NAME = re.compile(r"[a-z0-9_]{8}")
 
 
 def _write_atomic(
-    path: Path, data: bytes, *, keep_backup: bool = False, mode: int | None = None
+    path: Path,
+    data: bytes,
+    *,
+    keep_backup: bool = False,
+    mode: int | None = None,
+    inside: Path | None = None,
 ) -> bytes:
     """`data` swapped in at `path` whole, through a temp file of its own.
 
@@ -522,7 +548,7 @@ def _write_atomic(
     with _held(path):
         if _unchanged(path, digest, mode):
             return digest
-        path.parent.mkdir(parents=True, exist_ok=True)
+        make_folders(path.parent, inside)
         fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=TEMP_SUFFIX, dir=path.parent)
         tmp_path = Path(tmp_name)
         _writing(tmp_path, True)
@@ -633,20 +659,26 @@ def open_private(path: Path, flags: int) -> int:
     return os.open(path, flags | os.O_CREAT | _O_BINARY, FILE_MODE)
 
 
-def append_jsonl(path: Path, record: Any, *, still: Callable[[], bool] | None = None) -> bool:
+def append_jsonl(
+    path: Path,
+    record: Any,
+    *,
+    still: Callable[[], bool] | None = None,
+    inside: Path | None = None,
+) -> bool:
     """One record on a line of its own. A file whose last line a crash cut
     short (no newline after it) gets one first: written straight on, the
     record would join that half line and be lost with it to every reader.
     `still`: asked just before the folder and the file are touched, and with
-    a no nothing is (the story was left meanwhile, and may be deleted). Whether
-    it was written."""
+    a no nothing is (the story was left meanwhile). `inside`: a folder that must
+    be there (`make_folders`). Whether it was written."""
     line = utf8(json.dumps(record, ensure_ascii=False) + "\n")
     if _let_go():
         return False  # a job let go of writes nothing
     with _held(path):
         if still is not None and not still():
             return False
-        path.parent.mkdir(parents=True, exist_ok=True)
+        make_folders(path.parent, inside)
         fd = open_private(path, os.O_RDWR | os.O_APPEND)
         with os.fdopen(fd, "r+b", buffering=0) as handle:
             end = handle.seek(0, os.SEEK_END)

@@ -10,7 +10,10 @@ a scenario never: it is a message not yet sent, not part of the base story.
 It is there until the story has been answered once, whatever was sent in its
 place, and then gone for good. Kept past that, it came back as if new when the
 story's messages had all been deleted; dropped any sooner, a first turn whose
-passage never came (no connection, a Stop) would take it along."""
+passage never came (no connection, a Stop) would take it along. The story
+itself says when that was (`Story.first_turn_answered`): the file may be held
+by another program just then, and with the messages gone nothing else said the
+turn in it was done with."""
 
 from __future__ import annotations
 
@@ -33,12 +36,13 @@ def waits(nodes: Iterable[Node]) -> bool:
 
 def keep_first_turn(story_id: str, text: str, root: Path | None = None) -> None:
     if first_turn(story_id, root) != text:
-        atomic_write_json(story_dir(story_id, root) / FIRST_TURN_FILE, {"text": text})
+        folder = story_dir(story_id, root)
+        atomic_write_json(folder / FIRST_TURN_FILE, {"text": text}, inside=folder)
 
 
 def forget_first_turn(story_id: str, root: Path | None = None) -> None:
-    """Never the cause of a save that fails: left there, it isn't read while
-    the story has an answer, and the next save tries again."""
+    """Never the cause of a save that fails: left there, it isn't read again
+    (`Story.first_turn_answered`), and the next save tries again."""
     if not let_go_here():
         with contextlib.suppress(OSError):
             (story_dir(story_id, root) / FIRST_TURN_FILE).unlink(missing_ok=True)

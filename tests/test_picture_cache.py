@@ -6,6 +6,7 @@ been written since, or for another size or shape."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from sealedlore.gui import picture_cache  # noqa: E402
 from sealedlore.gui.image_codec import encoded  # noqa: E402
 from sealedlore.gui.picture_cache import COVER, FIT, WITHIN, PictureCache  # noqa: E402
+from sealedlore.storage.paths import ensure_story_dir  # noqa: E402
 from sealedlore.storage.picture_store import DiskPictures, MemoryPictures  # noqa: E402
 
 
@@ -50,12 +52,17 @@ def colour_of(pixmap) -> str:
     return pixmap.toImage().pixelColor(pixmap.width() // 2, pixmap.height() // 2).name()
 
 
+def disk(root: Path) -> DiskPictures:
+    ensure_story_dir("story-1", root)  # as a save makes it
+    return DiskPictures("story-1", root)
+
+
 def memory() -> MemoryPictures:
     return MemoryPictures(lambda _kind, _body: "")
 
 
 def test_a_picture_asked_for_again_is_not_decoded_again(app, tmp_path, decodes):
-    store = DiskPictures("story-1", tmp_path)
+    store = disk(tmp_path)
     store.write("images/a.png", coloured("red"))
     cache = PictureCache()
     first = cache.picture(store, "images/a.png", 100, 100)
@@ -69,7 +76,7 @@ def test_a_picture_asked_for_again_is_not_decoded_again(app, tmp_path, decodes):
 def test_a_file_written_again_is_decoded_again(app, tmp_path, decodes):
     """The same name, the same size and dimensions, written at once: an edit,
     or a card's file under the name of one taken off."""
-    store = DiskPictures("story-1", tmp_path)
+    store = disk(tmp_path)
     red, blue = coloured("red", fmt="BMP"), coloured("blue", fmt="BMP")
     assert len(blue) == len(red)
     store.write("images/a.bmp", red)
@@ -97,7 +104,7 @@ def test_a_memory_chats_file_written_again_is_decoded_again(app, decodes):
 
 
 def test_another_size_or_shape_is_read_again(app, tmp_path, decodes):
-    store = DiskPictures("story-1", tmp_path)
+    store = disk(tmp_path)
     store.write("images/a.png", coloured("red", 200, 100))
     cache = PictureCache()
     assert cache.picture(store, "images/a.png", 100, 100, WITHIN).size().toTuple() == (100, 50)
@@ -113,7 +120,7 @@ def test_another_size_or_shape_is_read_again(app, tmp_path, decodes):
 
 
 def test_a_missing_file_is_a_null_picture_until_it_is_there(app, tmp_path, decodes):
-    store = DiskPictures("story-1", tmp_path)
+    store = disk(tmp_path)
     cache = PictureCache()
     assert cache.picture(store, "images/a.png", 100, 100).isNull()
     assert cache.picture(store, "", 100, 100).isNull()

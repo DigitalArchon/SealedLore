@@ -290,6 +290,7 @@ from sealedlore.providers.decisions import DecisionsClient, build_decisions_payl
 from sealedlore.providers.embeddings import EmbeddingBackend
 from sealedlore.providers.privacy import move_refusal, service_words
 from sealedlore.providers.wire import should_use_cache_control
+from sealedlore.storage.paths import ensure_story_dir, has_folder
 from sealedlore.storage.picture_store import DiskPictures, MemoryPictures, PictureStore
 from sealedlore.storage.repository import (
     CONFIG_LOCK,
@@ -743,6 +744,9 @@ class StorySession(
         # What waits for the log goes no further either: the story was left
         # while an entry was still being written (`let_go`, `close`).
         self._abandoned = False
+        # Whether the story has a folder of its own yet, which only a save makes
+        # from then on (`_write_waiting`).
+        self._has_folder = not self.memory_only and has_folder(self.story.id, root)
         # Held for `_unlogged` and these flags alone, never while the disk is
         # written: leaving the story waited for a write that had stalled.
         self._closing = threading.Lock()
@@ -5953,10 +5957,20 @@ class StorySession(
                     return
                 entry = self._unlogged[0]
             try:
+                if not self._has_folder:
+                    # A call made before the story was ever saved.
+                    ensure_story_dir(self.story.id, self.root)
+                    self._has_folder = True
                 written = append_api_log(
                     self.story.id, entry, root=self.root, still=lambda: not self._abandoned
                 )
             except OSError as exc:
+                if self._abandoned:
+                    # The story was left while this was on its way, and may be
+                    # deleted: its folder is never made again for it.
+                    self._unlogged.clear()
+                    self._log_idle.set()
+                    return
                 told = self.on_saving is not None
                 if not told:
                     self._unlogged.clear()
@@ -6001,7 +6015,9 @@ class StorySession(
         try:
             saved = self.bundle_to_save()
             save_story_bundle(saved, root=self.root)
+            self._has_folder = True
             self.bundle.first_turn = saved.first_turn
+            self.story.first_turn_answered = saved.story.first_turn_answered
         except (OSError, ValueError, RecursionError) as exc:
             if self.on_saving is None:
                 raise

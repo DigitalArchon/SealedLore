@@ -238,9 +238,12 @@ class VideosWindow:
         try:
             store.put_video(record)
         except OSError as exc:
-            self._write_later(
-                f"video {record.id}", lambda: store.alive() and self._keep_video(record, store), exc
-            )
+            if store.alive():  # else its story was deleted meanwhile
+                self._write_later(
+                    f"video {record.id}",
+                    lambda: store.alive() and self._keep_video(record, store),
+                    exc,
+                )
 
     def _on_video_progress(self, video_id: str, text: str) -> None:
         if self._video_progress.get(video_id) != text:
@@ -254,11 +257,12 @@ class VideosWindow:
         try:
             store.put_video(record)
         except OSError as exc:
-            self._write_later(
-                key,
-                lambda: store.alive() and self._on_video_finished(story_id, record, store),
-                exc,
-            )
+            if store.alive():
+                self._write_later(
+                    key,
+                    lambda: store.alive() and self._on_video_finished(story_id, record, store),
+                    exc,
+                )
             return
         self._written(key)
         open_story = self.session is not None and self.session.story.id == story_id

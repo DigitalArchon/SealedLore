@@ -105,18 +105,26 @@ class DiskPictures:
     def _now_or_later(self, write: Callable[[], object]) -> None:
         """Never an error of the disk's: the picture this is for is paid for,
         and would be lost with it. The window is told as the job ends, and
-        tries again until it is written (gui/window_saves.py)."""
+        tries again until it is written (gui/window_saves.py). Nothing is held
+        for a story deleted meanwhile."""
         if not self._waiting:
             try:
                 write()
                 return
             except OSError:
-                pass
+                if not self.alive():
+                    return
         self._waiting.append(write)
 
     def write_held(self) -> None:
         while self._waiting:
-            self._waiting[0]()
+            try:
+                self._waiting[0]()
+            except OSError:
+                if self.alive():
+                    raise
+                self._waiting.clear()  # deleted meanwhile
+                return
             self._waiting.pop(0)
 
     def remove(self, relative: str) -> None:
@@ -159,7 +167,8 @@ class DiskPictures:
         return all_image_files(self.story_id, self.root)
 
     def alive(self) -> bool:
-        # Deleted while a picture was drawn: don't bring its folder back.
+        # Deleted while a picture was drawn: nothing is kept for it. (Nor would
+        # writing it bring the folder back: `paths.kept_folder`.)
         return (story_dir(self.story_id, self.root) / "story.json").is_file()
 
     def log(self, kind: str, body: dict[str, Any]) -> str:

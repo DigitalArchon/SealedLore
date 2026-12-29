@@ -11,7 +11,10 @@ from __future__ import annotations
 import os
 import re
 import sys
+from contextlib import suppress
 from pathlib import Path
+
+from sealedlore.threads import let_go_here
 
 APP_DIR_NAME = "sealedlore"
 WINDOWS_APP_DIR_NAME = "SealedLore"
@@ -208,7 +211,33 @@ def story_dir(story_id: str, root: Path | None = None) -> Path:
 
 
 def ensure_story_dir(story_id: str, root: Path | None = None) -> Path:
+    """The story's folder, made if need be: by a save of the story, and by
+    nothing else that writes into it (`kept_folder`)."""
     ensure_data_home(root)
     path = story_dir(story_id, root)
-    path.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir()
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+        return path
+    if let_go_here():
+        # A job's save that was let go of while the disk held it up here: the
+        # story may have been deleted since, and nothing goes into the folder.
+        with suppress(OSError):
+            path.rmdir()
     return path
+
+
+def has_folder(story_id: str, root: Path | None = None) -> bool:
+    """Whether the story has been saved; never an error."""
+    return is_safe_story_id(story_id) and story_dir(story_id, root).is_dir()
+
+
+def kept_folder(story_id: str, root: Path | None = None) -> Path | None:
+    """The story's folder, for a write into it that must find it there
+    (`atomic.make_folders`): one that comes late never brings a deleted story
+    back. None for Your characters', which nothing deletes: a picture may be
+    drawn for them before anything else is kept there."""
+    return None if story_id == COLLECTION_ID else story_dir(story_id, root)

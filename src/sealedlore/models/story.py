@@ -330,6 +330,10 @@ class Story(BaseModel):
     story_suggestions: list[StorySuggestion] = Field(default_factory=list)
     suggestions_declined: list[str] = Field(default_factory=list)
     active_leaf_id: str | None = None
+    # The story has been answered once, whatever became of the answer since: an
+    # opening turn that waited to be sent (storage/first_turn.py) is done with,
+    # even where its file couldn't be taken away.
+    first_turn_answered: bool = False
     # The story's first line of branches (the rest are named on their first
     # message, NodeMeta.branch_name).
     main_branch_name: str = "Main"

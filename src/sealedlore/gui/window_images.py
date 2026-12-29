@@ -744,11 +744,14 @@ class ImagesWindow:
         except OSError as exc:
             # Paid for: its file, which the store holds, and its record are
             # written once there is room, if its story is still there.
-            self._write_later(
-                key,
-                lambda: store.alive() and self._on_image_finished(job_id, story_id, records, store),
-                exc,
-            )
+            if store.alive():
+                self._write_later(
+                    key,
+                    lambda: (
+                        store.alive() and self._on_image_finished(job_id, story_id, records, store)
+                    ),
+                    exc,
+                )
             return
         self._written(key)
         if story_id == COLLECTION_ID:
@@ -790,11 +793,12 @@ class ImagesWindow:
         try:
             store.write_held()
         except OSError as exc:
-            self._write_later(
-                key,
-                lambda: store.alive() and self._on_image_ended_empty(job_id, story_id, store),
-                exc,
-            )
+            if store.alive():
+                self._write_later(
+                    key,
+                    lambda: store.alive() and self._on_image_ended_empty(job_id, story_id, store),
+                    exc,
+                )
             return
         self._written(key)
         if self.session is not None and self.session.story.id == story_id:

@@ -230,6 +230,7 @@ def test_embeddings_are_written_compact_and_indented_ones_still_load(tmp_path: P
 def test_what_is_kept_is_only_the_last_folders_and_no_vector(tmp_path: Path) -> None:
     names = [f"f{n}" for n in range(record_files.KEPT_FOLDERS + 1)]
     for name in names:
+        (tmp_path / name).mkdir()
         write_records(tmp_path / name / "records.json", [Loose(data={"n": name})])
     kept = {Path(folder).name for folder in record_files._WRITTEN}
     assert kept == set(names[1:]), "the folder written longest ago is let go"

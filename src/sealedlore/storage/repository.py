@@ -76,6 +76,7 @@ from sealedlore.storage.paths import (
     ensure_data_home,
     ensure_story_dir,
     is_safe_story_id,
+    kept_folder,
     listing_file,
     stories_dir,
     story_dir,
@@ -963,6 +964,8 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     ensure_story_dir(story_id, root)
     directory = story_dir(story_id, root)
 
+    if not waits(bundle.nodes):
+        bundle.story.first_turn_answered = True
     story_json = _story_json(bundle)
     if not (directory / "story.json").exists():
         # A folder without it is no story at all: a first save cut short
@@ -982,7 +985,7 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     write_record(directory / "supporting.json", bundle.supporting.model_dump())
     write_records(directory / "lore.json", bundle.lore)
     write_records(directory / "nodes.json", bundle.nodes, keep_backup=True)
-    if not waits(bundle.nodes):
+    if bundle.story.first_turn_answered:
         bundle.first_turn = ""
         forget_first_turn(story_id, root)
     elif bundle.first_turn:
@@ -1092,7 +1095,9 @@ def load_story_bundle(
         memories=[
             Recollection.model_validate(m) for m in read_json(directory / "memories.json", [])
         ],
-        first_turn=first_turn(story_id, root) if waits(nodes) else "",
+        first_turn=first_turn(story_id, root)
+        if waits(nodes) and not story.first_turn_answered
+        else "",
     )
 
 
@@ -1185,8 +1190,14 @@ def append_api_log(
     *,
     still: Callable[[], bool] | None = None,
 ) -> bool:
-    """`still`, and what is returned: as `append_jsonl`'s."""
-    return append_jsonl(story_dir(story_id, root) / "api_log.jsonl", record, still=still)
+    """`still`, and what is returned: as `append_jsonl`'s. FileNotFoundError
+    when the story has no folder (`kept_folder`): deleted, or never saved."""
+    return append_jsonl(
+        story_dir(story_id, root) / "api_log.jsonl",
+        record,
+        still=still,
+        inside=kept_folder(story_id, root),
+    )
 
 
 def read_api_log(story_id: str, root: Path | None = None) -> list[dict]:

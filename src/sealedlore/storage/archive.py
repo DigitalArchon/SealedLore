@@ -319,7 +319,8 @@ def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, lis
         )
         raise ArchiveError(f"{name} has invalid content — {problems}") from exc
     waiting = data.get("first_turn")
-    if isinstance(waiting, str) and waits(bundle.nodes):
+    answered = bundle.story.first_turn_answered or not waits(bundle.nodes)
+    if isinstance(waiting, str) and not answered:
         bundle.first_turn = waiting
     # Mended here as well as when a story is opened: a memory-only chat goes
     # from its backup straight into the window.

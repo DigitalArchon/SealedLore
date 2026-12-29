@@ -25,7 +25,7 @@ from sealedlore.models.image import GeneratedImage, ImageRef
 from sealedlore.models.video import GeneratedVideo
 from sealedlore.storage.atomic import atomic_write_bytes, atomic_write_json, read_json
 from sealedlore.storage.image_meta import MetadataError, strip_metadata
-from sealedlore.storage.paths import story_dir
+from sealedlore.storage.paths import kept_folder, story_dir
 
 IMAGES_DIR = "images"
 REFS_DIR = "images/refs"
@@ -93,19 +93,19 @@ def write_record_file(story_id: str, name: str, data: bytes, root: Path | None =
     """images.json or videos.json as a backup brought it, and nothing else."""
     if name not in RECORD_FILES:
         raise ValueError(f"not one of the story's records: {name!r}")
-    write_bytes_atomic(story_dir(story_id, root) / name, data)
+    write_bytes_atomic(story_dir(story_id, root) / name, data, kept_folder(story_id, root))
 
 
-def write_bytes_atomic(path: Path, data: bytes) -> None:
+def write_bytes_atomic(path: Path, data: bytes, inside: Path | None = None) -> None:
     """`data` at `path`, all or nothing, as a JSON file is written
     (`atomic.atomic_write_bytes`): through a temp file of its own. All
     writers of one picture shared `<name>.tmp`, so one could swap in the
     other's half-written bytes, and the other's swap then found nothing."""
-    atomic_write_bytes(path, data)
+    atomic_write_bytes(path, data, inside=inside)
 
 
 def write_story_file(story_id: str, relative: str, data: bytes, root: Path | None = None) -> None:
-    write_bytes_atomic(story_path(story_id, relative, root), data)
+    write_bytes_atomic(story_path(story_id, relative, root), data, kept_folder(story_id, root))
 
 
 def read_story_file(story_id: str, relative: str, root: Path | None = None) -> bytes | None:
@@ -127,7 +127,9 @@ def save_generated_images(
     story_id: str, images: Iterable[GeneratedImage], root: Path | None = None
 ) -> None:
     atomic_write_json(
-        story_dir(story_id, root) / IMAGES_FILE, [image.model_dump() for image in images]
+        story_dir(story_id, root) / IMAGES_FILE,
+        [image.model_dump() for image in images],
+        inside=kept_folder(story_id, root),
     )
 
 
@@ -166,7 +168,9 @@ def load_videos(story_id: str, root: Path | None = None) -> list[GeneratedVideo]
 
 def save_videos(story_id: str, videos: Iterable[GeneratedVideo], root: Path | None = None) -> None:
     atomic_write_json(
-        story_dir(story_id, root) / VIDEOS_FILE, [video.model_dump() for video in videos]
+        story_dir(story_id, root) / VIDEOS_FILE,
+        [video.model_dump() for video in videos],
+        inside=kept_folder(story_id, root),
     )
 
 
