@@ -1231,9 +1231,11 @@ class KeyMove(NamedTuple):
 def bind_unbound_keys(config: Config) -> None:
     """Each key with no place recorded takes the place its address names now,
     with no question: a key saved before places were recorded, the first
-    time it is loaded (and one saved by code that recorded none)."""
-    for _slot, holder, address in config.key_holders():
-        if holder.api_key and not holder.key_saved_for:
+    time it is loaded (and one saved by code that recorded none). One the
+    keychain holds back (locked: listed there, and blank here) too: its
+    address edited before the key could be read, it went to the new one."""
+    for slot, holder, address in config.key_holders():
+        if (holder.api_key or slot in config.keychain_slots) and not holder.key_saved_for:
             holder.key_saved_for = key_origin(address)
 
 
@@ -1247,9 +1249,10 @@ def rebind_keys(
     one: the key isn't sent until `KeyMove.allow` (Settings asks; the
     command line says so), each `declined` when the author said No to that
     place before (`KeyMove.decline`, kept in `key_declined_for`). A blank key
-    keeps its record: it may be one the
-    keychain couldn't give back, never lost. `renamed`: an endpoint's name in
-    `after` → its name in `before`."""
+    keeps the record of its slot: what the keychain couldn't give back may
+    still be there under it, and is for whoever had the slot before (an
+    endpoint removed since, its name given to another). `renamed`: an
+    endpoint's name in `after` → its name in `before`."""
     renamed = renamed or {}
     saved: dict[str, tuple[KeyHolder, str]] = {
         slot: (holder, address) for slot, holder, address in before.key_holders()
@@ -1271,9 +1274,10 @@ def rebind_keys(
         ):
             holder.key_in_clear_for = was[0].key_in_clear_for
         if not key:
-            if was is not None and not was[0].api_key:
-                holder.key_saved_for = was[0].key_saved_for  # out of reach, never lost
-                holder.key_declined_for = was[0].key_declined_for
+            kept = saved.get(slot)
+            if kept is not None and not kept[0].api_key:
+                holder.key_saved_for = kept[0].key_saved_for  # out of reach, never lost
+                holder.key_declined_for = kept[0].key_declined_for
             continue
         now = key_origin(address)
         if was is None or was[0].api_key != key:

@@ -356,25 +356,34 @@ def test_a_videos_record_keeps_its_address_without_the_password(tmp_path, saved)
 
 
 def test_settings_carries_it_to_a_renamed_endpoint_or_refuses_the_rename(tmp_path, memory_keychain):
-    """As a key is carried (`_carry_keys`): read back now when this session
+    """As a key is carried (`_read_for_renames`): read back now when this session
     couldn't, so the rename doesn't lose it with the old name's slot."""
-    from types import SimpleNamespace
-
     pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
     from sealedlore.gui.settings_dialog import SettingsDialog
 
-    save_config(configured(), root=tmp_path)
-    keychain.forget()
-    dialog = SimpleNamespace(config=load_config(root=tmp_path), _root=tmp_path)
-    renamed = ProviderConfig(name="local", base_url="https://llm.example/v1")
-    SettingsDialog._carry_address(dialog, "default", renamed)
-    assert renamed.base_url == ENDPOINT
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    get = memory_keychain.get_password
 
     def locked(*args):
         raise RuntimeError("Collection is locked")
 
+    save_config(configured(), root=tmp_path)
     keychain.forget()
     memory_keychain.get_password = locked
-    renamed = ProviderConfig(name="local", base_url="https://llm.example/v1")
-    with pytest.raises(ValueError, match="would lose it"):
-        SettingsDialog._carry_address(dialog, "default", renamed)
+    config, _notice = load_config_or_recover(root=tmp_path)
+    dialog = SettingsDialog(config, None, root=tmp_path)
+    assert dialog.base_url.text() == "https://llm.example/v1"
+    dialog.provider_name.setText("local")
+    dialog.save_and_stay()
+    assert "would lose it" in dialog.error.text()
+    assert config.active_provider().name == "default", "nothing saved"
+
+    memory_keychain.get_password = get
+    dialog.save_and_stay()
+    assert dialog.base_url.text() == ENDPOINT
+    renamed = config.active_provider()
+    assert (renamed.name, renamed.base_url, renamed.api_key) == ("local", ENDPOINT, "sk-test")
+    dialog.deleteLater()

@@ -130,7 +130,7 @@ def test_unlock_asks_once_waits_for_nothing_and_the_keys_are_read_then(ring, tmp
     assert _until(lambda: told == [True, True])
     refilled, note = refill_keys(copy_config(config), tmp_path)
     assert note is None
-    assert keep_refilled(config, refilled) == ["provider:default"]
+    assert keep_refilled(config, refilled, tmp_path) == ["provider:default"]
     assert config.active_provider().api_key == KEY and not keys_held_back(config, tmp_path)
 
 
@@ -154,7 +154,7 @@ def test_a_key_typed_meanwhile_stands(ring, tmp_path):
     copy = copy_config(config)
     config.active_provider().api_key = "sk-typed-meanwhile"
     refilled, _note = refill_keys(copy, tmp_path)
-    assert keep_refilled(config, refilled) == []
+    assert keep_refilled(config, refilled, tmp_path) == []
     assert config.active_provider().api_key == "sk-typed-meanwhile"
 
 
@@ -210,7 +210,7 @@ def test_settings_offers_unlock_and_a_save_after_it_keeps_the_key(ring, tmp_path
     # Unlocked, and the keys read into the config while the dialog is open.
     ring.locked = False
     refilled, _note = refill_keys(copy_config(config), tmp_path)
-    keep_refilled(config, refilled)
+    keep_refilled(config, refilled, tmp_path)
     dialog._save()  # its field as it opened: blank
     account = keychain.account("provider:default", tmp_path)
     assert ring.inner.store[("SealedLore", account)] == KEY, "kept, not deleted"
@@ -225,7 +225,7 @@ def test_settings_offers_unlock_and_a_save_after_it_keeps_the_key(ring, tmp_path
     assert dialog.api_key.text() == ""
     ring.locked = False
     refilled, _note = refill_keys(copy_config(config), tmp_path)
-    keep_refilled(config, refilled)
+    keep_refilled(config, refilled, tmp_path)
     dialog.keys_read()
     assert dialog.api_key.text() == KEY and not dialog.unlock_button.isVisibleTo(dialog)
     dialog.close()

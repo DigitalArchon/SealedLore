@@ -258,7 +258,8 @@ def test_a_key_taken_from_the_chat_endpoint_is_counted_where_it_goes(app, monkey
     moved.embed_base_url.setText("")
     moved.base_url.setText(LAN)
     # The saved key sent to the new address: asked first (gui `_ask_moving_keys`), Yes here.
-    moved._moves_answered[("provider:NanoGPT", "http://192.168.1.5:11434")] = True
+    key = cfg.active_provider().api_key
+    moved._moves_answered[(key, "http://192.168.1.5:11434")] = True
     moved._save()
     assert len(questions) == 1
     title, text, _default = questions[0]

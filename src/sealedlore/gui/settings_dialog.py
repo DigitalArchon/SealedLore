@@ -92,6 +92,7 @@ from sealedlore.models.config import (
     TINFOIL_BASE_URL,
     Config,
     EmbeddingProviderConfig,
+    KeyHolder,
     KeyMove,
     MediaEndpoint,
     ProviderConfig,
@@ -433,6 +434,9 @@ class SettingsDialog(QDialog):
     # Save pressed and the settings written, the dialog staying open: the window
     # applies them at once, as it does when the dialog is accepted.
     saved = Signal()
+    # A Save read the keys a locked keychain had held back (`_read_for_renames`):
+    # the window puts them to use, whether or not it is saved in the end.
+    keys_filled = Signal()
 
     def __init__(
         self,
@@ -456,16 +460,15 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._root = root
         self._unlock = unlock
+        self.config = config
         # The keys (and addresses' passwords) the keychain held back as the
-        # dialog opened: each field shows it blank (or the address without
-        # it). Unlocked meanwhile, the key is read into the config in use, and
-        # a Save that finds the field as it was keeps it (`_keep_read_meanwhile`):
-        # taken as emptied, it would have been deleted.
-        self._unread_at_open = {
-            slot
-            for slot, _holder in (*keychain.slots(config), *keychain.address_slots(config))
-            if slot in config.keychain_slots and not keychain.known(slot, root)
-        }
+        # dialog opened, and no field has shown since: each shows it blank (or
+        # the address without it). Unlocked meanwhile, the key is read into the
+        # config in use, and a Save that finds the field blank keeps it
+        # (`_keep_read_meanwhile`): taken as emptied, it would have been
+        # deleted. Once its field has shown it (`_show_read`), blank is the
+        # author's doing.
+        self._unread_at_open = self._held_back_slots()
         # Detect, Check the server and Find a server ask on a daemon thread
         # (`_ask_server`): the one asked last of each, and whether the dialog
         # has closed since, when what is answered is dropped.
@@ -482,23 +485,23 @@ class SettingsDialog(QDialog):
         # dialog no longer grows to its tallest page).
         self.setMinimumWidth(860)
         size_to_screen(self, 0.55, 0.86, at_least=QSize(900, 680))
-        self.config = config
         # The keys set to go over plain http to another machine as Settings
         # opened: those confirmed for it are sent, the rest are held back
         # until confirmed (nothing is taken as confirmed: the author, Nov 14
         # 2026), listed on the Endpoints page with Confirm…. Save asks about
         # neither again (`_ask_before_plain`); Browse… and the tests, which
         # send a key at once, ask about one held back.
-        self._plain_at_open = keys_in_the_clear(config)
-        self._plain_confirmed = [
-            entry for entry in self._plain_at_open if confirmed_in_clear(config, entry)
-        ]
+        self._plain_at_open: list[SentPlain] = []
+        self._plain_confirmed: list[SentPlain] = []
+        self._take_plain()
         # Those a Yes was given for while the dialog is open: Browse…, Test
         # speed…, Test attestation and Detect send the keys as typed, before
         # Save, so they ask too, and Save doesn't ask again (`_may_send`).
         self._plain_allowed: list[SentPlain] = []
         # The saved keys a Yes was given for, to go to an address edited to
-        # another place (`_ask_moving_keys`), and those a No: (slot, place).
+        # another place (`_ask_moving_keys`), and those a No: (key, place). Not
+        # by endpoint: given one's name and address after its Yes, another's
+        # key went there on the strength of it.
         self._moves_answered: dict[tuple[str, str], bool] = {}
         self.story = story
         self._catalog = catalog
@@ -578,6 +581,25 @@ class SettingsDialog(QDialog):
         ):
             for field in self.findChildren(kind):
                 getattr(field, signal).connect(self._problem_may_have_gone)
+
+    def _held_back_slots(self) -> set[str]:
+        """Where the keychain keeps each key, and each address's password, the
+        settings in use list as there and couldn't read."""
+        return {
+            slot
+            for slot, _holder in (
+                *keychain.slots(self.config),
+                *keychain.address_slots(self.config),
+            )
+            if slot in self.config.keychain_slots and not keychain.known(slot, self._root)
+        }
+
+    def _take_plain(self) -> None:
+        """The keys the settings in use send, or hold back, over plain http."""
+        self._plain_at_open = keys_in_the_clear(self.config)
+        self._plain_confirmed = [
+            entry for entry in self._plain_at_open if confirmed_in_clear(self.config, entry)
+        ]
 
     def _kept(self, field: QWidget, value, saved):
         """`value`, read from `field`, or `saved` while the field shows what
@@ -1021,51 +1043,65 @@ class SettingsDialog(QDialog):
             except ValueError as exc:
                 raise SettingsProblem("Endpoints", f"{settings.name}'s address {exc}") from exc
 
-    def _carry_keys(self, endpoints: list[ProviderConfig]) -> None:
-        """A renamed endpoint's key follows it: its keychain slot is its
-        name's (storage/keychain.py), and a key the keychain holds but
-        couldn't give back this session is read now, or the rename refused,
-        rather than lost with the old slot."""
-        for origin, settings in zip(self._origins, endpoints, strict=True):
-            if origin is None or origin == settings.name:
-                continue
-            self._carry_address(origin, settings)
-            if settings.api_key:
-                continue
-            slot = f"provider:{origin}"
-            if slot not in self.config.keychain_slots:
-                continue
-            try:
-                value = keychain.read(slot, self._root)
-            except keychain.KeychainError:
-                value = None
-            if not value:
-                raise ValueError(
-                    f"The key for {origin!r} is in {keychain.where()} and couldn't be read, so "
-                    f"renaming it to {settings.name!r} would lose it: enter the key again, or "
-                    "keep the name."
-                )
-            settings.api_key = value
-
-    def _carry_address(self, origin: str, settings: ProviderConfig) -> None:
-        """As `_carry_keys` does a key: the password written into a renamed
-        endpoint's address, kept in the keychain under its name, follows it
-        when this session couldn't read it back (the field then shows the
-        address without it)."""
-        slot = f"{keychain.ADDRESS}provider:{origin}"
-        typed = settings.base_url.strip()
-        if slot not in self.config.keychain_slots or without_password(typed) != typed:
+    def _read_for_renames(self, endpoints: list[ProviderConfig]) -> None:
+        """A key is kept in the keychain under its endpoint's name
+        (storage/keychain.py), so an endpoint saved under another needs what a
+        locked keychain still holds back under both names: its own key (and
+        the password in its address), which goes along, and what an endpoint
+        taken out here left under the name it has now, which has to go, or it
+        would come back as this one's. Read now, as Unlock reads them: every
+        key into the settings in use, where the move to another address is
+        found and asked about (`rebind_keys`), and shown in its field. Those
+        that still can't be read refuse the rename (ValueError) rather than be
+        lost."""
+        renamed = [
+            (origin, settings)
+            for origin, settings in zip(self._origins, endpoints, strict=True)
+            if origin != settings.name
+        ]
+        if not any(
+            self._held_back_under(name, settings)
+            for origin, settings in renamed
+            for name in (origin, settings.name)
+        ):
             return
-        try:
-            stored = keychain.read(slot, self._root)
-        except keychain.KeychainError as exc:
-            raise ValueError(
-                f"The password in {origin!r}'s address is in {keychain.where()} and couldn't be "
-                f"read ({exc}), so renaming it to {settings.name!r} would lose it: type it into "
-                "the address again, or keep the name."
-            ) from exc
-        if stored and without_password(stored) == typed:
-            settings.base_url = stored
+        read, _note = repository.refill_keys(repository.copy_config(self.config), self._root)
+        if repository.keep_refilled(self.config, read, self._root):
+            self.keys_read()
+            self.keys_filled.emit()
+        for origin, settings in renamed:
+            for slot in self._held_back_under(origin, settings):
+                what, way = (
+                    (f"The password in {origin!r}'s address", "type it into the address again")
+                    if slot.startswith(keychain.ADDRESS)
+                    else (f"The key for {origin!r}", "enter the key again")
+                )
+                raise SettingsProblem(
+                    "Endpoints",
+                    f"{what} is in {keychain.where()} and couldn't be read, so renaming it to "
+                    f"{settings.name!r} would lose it: {way}, or keep the name.",
+                )
+            if self._held_back_under(settings.name, settings):
+                raise SettingsProblem(
+                    "Endpoints",
+                    f"The key of the {settings.name!r} you took out is still in "
+                    f"{keychain.where()}, which couldn't be read to take it out too: unlock it, "
+                    "or give this endpoint another name.",
+                )
+
+    def _held_back_under(self, name: str | None, settings: ProviderConfig) -> list[str]:
+        """What the keychain still holds back under the saved endpoint `name`
+        that would go to `settings`, as typed: its key while that is blank, and
+        its address's password while that is the address, less it. Not what the
+        keychain has said it hasn't got."""
+        saved = self.config.endpoint_named(name) if name is not None else None
+        if saved is None:
+            return []
+        slots = [] if settings.api_key.strip() else [f"provider:{name}"]
+        if settings.base_url.strip() == saved.base_url:
+            slots.append(f"{keychain.ADDRESS}provider:{name}")
+        held = self._held_back_slots()
+        return [s for s in slots if s in held and not keychain.absent(s, self._root)]
 
     def _endpoint_tab(self) -> QWidget:
         """Where the story's calls go: every endpoint with its key, one the
@@ -1404,58 +1440,86 @@ class SettingsDialog(QDialog):
         read them after Unlock): each key field still empty as it opened
         shows its key, and Save keeps them."""
         unchanged = self._opened is not None and self._state() == self._opened
-        config = self.config
-        endpoints = self._endpoints_as_typed()
-        by_name = {p.name: p for p in config.providers}
-        for index, copy in enumerate(endpoints):
-            origin = self._origins[index] if index < len(self._origins) else None
-            saved = by_name.get(origin) if origin else None
-            if (
-                saved is not None
-                and not copy.api_key
-                and f"provider:{origin}" in self._unread_at_open
-                and saved.api_key
-            ):
-                endpoints[index] = copy.model_copy(update={"api_key": saved.api_key})
-        if self._selected is not None:
-            self._load_endpoint_fields()
-        for slot, field, holder in (
-            ("embeddings", self.embed_api_key, config.embedding_provider),
-            ("images", self.image_key, config.image_endpoint),
-            ("videos", self.video_key, config.video_endpoint),
-            ("private", self.private_key, config.private_provider),
-        ):
-            if (
-                slot in self._unread_at_open
-                and holder is not None
-                and holder.api_key
-                and not field.text()
-            ):
-                field.setText(holder.api_key)
+        self._show_read()
+        # What was confirmed for plain http, or is held back from it, could
+        # not be told without the keys.
+        self._take_plain()
+        self._refresh_held_back()
         if unchanged:
             self._opened = self._state()  # nothing typed yet: Close asks about nothing
         self.unlock_button.hide()
         self.unlock_note.setText("The keychain is unlocked: the saved keys are read.")
 
+    def _show_read(self) -> None:
+        """Each key, and each address's password, the keychain held back and
+        the settings in use have now, into its field where that is still as it
+        opened. A field that has shown it is like any other from then on:
+        emptied, the key is removed (it was kept, and said nothing)."""
+        config = self.config
+        endpoints = self._endpoints_as_typed()
+        for index, (origin, copy) in enumerate(zip(self._origins, endpoints, strict=True)):
+            saved = config.endpoint_named(origin) if origin is not None else None
+            if saved is not None:
+                read = self._read_of(f"provider:{origin}", saved, copy.api_key, copy.base_url)
+                endpoints[index] = copy.model_copy(update=read)
+        if self._selected is not None:
+            self._load_endpoint_fields()
+        private = config.private_provider
+        if private_service_of(private) != self._private_shown:
+            private = None  # the fields are another service's now
+        for slot, key, address, saved in (
+            ("embeddings", self.embed_api_key, self.embed_base_url, config.embedding_provider),
+            ("images", self.image_key, self.image_url, config.image_endpoint),
+            ("videos", self.video_key, self.video_url, config.video_endpoint),
+            ("private", self.private_key, self.private_url, private),
+        ):
+            if saved is None:
+                continue
+            read = self._read_of(slot, saved, key.text(), address.text())
+            for field, value in ((key, read.get("api_key")), (address, read.get("base_url"))):
+                if value is not None:
+                    field.setText(value)
+
+    def _read_of(self, slot: str, saved: KeyHolder, key: str, address: str) -> dict[str, str]:
+        """What `_show_read` puts in one endpoint's fields, which hold `key`
+        and `address`: they are shown from here on."""
+        read = {}
+        if slot in self._unread_at_open and saved.api_key and not key.strip():
+            read["api_key"] = saved.api_key
+            self._unread_at_open.discard(slot)
+        slot = f"{keychain.ADDRESS}{slot}"
+        if slot in self._unread_at_open and self._less_its_password(saved.base_url, address):
+            read["base_url"] = saved.base_url
+            self._unread_at_open.discard(slot)
+        return read
+
+    @staticmethod
+    def _less_its_password(saved: str, typed: str) -> bool:
+        return saved != typed.strip() and without_password(saved) == typed.strip()
+
     def _keep_read_meanwhile(self, typed: Config) -> None:
         """A key (or an address's password) the keychain held back as the
-        dialog opened and gave since (Unlock), its field left as it was: the
-        key in use is kept. Taken as emptied, Save would have deleted it."""
+        dialog opened and gave since, whose field never showed it: the one in
+        use is kept. Taken as emptied, Save would have deleted it. By the name
+        each endpoint was saved under, never by the one it has now: that may
+        have been another's."""
+        was = {
+            f"provider:{settings.name}": f"provider:{origin}" if origin is not None else None
+            for origin, settings in zip(self._origins, typed.providers, strict=True)
+        }
         current = dict(keychain.slots(self.config))
         for slot, holder in keychain.slots(typed):
-            now = current.get(slot)
-            if slot in self._unread_at_open and not holder.api_key and now is not None:
-                holder.api_key = now.api_key
+            saved = was.get(slot, slot)
+            if saved in self._unread_at_open and not holder.api_key and saved in current:
+                holder.api_key = current[saved].api_key
         addresses = dict(keychain.address_slots(self.config))
         for slot, holder in keychain.address_slots(typed):
-            now = addresses.get(slot)
-            if (
-                slot in self._unread_at_open
-                and now is not None
-                and now.base_url != holder.base_url
-                and without_password(now.base_url) == holder.base_url
-            ):
-                holder.base_url = now.base_url
+            slot = slot.removeprefix(keychain.ADDRESS)
+            saved = f"{keychain.ADDRESS}{was.get(slot, slot)}"
+            if saved in self._unread_at_open and saved in addresses:
+                address = addresses[saved].base_url
+                if self._less_its_password(address, holder.base_url):
+                    holder.base_url = address
 
     def _route_endpoint(self, model: str) -> str | None:
         """The address of the endpoint a model's reference resolves to, as
@@ -3413,18 +3477,18 @@ class SettingsDialog(QDialog):
         unasked = [
             move
             for move in moves
-            if (move.slot, move.now) not in self._moves_answered
+            if (move.holder.api_key, move.now) not in self._moves_answered
             and (ask_declined or not move.declined)
         ]
         if unasked:
             self._ask_about(unasked, after_no)
         for move in moves:
-            answer = self._moves_answered.get((move.slot, move.now))
+            answer = self._moves_answered.get((move.holder.api_key, move.now))
             if answer:
                 move.allow()
             elif answer is False or move.declined:
                 move.decline()
-        return all(self._moves_answered.get((move.slot, move.now)) for move in moves)
+        return all(self._moves_answered.get((move.holder.api_key, move.now)) for move in moves)
 
     def _ask_about(self, unasked: list[KeyMove], after_no: str) -> bool:
         """The question about `unasked`, every key at once, No the default;
@@ -3452,7 +3516,7 @@ class SettingsDialog(QDialog):
             QMessageBox.No,
         )
         for move in unasked:
-            self._moves_answered[(move.slot, move.now)] = answer == QMessageBox.Yes
+            self._moves_answered[(move.holder.api_key, move.now)] = answer == QMessageBox.Yes
         return answer == QMessageBox.Yes
 
     def _held_back(self) -> list[KeyMove]:
@@ -3536,7 +3600,7 @@ class SettingsDialog(QDialog):
     def _ask_again(self, move: KeyMove, note: QLabel) -> None:
         """Ask again… beside a held-back key: the question now, its answer
         kept for Save (which moves the key, or keeps it held back)."""
-        self._moves_answered.pop((move.slot, move.now), None)
+        self._moves_answered.pop((move.holder.api_key, move.now), None)
         if self._ask_about([move], "Save keeps your answer."):
             note.setText(
                 f"The saved key for {_key_said(move.slot)} will be sent to {move.now} once you "
@@ -3740,15 +3804,20 @@ class SettingsDialog(QDialog):
 
     def _as_opened(self) -> None:
         """What the dialog remembers of how things stood as it opened, taken
-        afresh from the settings just saved."""
+        afresh from the settings just saved, and any key they hold that its
+        field doesn't show (one read by the Save itself): left blank, the next
+        Save took it for one the author had emptied, and deleted it."""
         config = self.config
         self._endpoints = [p.model_copy(deep=True) for p in config.providers] or self._endpoints
         self._origins = [p.name for p in config.providers] or self._origins
         self._named = [p.name for p in self._endpoints]
-        self._plain_at_open = keys_in_the_clear(config)
-        self._plain_confirmed = [
-            entry for entry in self._plain_at_open if confirmed_in_clear(config, entry)
-        ]
+        self._load_endpoint_fields()
+        self._show_read()
+        self._unread_at_open = self._held_back_slots()
+        if not self._unread_at_open:
+            self.unlock_button.hide()
+            self.unlock_note.hide()
+        self._take_plain()
         self._plain_allowed = []
         self._moves_answered = {}
         self._model_at_open = self.model.text().strip()
@@ -3771,7 +3840,8 @@ class SettingsDialog(QDialog):
         embed_url = self.embed_base_url.text().strip()
         try:
             self._check_addresses(endpoints, embed_url)
-            self._carry_keys(endpoints)
+            self._read_for_renames(endpoints)
+            embed_url = self.embed_base_url.text().strip()  # with its password, once read
             typed = self._as_typed(endpoints, embed_url)
             self._keep_read_meanwhile(typed)
             self._check_keys(typed)
@@ -3795,7 +3865,7 @@ class SettingsDialog(QDialog):
             return False
 
         # The list as it stands replaces the saved one: a renamed endpoint is
-        # the same entry under its new name (its key with it, `_carry_keys`),
+        # the same entry under its new name (its key with it, `_read_for_renames`),
         # a removed one is gone, key and all (storage/repository.py drops its
         # keychain slot). Every copy was checked above; the fields it doesn't
         # show (timeout, extra_body) rode along in the copy.

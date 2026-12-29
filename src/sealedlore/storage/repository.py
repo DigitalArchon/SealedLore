@@ -455,13 +455,17 @@ def _take_listing(config: Config, root: Path | None, field: str) -> None:
     _LISTING_SAVED[(_config_key(root), field)] = _listing_of(config, field)
 
 
-def _fill_keys(config: Config, root: Path | None) -> str | None:
+def _fill_keys(config: Config, root: Path | None, *, in_use: bool = True) -> str | None:
     """Each key the keychain holds, put back, and each address's password;
     what went wrong, if anything. A key saved before the place it is for
     was recorded takes its address's now (`bind_unbound_keys`), and one whose
-    address was since edited to another place is said, never sent there."""
+    address was since edited to another place is said, never sent there.
+    `in_use`: `config` is the one the app uses (`keychain.read`)."""
     try:
-        notes = [_fill_api_keys(config, root), _fill_addresses(config, root)]
+        notes = [
+            _fill_api_keys(config, root, in_use=in_use),
+            _fill_addresses(config, root, in_use=in_use),
+        ]
     except keychain.Locked:
         # Not asked to unlock by the start (its prompt would stay up): the
         # window offers Unlock beside this, which reads them with no restart.
@@ -499,11 +503,13 @@ def refill_keys(copy: Config, root: Path | None) -> tuple[Config, str | None]:
     unlocked (Unlock): put into `copy` (`copy_config`) as the start would
     have (`_fill_keys`), with what went wrong, if anything. Off the window's
     thread (each read is the keychain's, ANSWER_SECONDS at most);
-    `keep_refilled` puts them into the config in use."""
-    return copy, _fill_keys(copy, root)
+    `keep_refilled` puts them into the config in use. Until it has, they are
+    still only the keychain's: a save made between the two found them blank,
+    took them for keys the author had emptied, and deleted them."""
+    return copy, _fill_keys(copy, root, in_use=False)
 
 
-def keep_refilled(config: Config, refilled: Config) -> list[str]:
+def keep_refilled(config: Config, refilled: Config, root: Path | None) -> list[str]:
     """On the window's thread: each key `refill_keys` read into the config in
     use, where its field is still empty (a key typed meanwhile stands), and
     each address's password where the address is still the one it was typed
@@ -511,20 +517,22 @@ def keep_refilled(config: Config, refilled: Config) -> list[str]:
     filled = []
     found = dict(keychain.slots(refilled))
     for slot, holder in keychain.slots(config):
-        if slot in config.keychain_slots and not holder.api_key and slot in found:
-            if found[slot].api_key:
-                holder.api_key = found[slot].api_key
-                filled.append(slot)
+        value = found[slot].api_key if slot in found else ""
+        if slot not in config.keychain_slots or not value:
+            continue
+        if not holder.api_key:
+            holder.api_key = value
+            filled.append(slot)
+        keychain.now_in_use(slot, root, value)
     addresses = dict(keychain.address_slots(refilled))
     for slot, holder in keychain.address_slots(config):
         stored = addresses[slot].base_url if slot in addresses else ""
-        if (
-            slot in config.keychain_slots
-            and stored != holder.base_url
-            and without_password(stored) == holder.base_url
-        ):
+        if slot not in config.keychain_slots or without_password(stored) == stored:
+            continue
+        if stored != holder.base_url and without_password(stored) == holder.base_url:
             holder.base_url = stored
             filled.append(slot)
+        keychain.now_in_use(slot, root, stored)
     bind_unbound_keys(config)
     return filled
 
@@ -559,14 +567,14 @@ def _whose(slot: str) -> str:
     return _SLOTS_SAID.get(slot, slot.removeprefix("provider:"))
 
 
-def _fill_api_keys(config: Config, root: Path | None) -> str | None:
+def _fill_api_keys(config: Config, root: Path | None, *, in_use: bool) -> str | None:
     """Each key the keychain holds, put back; what is missing, if anything.
     Raises KeychainError."""
     missing: list[str] = []
     for slot, holder in keychain.slots(config):
         if slot not in config.keychain_slots or holder.api_key:
             continue
-        value = keychain.read(slot, root)
+        value = keychain.read(slot, root, in_use=in_use)
         if value is None:
             missing.append(slot)
         else:
@@ -590,7 +598,7 @@ def _fill_api_keys(config: Config, root: Path | None) -> str | None:
     return " ".join(notes) or None
 
 
-def _fill_addresses(config: Config, root: Path | None) -> str | None:
+def _fill_addresses(config: Config, root: Path | None, *, in_use: bool) -> str | None:
     """Each address as it was typed, from the keychain: only while the
     file's address is that one less its password, so the password goes to
     no address but the one it was typed for, however the file is edited.
@@ -602,7 +610,7 @@ def _fill_addresses(config: Config, root: Path | None) -> str | None:
         written = holder.base_url
         if slot not in config.keychain_slots or without_password(written) != written:
             continue
-        stored = keychain.read(slot, root)  # KeychainError: said as for a key
+        stored = keychain.read(slot, root, in_use=in_use)  # KeychainError: as for a key
         if stored is None:
             lost.append(slot.removeprefix(keychain.ADDRESS))
         elif without_password(stored) == written:

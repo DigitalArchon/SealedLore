@@ -544,8 +544,11 @@ def absent(slot: str, root: Path | None) -> bool:
         return account(slot, root) in _absent
 
 
-def read(slot: str, root: Path | None) -> str | None:
-    """The key, or None when the keychain has none. Raises KeychainError."""
+def read(slot: str, root: Path | None, *, in_use: bool = True) -> str | None:
+    """The key, or None when the keychain has none. Raises KeychainError.
+    `in_use`: it goes straight into the config in use, so from here on a save
+    that finds it blank there deletes it (`known`: the author emptied it).
+    Without, it is only read: `now_in_use` says when it is there."""
     name = account(slot, root)
     unlock = _users_own.get()  # the caller's, not the keychain thread's
     try:
@@ -559,9 +562,17 @@ def read(slot: str, root: Path | None) -> str | None:
         if value is None:
             _absent.add(name)
         else:
-            _known[name] = value
+            if in_use:
+                _known[name] = value
             _absent.discard(name)
     return value
+
+
+def now_in_use(slot: str, root: Path | None, value: str) -> None:
+    """What was read with `in_use` off is in the config in use now, or was
+    changed there by the author meanwhile."""
+    with _lock:
+        _known.setdefault(account(slot, root), value)
 
 
 def write(slot: str, root: Path | None, value: str) -> None:

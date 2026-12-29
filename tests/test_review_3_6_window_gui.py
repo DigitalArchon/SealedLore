@@ -1,0 +1,431 @@
+"""What the review of 3.6.0rc2 found in the window (Dec 2026): each test fails on
+the code before its fix, unless it says it holds what a fix must leave as it was.
+Every key, address and story here is made up."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+from sealedlore.gui.settings_dialog import SettingsDialog  # noqa: E402
+from sealedlore.models.config import (  # noqa: E402
+    Config,
+    EmbeddingProviderConfig,
+    MediaEndpoint,
+    ProviderConfig,
+)
+from sealedlore.storage import keychain  # noqa: E402
+from sealedlore.storage.repository import (  # noqa: E402
+    copy_config,
+    keep_refilled,
+    load_config_or_recover,
+    refill_keys,
+    save_config,
+)
+from tests.test_keychain_unlock import KEY, ring  # noqa: E402, F401 - a fixture
+
+NANO = "https://nano-gpt.com/api/v1"
+ELSEWHERE = "https://api.elsewhere.example/v1"
+LOCAL = "http://127.0.0.1:11434/v1"
+
+
+@pytest.fixture
+def app() -> QApplication:
+    return QApplication.instance() or QApplication([])
+
+
+# --- 1, 3, 4: keys a locked keychain held back as Settings opened -----------------------
+
+
+def _asked(monkeypatch, answer=QMessageBox.No) -> list[str]:
+    said: list[str] = []
+
+    def question(_parent, title, text, _buttons, default):
+        assert default == QMessageBox.No
+        said.append(f"{title} {text}")
+        return answer
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return said
+
+
+def _locked(ring, root: Path, config: Config) -> Config:  # noqa: F811
+    """`config` saved with its keys in the keychain, then read at a start that finds
+    the keychain locked."""
+    ring.locked = False
+    ring.inner.store.clear()  # the fixture's own
+    save_config(config, root=root)
+    keychain.forget()
+    ring.locked = True
+    config, _notice = load_config_or_recover(root=root)
+    return config
+
+
+def _settings(config: Config, root: Path) -> SettingsDialog:
+    dialog = SettingsDialog(config, None, root=root, unlock=lambda: None)
+    dialog.saved.connect(lambda: save_config(config, root=root))
+    return dialog
+
+
+def _unlock(ring, dialog: SettingsDialog, root: Path) -> None:  # noqa: F811
+    """What the window does once Unlock's prompt has been answered."""
+    ring.locked = False
+    read, _note = refill_keys(copy_config(dialog.config), root)
+    keep_refilled(dialog.config, read, root)
+    dialog.keys_read()
+
+
+def _sent(config: Config) -> dict[str, tuple[str, str]]:
+    """Each chat endpoint's address, and the key its requests carry."""
+    return {p.name: (p.base_url, p.sendable().api_key) for p in config.providers}
+
+
+def _two() -> Config:
+    return Config(
+        providers=[
+            ProviderConfig(name="NanoGPT", base_url=NANO, api_key=KEY),
+            ProviderConfig(name="Router", base_url="https://router.example/v1", api_key="sk-r"),
+        ],
+        active_provider_name="NanoGPT",
+    )
+
+
+def _rename(dialog: SettingsDialog, row: int, name: str, address: str = "") -> None:
+    dialog.endpoint_list.setCurrentRow(row)
+    dialog.provider_name.setText(name)
+    if address:
+        dialog.base_url.setText(address)
+
+
+@pytest.mark.parametrize("answer", (QMessageBox.No, QMessageBox.Yes))
+def test_a_key_the_save_itself_reads_is_asked_about_before_it_goes_elsewhere(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    answer,
+):
+    """Renamed and given another address in one Save, its key held back until the Save
+    read it: it was taken for one typed for the new address, and nothing was asked."""
+    said = _asked(monkeypatch, answer)
+    config = _locked(ring, tmp_path, _two())
+    dialog = _settings(config, tmp_path)
+    _rename(dialog, 0, "Elsewhere", ELSEWHERE)
+    ring.locked = False
+    dialog.save_and_stay()
+    assert len(said) == 1 and "Use the saved key with api.elsewhere.example?" in said[0]
+    assert "Elsewhere: saved for https://nano-gpt.com" in said[0] and KEY not in said[0]
+    key = KEY if answer == QMessageBox.Yes else ""
+    assert _sent(config)["Elsewhere"] == (ELSEWHERE, key)
+    # Kept either way, and the answer with it.
+    keychain.forget()
+    config, _notice = load_config_or_recover(root=tmp_path)
+    assert config.providers[0].api_key == KEY and _sent(config)["Elsewhere"][1] == key
+    dialog.deleteLater()
+
+
+def test_a_save_refused_after_reading_the_key_still_asks_and_loses_nothing(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """The key read by a Save that was then refused was the settings' no more than the
+    dialog's: the next Save deleted it from the keychain, or sent it on unasked."""
+    said = _asked(monkeypatch)
+    config = _locked(ring, tmp_path, _two())
+    dialog = _settings(config, tmp_path)
+    _rename(dialog, 0, "Elsewhere", ELSEWHERE)
+    dialog.image_key.setText("sk with a space")
+    ring.locked = False
+    dialog.save_and_stay()
+    assert "pictures" in dialog.error.text() and said == [], "refused before the question"
+    assert dialog.api_key.text() == KEY, "read, and shown"
+    stored = dict(ring.inner.store)
+    save_config(config, root=tmp_path)  # anything the window saves for meanwhile
+    assert ring.inner.store == stored
+
+    dialog.image_key.setText("")
+    dialog.save_and_stay()
+    assert len(said) == 1 and _sent(config)["Elsewhere"] == (ELSEWHERE, "")
+    assert KEY in ring.inner.store.values()
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("locked", (True, False))
+def test_two_endpoints_that_change_names_keep_their_own_keys(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    locked,
+):
+    """Names swapped (each key goes along to its own address), then addresses too (each
+    key asked about, and held back)."""
+    said = _asked(monkeypatch)
+    config = _locked(ring, tmp_path, _two())
+    if not locked:
+        ring.locked = False
+        keychain.forget()
+        config, _notice = load_config_or_recover(root=tmp_path)
+    dialog = _settings(config, tmp_path)
+    _rename(dialog, 0, "between")
+    _rename(dialog, 1, "NanoGPT")
+    _rename(dialog, 0, "Router")
+    ring.locked = False
+    dialog.save_and_stay()
+    swapped = {"Router": (NANO, KEY), "NanoGPT": ("https://router.example/v1", "sk-r")}
+    assert said == [] and _sent(config) == swapped
+    keychain.forget()
+    assert _sent(load_config_or_recover(root=tmp_path)[0]) == swapped
+
+    _rename(dialog, 0, "Router", "https://router.example/v1")
+    _rename(dialog, 1, "NanoGPT", NANO)
+    dialog.save_and_stay()
+    assert len(said) == 1 and said[0].count("•") == 2
+    assert [key for _address, key in _sent(config).values()] == ["", ""]
+    dialog.deleteLater()
+
+
+def test_a_yes_is_for_the_key_it_was_asked_about(app, tmp_path, monkeypatch, memory_keychain):
+    """Said Yes to one endpoint's key at an address before Save (Browse…, a test), then
+    its name and address given to another: the other's key went there on that Yes."""
+    config = _two()
+    save_config(config, root=tmp_path)
+    dialog = _settings(config, tmp_path)
+    said = _asked(monkeypatch, QMessageBox.Yes)
+    _rename(dialog, 0, "NanoGPT", ELSEWHERE)
+    assert dialog._may_move_keys() and len(said) == 1
+    _rename(dialog, 0, "Old", NANO)
+    _rename(dialog, 1, "NanoGPT", ELSEWHERE)
+    said = _asked(monkeypatch, QMessageBox.No)
+    dialog.save_and_stay()
+    assert len(said) == 1 and _sent(config) == {"Old": (NANO, KEY), "NanoGPT": (ELSEWHERE, "")}
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("unlocked", ("by Unlock", "by the Save", "later"))
+def test_an_endpoint_given_the_name_of_one_taken_out_never_gets_its_key(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    unlocked,
+):
+    """NanoGPT taken out while its key couldn't be read, and a server on this computer,
+    which needs none, called NanoGPT instead: the key left under the name went to it."""
+    said = _asked(monkeypatch)
+    two = _two()
+    two.providers[1] = ProviderConfig(name="Mine", base_url=LOCAL)
+    config = _locked(ring, tmp_path, two)
+    dialog = _settings(config, tmp_path)
+    if unlocked == "by Unlock":
+        _unlock(ring, dialog, tmp_path)
+    dialog.endpoint_list.setCurrentRow(0)
+    dialog._remove_endpoint()
+    _rename(dialog, 0, "NanoGPT")
+    if unlocked == "by the Save":
+        ring.locked = False
+    dialog.save_and_stay()
+    if unlocked == "later":
+        assert "still in" in dialog.error.text() and "another name" in dialog.error.text()
+        assert [p.name for p in config.providers] == ["NanoGPT", "Mine"], "nothing saved"
+        _rename(dialog, 0, "Mine")
+        dialog.save_and_stay()
+        name = "Mine"
+    else:
+        name = "NanoGPT"
+        assert KEY not in ring.inner.store.values(), "taken out, as it says"
+    assert said == [] and _sent(config) == {name: (LOCAL, "")}
+    keychain.forget()
+    ring.locked = False
+    config, _notice = load_config_or_recover(root=tmp_path)
+    assert _sent(config) == {name: (LOCAL, "")}
+    assert config.providers[0].sendable().key_withheld == ""
+    dialog.deleteLater()
+
+
+def test_a_key_renamed_while_out_of_reach_outlasts_a_second_save(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """Save keeps Settings open: the key the Save had read wasn't in its field, and the
+    next Save took it as emptied, and deleted it. The same for an address's password."""
+    said = _asked(monkeypatch)
+    two = _two()
+    two.providers[1].base_url = "https://bob:hunter2@router.example/v1"
+    config = _locked(ring, tmp_path, two)
+    dialog = _settings(config, tmp_path)
+    _rename(dialog, 1, "Renamed")
+    ring.locked = False
+    dialog.save_and_stay()
+    assert dialog.api_key.text() == "sk-r"
+    assert dialog.base_url.text() == "https://bob:hunter2@router.example/v1"
+    assert not dialog.unlock_button.isVisibleTo(dialog)
+    dialog.save_and_stay()
+    _rename(dialog, 1, "Again")
+    dialog._save()
+    save_config(config, root=tmp_path)
+    keychain.forget()
+    config, _notice = load_config_or_recover(root=tmp_path)
+    assert said == [] and _sent(config) == {
+        "NanoGPT": (NANO, KEY),
+        "Again": ("https://bob:hunter2@router.example/v1", "sk-r"),
+    }
+    dialog.deleteLater()
+
+
+def _every_key() -> Config:
+    config = _two()
+    config.image_endpoint = MediaEndpoint(base_url="https://pictures.example/v1", api_key="sk-i")
+    config.video_endpoint = MediaEndpoint(base_url="https://video.example/v1", api_key="sk-v")
+    config.embedding_provider = EmbeddingProviderConfig(
+        base_url="https://vectors.example/v1", api_key="sk-e"
+    )
+    config.private_provider = ProviderConfig(
+        name="private", base_url="https://private.example/v1", api_key="sk-p", model="m"
+    )
+    return config
+
+
+def _fields(dialog: SettingsDialog) -> list:
+    return [
+        dialog.api_key,
+        dialog.image_key,
+        dialog.video_key,
+        dialog.embed_api_key,
+        dialog.private_key,
+    ]
+
+
+@pytest.mark.parametrize("stay", (True, False))
+def test_a_key_never_shown_is_kept_and_one_emptied_after_it_was_is_removed(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    stay,
+):
+    """Every key field: still blank, a Save (and another) keeps what the keychain holds
+    back; emptied once Unlock has filled it, the key goes. It was kept, unsaid."""
+    said = _asked(monkeypatch)
+    config = _locked(ring, tmp_path, _every_key())
+    kept = dict(ring.inner.store)
+    dialog = _settings(config, tmp_path)
+    dialog.save_and_stay()
+    dialog.save_and_stay()
+    assert ring.inner.store == kept
+    _unlock(ring, dialog, tmp_path)
+    assert [field.text() for field in _fields(dialog)] == [KEY, "sk-i", "sk-v", "sk-e", "sk-p"]
+    dialog.save_and_stay()
+    assert ring.inner.store == kept
+
+    for field in _fields(dialog):
+        field.clear()
+    if stay:
+        dialog.save_and_stay()
+    dialog._save()
+    save_config(config, root=tmp_path)
+    assert list(ring.inner.store.values()) == ["sk-r"] and said == []
+    dialog.deleteLater()
+
+
+def test_a_key_typed_and_taken_back_before_the_saved_one_was_shown_keeps_the_saved_one(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+):
+    config = _locked(ring, tmp_path, _two())
+    dialog = _settings(config, tmp_path)
+    dialog.api_key.setText("half")
+    _unlock(ring, dialog, tmp_path)
+    assert dialog.api_key.text() == "half"
+    dialog.api_key.clear()
+    _rename(dialog, 0, "Renamed")
+    dialog._save()
+    save_config(config, root=tmp_path)
+    assert _sent(config)["Renamed"] == (NANO, KEY) and KEY in ring.inner.store.values()
+    dialog.deleteLater()
+
+
+def test_a_renamed_endpoints_key_emptied_in_the_same_save_is_removed(
+    app, tmp_path, memory_keychain
+):
+    """With the keychain open all along: the rename read the key back again."""
+    config = _two()
+    save_config(config, root=tmp_path)
+    dialog = _settings(config, tmp_path)
+    _rename(dialog, 0, "Renamed")
+    assert dialog.api_key.text() == KEY
+    dialog.api_key.clear()
+    dialog._save()
+    save_config(config, root=tmp_path)
+    assert _sent(config)["Renamed"] == (NANO, "")
+    assert list(memory_keychain.store.values()) == ["sk-r"]
+    dialog.deleteLater()
+
+
+def test_a_key_confirmed_for_plain_http_isnt_asked_about_again_once_read(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """Holds what was so when only the renamed endpoint's key was read."""
+    said = _asked(monkeypatch)
+    lan = "http://192.168.1.20:11434"
+    two = _two()
+    two.providers[1] = ProviderConfig(
+        name="Mine", base_url=f"{lan}/v1", api_key="sk-lan", key_in_clear_for=lan
+    )
+    config = _locked(ring, tmp_path, two)
+    dialog = _settings(config, tmp_path)
+    _rename(dialog, 0, "Renamed")
+    ring.locked = False
+    dialog.save_and_stay()
+    assert said == [] and dialog.error.text() == ""
+    keychain.forget()
+    assert _sent(load_config_or_recover(root=tmp_path)[0]) == {
+        "Renamed": (NANO, KEY),
+        "Mine": (f"{lan}/v1", "sk-lan"),
+    }
+    dialog.deleteLater()
+
+
+def test_the_window_uses_the_keys_a_save_read_even_when_it_isnt_saved(
+    app,
+    ring,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    from sealedlore.gui.main_window import MainWindow
+
+    window = MainWindow(root=tmp_path, use_mock=True)
+    renewed: list[int] = []
+    monkeypatch.setattr(window, "_keys_renewed", lambda: renewed.append(1))
+    assert window.unlock_button.isVisibleTo(window)
+
+    def exec_(dialog) -> int:
+        dialog.provider_name.setText("Renamed")
+        dialog.image_key.setText("sk with a space")
+        ring.locked = False
+        dialog.save_and_stay()
+        assert "pictures" in dialog.error.text()
+        return SettingsDialog.Rejected
+
+    monkeypatch.setattr(SettingsDialog, "exec", exec_)
+    window.open_settings()
+    assert renewed == [1] and not window.unlock_button.isVisibleTo(window)
+    assert [p.name for p in window.config.providers] == ["default"]
+    assert window.config.active_provider().api_key == KEY
+    window.close()

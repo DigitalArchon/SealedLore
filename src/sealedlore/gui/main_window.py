@@ -6312,7 +6312,13 @@ class MainWindow(
             self._settings_saved(story, model_before[0])
             model_before[0] = self.session.model if self.session else None
 
+        def keys_filled() -> None:
+            # A Save there read the keys the keychain held back, as Unlock does.
+            self.unlock_button.setVisible(keys_held_back(self.config, self.root))
+            self._keys_renewed()
+
         dialog.saved.connect(applied)
+        dialog.keys_filled.connect(keys_filled)
         try:
             accepted = dialog.exec() == SettingsDialog.Accepted
         finally:
@@ -6371,7 +6377,7 @@ class MainWindow(
             self.statusBar().showMessage(f"The API keys couldn't be read: {error}", 20000)
             return
         refilled, note = result
-        filled = keep_refilled(self.config, refilled)
+        filled = keep_refilled(self.config, refilled, self.root)
         held = keys_held_back(self.config, self.root)
         self.unlock_button.setEnabled(True)
         self.unlock_button.setVisible(held)
