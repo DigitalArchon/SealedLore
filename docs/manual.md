@@ -494,13 +494,17 @@ in the data folder; the system lets go of it when SealedLore closes, however
 it closes.
 
 **Nothing waits for long.** Stop and Cancel give the window back within a
-few seconds, and closing the window ends SealedLore, whatever is still at
-work. Closing during a response stops it and closes as soon as it has
+few seconds, whatever the request is waiting for (an answer, or a server that
+can't be reached at all), and closing the window ends SealedLore, whatever is
+still at work. Closing during a response stops it and closes as soon as it has
 stopped; a job that can't take its Stop within three seconds (one waiting on
 a disk or a network share that has gone, say) is let go of: the window
 closes, nothing that job would still save is saved, and the story stays as
 it was last saved. A progress dialog's Stop does the same: after three
-seconds of "Stopping…" it goes, and the job is let go of. Files you choose
+seconds of "Stopping…" it goes, and the job is let go of. Only a job that is
+saving to the open story (a turn, a chapter, a review) keeps the story until
+it ends: held up by a disk that has gone, the status bar says it is still
+stopping, and closing SealedLore lets go of it. Files you choose
 on a network share (an import, an export, a plot file and its pictures) are
 read and written without the window waiting on the share, with a Cancel
 while it takes long, and a share that hasn't answered in ten seconds counts

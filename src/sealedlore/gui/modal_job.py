@@ -32,12 +32,19 @@ class _Label(QObject):
         self._progress.setLabelText(f"{self._words}\n{text}")
 
 
-class _Progress(QProgressDialog):
+class JobProgress(QProgressDialog):
     """A progress dialog that stays until its job has ended: once Stop was
     pressed it has no button, and Esc or the window's close box hid it while
     the job ran on (the state "Stopping…" was there to end)."""
 
     stopping = False
+
+    def stop_shown(self, words: str) -> None:
+        """Stop was pressed: it stays, with no button, saying so."""
+        self.stopping = True
+        self.setLabelText(words)
+        self.setCancelButton(None)
+        self.show()  # QProgressDialog hid itself as it was pressed
 
     def reject(self) -> None:
         if not self.stopping:
@@ -90,7 +97,7 @@ def run_with_progress(
     loop = QEventLoop()
     # Cleanup on the thread, never the worker's own finished (CONTRIBUTING.md).
     thread.finished.connect(loop.quit)
-    progress = _Progress(words, "Stop", 0, 0, parent)
+    progress = JobProgress(words, "Stop", 0, 0, parent)
     progress.setWindowTitle(title)
     progress.setWindowModality(Qt.WindowModal)
     progress.setMinimumDuration(0)
@@ -109,10 +116,7 @@ def run_with_progress(
         if on_stop is not None:
             on_stop()
         if not ended:
-            progress.stopping = True
-            progress.setLabelText(f"{words}\nStopping…")
-            progress.setCancelButton(None)
-            progress.show()
+            progress.stop_shown(f"{words}\nStopping…")
             QTimer.singleShot(LET_GO_MS, progress, let_go)
 
     progress.canceled.connect(stop)

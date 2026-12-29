@@ -5,6 +5,8 @@ Every key, address and story here is made up."""
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -13,23 +15,34 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
+from sealedlore.engine.session_plot import SessionNotice  # noqa: E402
+from sealedlore.engine.session_reasoning import ReasoningRuntime  # noqa: E402
+from sealedlore.gui.main_window import STILL_STOPPING, MainWindow  # noqa: E402
 from sealedlore.gui.settings_dialog import SettingsDialog  # noqa: E402
+from sealedlore.gui.worker import as_job  # noqa: E402
+from sealedlore.gui.workers import still_running  # noqa: E402
+from sealedlore.models.character import Character  # noqa: E402
 from sealedlore.models.config import (  # noqa: E402
     Config,
     EmbeddingProviderConfig,
     MediaEndpoint,
     ProviderConfig,
 )
+from sealedlore.models.story import Story  # noqa: E402
+from sealedlore.providers.base import TextDelta  # noqa: E402
 from sealedlore.storage import keychain  # noqa: E402
 from sealedlore.storage.repository import (  # noqa: E402
+    StoryBundle,
     copy_config,
     keep_refilled,
     load_config_or_recover,
     refill_keys,
     save_config,
+    save_story_bundle,
 )
+from tests.test_connect import silent  # noqa: E402, F401 - a fixture
 from tests.test_keychain_unlock import KEY, ring  # noqa: E402, F401 - a fixture
 
 NANO = "https://nano-gpt.com/api/v1"
@@ -459,3 +472,137 @@ def test_settings_asks_for_an_address_that_couldnt_be_read_and_then_about_its_ke
     assert len(said) == 1 and "Use the saved key with router.example?" in said[0]
     assert _sent(config)["Router"] == ("https://router.example/v1", "")
     assert config.providers[1].api_key == "sk-r"  # kept, for when Yes is said
+
+
+# --- 2: Stop while something doesn't answer ---------------------------------------------
+
+
+@pytest.fixture
+def quick_let_go(monkeypatch):
+    from sealedlore.gui import main_window
+
+    monkeypatch.setattr(main_window, "LET_GO_MS", 300)
+
+
+def _until(app, condition, seconds: float = 10.0) -> float:
+    began = time.monotonic()
+    while not condition() and time.monotonic() - began < seconds:
+        app.processEvents()
+        time.sleep(0.005)
+    return time.monotonic() - began
+
+
+def _stop_button(dialog) -> QPushButton:
+    return next(b for b in dialog.findChildren(QPushButton) if b.text() == "Stop")
+
+
+def _shut(app, window: MainWindow) -> None:
+    """Closed, and its job's thread ended, however the test went: Qt aborts the whole
+    run over one destroyed running."""
+    window.close()
+    _until(app, lambda: not still_running(), 40)
+
+
+def test_stop_gives_the_window_back_while_the_endpoint_doesnt_answer(
+    app,
+    tmp_path,
+    monkeypatch,
+    silent,  # noqa: F811
+):
+    """A connection still being made was none a Stop could end: the window stayed busy
+    until it failed by itself."""
+    # The model's own request, not the list of models before it, which a Stop reached.
+    monkeypatch.setattr(ReasoningRuntime, "_read_listing", lambda self: None)
+    lab = ProviderConfig(
+        name="Lab", base_url=f"{silent}/v1", api_key="k", model="m", timeout_seconds=15
+    )
+    save_config(Config(providers=[lab], active_provider_name="Lab"), root=tmp_path)
+    jane = Character(name="Jane Moss", summary="A scout.")
+    story = Story(title="Hellsville", held_character_id=jane.id)
+    save_story_bundle(StoryBundle(story=story, cast=[jane]), root=tmp_path)
+    window = MainWindow(root=tmp_path)
+    try:
+        window.open_story(story.id)
+        window.composer.input.setPlainText("I try the door.")
+        window.send_turn()
+        _until(app, lambda: False, 0.5)
+        assert window._busy
+        window.stop_generation()
+        assert _until(app, lambda: not window._busy, 8) < 2.5
+        assert window.composer.input.toPlainText() == "I try the door."
+        assert "No passage came" in window.statusBar().currentMessage()
+
+        window.suggest_turn()
+        _until(app, lambda: False, 0.5)
+        assert window._busy and window._busy_dialog is not None
+        _stop_button(window._busy_dialog).click()
+        assert _until(app, lambda: not window._busy, 8) < 2.5
+        assert window._busy_dialog is None and window.composer.input.isEnabled()
+    finally:
+        _shut(app, window)
+
+
+def test_a_jobs_progress_stays_up_stopping_until_it_ends_but_not_for_good(
+    app, tmp_path, quick_let_go
+):
+    """It hid itself as Stop was pressed, with the window dead under it and no word."""
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.show()
+    stuck = threading.Event()
+
+    @as_job
+    def job():
+        stuck.wait(10)
+
+    try:
+        window._start(job, streaming=False, busy_text="Reading the story…")
+        dialog = window._busy_dialog
+        _stop_button(dialog).click()
+        assert dialog.isVisible() and dialog.labelText() == "Stopping…"
+        window._on_notice("Reading chapter 2…")
+        assert dialog.labelText() == "Stopping…"
+        dialog.reject()  # Esc
+        assert dialog.isVisible() and window._busy
+
+        # Stuck where no Stop reaches: the window can be closed, and says so.
+        assert _until(app, lambda: window._busy_dialog is None, 5) < 4
+        assert window._busy and window.statusBar().currentMessage() == STILL_STOPPING
+        stuck.set()
+        _until(app, lambda: not window._busy)
+        assert window.statusBar().currentMessage() != STILL_STOPPING
+    finally:
+        stuck.set()
+        _shut(app, window)
+
+
+def test_a_job_that_takes_its_stop_is_never_said_to_be_stopping_still(app, tmp_path, quick_let_go):
+    """Nor one that takes it for a skip, and goes on."""
+    window = MainWindow(root=tmp_path, use_mock=True)
+
+    def ends():
+        while not window._worker.stopping:
+            time.sleep(0.01)
+        yield TextDelta("x")
+
+    window._start(ends, streaming=False, busy_text="Reading…")
+    _stop_button(window._busy_dialog).click()
+    _until(app, lambda: not window._busy)
+    assert window._busy_dialog is None
+    _until(app, lambda: False, 0.5)
+    assert window.statusBar().currentMessage() != STILL_STOPPING
+
+    go_on = threading.Event()
+
+    def skips():
+        while not window._worker.stopping:
+            time.sleep(0.01)
+        yield SessionNotice("Going on without their answers.", stop_taken=True)
+        go_on.wait(10)
+
+    window._start(skips, streaming=False)
+    window.stop_generation()
+    _until(app, lambda: False, 0.6)
+    assert window._busy and window.statusBar().currentMessage() != STILL_STOPPING
+    go_on.set()
+    _until(app, lambda: not window._busy)
+    window.close()

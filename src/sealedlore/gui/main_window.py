@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
-    QProgressDialog,
     QSplitter,
     QToolButton,
     QVBoxLayout,
@@ -92,6 +91,7 @@ from sealedlore.gui.guides import WRITING_LABEL, WRITING_TIP, open_guide
 from sealedlore.gui.inspector import ContextInspector
 from sealedlore.gui.lore_panel import LorePanel
 from sealedlore.gui.markdown_text import forget as forget_drawn_text
+from sealedlore.gui.modal_job import JobProgress
 from sealedlore.gui.model_hosts import hosts_catalog
 from sealedlore.gui.model_picker import (
     ModelCatalog,
@@ -272,6 +272,10 @@ from sealedlore.tree import path_to
 # The panel beside the story: its title with no story open, and what each
 # of its pages shows, after the page's name (`_sync_dock_title`).
 NO_STORY_TITLE = "Open a story to see its pages here"
+# After a Stop that hasn't ended its job (`_still_stopping`).
+STILL_STOPPING = (
+    "Still stopping: something this waits for doesn't answer. You can close SealedLore meanwhile."
+)
 # Over the page of a story that stands on no message though it has some: the
 # first message of a branch from the story's very start, taken back.
 TAKEN_BACK_FIRST = (
@@ -520,7 +524,7 @@ class MainWindow(
         # What the plot holds back from the Cast and Lore tabs, as last shown.
         self._shown_hidden: set[str] = set()
         # The progress dialog of a background job (see _start's busy_text).
-        self._busy_dialog: QProgressDialog | None = None
+        self._busy_dialog: JobProgress | None = None
         # The endpoint's model list, for every Browse… and the model button.
         self.catalog = ModelCatalog(self)
         self._asking = False
@@ -4450,7 +4454,7 @@ class MainWindow(
     def _show_busy(self, text: str | None) -> None:
         if text is None:
             return
-        dialog = QProgressDialog(text, "Stop", 0, 0, self._dialog_parent())
+        dialog = JobProgress(text, "Stop", 0, 0, self._dialog_parent())
         dialog.setWindowTitle("SealedLore")
         dialog.setWindowModality(Qt.WindowModal)
         dialog.setMinimumDuration(0)
@@ -4462,8 +4466,10 @@ class MainWindow(
         self._busy_dialog = dialog
 
     def _on_busy_stopped(self) -> None:
+        # It stays until the job has ended (`_hide_busy`): gone at once, the
+        # window was left as it is under a job, with no word of why.
         if self._busy_dialog is not None:
-            self._busy_dialog.setLabelText("Stopping…")
+            self._busy_dialog.stop_shown("Stopping…")
         self.stop_generation()
 
     def _hide_busy(self) -> None:
@@ -4488,6 +4494,20 @@ class MainWindow(
                 self.statusBar().showMessage("Stopping the background reads", 4000)
             else:
                 self.statusBar().showMessage(self._stopping_words(), 4000)
+            worker = self._worker
+            QTimer.singleShot(LET_GO_MS, self, lambda: self._still_stopping(worker))
+
+    def _still_stopping(self, worker: GenerationWorker) -> None:
+        """LET_GO_MS after a Stop, for a job it hasn't ended: every request
+        ends at once, so what is left is the disk (the stories on a network
+        share that is gone). The job has the story, so the window stays as it
+        is under one, and says so until it ends; but its progress dialog goes,
+        or the window under it couldn't be closed, which lets go of the job
+        (`_let_go_of_job`)."""
+        if not self._busy or worker is not self._worker or not worker.stopping:
+            return  # it ended, or took the Stop for a skip and went on
+        self._hide_busy()
+        self.statusBar().showMessage(STILL_STOPPING)
 
     def _stopping_words(self) -> str:
         """What Stop says of the job it stops. Only a passage being written
@@ -4503,8 +4523,9 @@ class MainWindow(
     def _on_notice(self, text: str) -> None:
         self._waits.stop()
         self.statusBar().showMessage(text, 12000)
-        if getattr(self, "_progress_in_dialog", False) and self._busy_dialog is not None:
-            self._busy_dialog.setLabelText(text)
+        dialog = self._busy_dialog
+        if getattr(self, "_progress_in_dialog", False) and dialog and not dialog.stopping:
+            dialog.setLabelText(text)
 
     def _on_failed(self, message: str) -> None:
         # Said once the job has let go of the story (`_say_failed`): the
@@ -4695,6 +4716,8 @@ class MainWindow(
         self._background = False
         self._waits.stop()
         self._hide_busy()
+        if self.statusBar().currentMessage() == STILL_STOPPING:
+            self.statusBar().clearMessage()
         # Done whether or not the window closes next: it may yet stay (a
         # picture begun meanwhile is asked about), and skipped, it was left
         # streaming, with the job's controls and a stale transcript.

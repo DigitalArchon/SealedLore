@@ -37,6 +37,7 @@ import httpx
 
 from sealedlore.models.config import _same_host, shown
 from sealedlore.providers.base import ProviderError, StreamCancelled, checked_key
+from sealedlore.providers.connect import Opening
 from sealedlore.providers.http import make_client, reply_json, traced_socket, within
 from sealedlore.providers.privacy import MEDIA_WAY_OUT, plain_refusal
 from sealedlore.providers.streaming import (
@@ -136,7 +137,7 @@ class MediaHttp:
         self._owns_client = client is None
         self._lock = threading.Lock()
         self._cancelled = False
-        self._socket: socket.socket | None = None
+        self._socket: socket.socket | Opening | None = None
         self._wake = threading.Event()
 
     @property

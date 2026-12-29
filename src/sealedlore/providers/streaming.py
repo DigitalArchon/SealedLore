@@ -31,6 +31,7 @@ from sealedlore.providers.base import (
     StreamCompleted,
     StreamEvent,
 )
+from sealedlore.providers.connect import Opening
 from sealedlore.providers.http import ERROR_BODY_BYTES, make_client, traced_socket
 from sealedlore.providers.privacy import SERVICE_NAMES, plain_refusal, privacy_for
 from sealedlore.storage.atomic import outside_json
@@ -187,7 +188,7 @@ def _too_large(most: int) -> str:
     return f"the endpoint sent more than {most // (1024 * 1024)} MB; not read"
 
 
-def _shut_down(sock: socket.socket | None) -> None:
+def _shut_down(sock: socket.socket | Opening | None) -> None:
     if sock is None:
         return
     try:
@@ -243,11 +244,12 @@ class StreamingHttpProvider(ChatProvider):
         self._client = client
         self._owns_client = client is None
         # Cancellation (see cancel()): the socket of the request in flight,
-        # captured through httpcore's trace hook as the connection opens.
+        # captured through httpcore's trace hook as the connection opens, and
+        # before that the opening of it (providers/connect.py).
         self._lock = threading.Lock()
         self._in_flight = False
         self._cancelled = False
-        self._socket: socket.socket | None = None
+        self._socket: socket.socket | Opening | None = None
         self._sibling: StreamingHttpProvider | None = None
         # Set by cancel(), so a wait before a retry ends at once.
         self._wake = threading.Event()
@@ -314,7 +316,8 @@ class StreamingHttpProvider(ChatProvider):
 
         Closing a socket doesn't wake a thread blocked reading it; shutting it
         down does — measured at about a millisecond, both while waiting for
-        the first byte and mid-stream. Called from the GUI thread.
+        the first byte and mid-stream. A connection still being opened is no
+        longer waited for (providers/connect.py). Called from the GUI thread.
         """
         with self._lock:
             self._cancelled = True

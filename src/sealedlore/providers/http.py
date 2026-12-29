@@ -26,7 +26,9 @@ Three things every client here needs and none should have to remember:
 - **Every request opens a connection of its own.** A Stop ends a request by
   shutting its socket down, and sees the socket only as it is opened
   (`traced_socket`): on a connection kept from the request before, Stop did
-  nothing until the read timed out. One more TLS handshake a request.
+  nothing until the read timed out. One more TLS handshake a request. Before
+  the socket is open (the name looked up, the connection made), a Stop ends
+  the wait for it (providers/connect.py).
 - **A request says nothing of the software but the app's name.** Every one
   goes with `USER_AGENT` ("SealedLore"), whatever headers it was given, and
   none of the headers by which a library describes itself and this computer
@@ -54,6 +56,7 @@ import httpx
 from sealedlore.models.config import is_local_host, is_loopback_host
 from sealedlore.no_telemetry import strip_fingerprints
 from sealedlore.providers.base import ProviderError, StreamCancelled
+from sealedlore.providers.connect import Opening, make_stoppable, traced_opening
 from sealedlore.storage.atomic import outside_json
 from sealedlore.threads import BackgroundThread
 
@@ -63,14 +66,18 @@ from sealedlore.threads import BackgroundThread
 _SOCKET_STEPS = (".connect_tcp.complete", ".start_tls.complete")
 
 
-def traced_socket(event_name: str, info: dict[str, Any]) -> socket.socket | None:
+def traced_socket(event_name: str, info: dict[str, Any]) -> socket.socket | Opening | None:
     """For httpcore's `trace` extension: the socket the request in flight is
     read from, once a connect or TLS step has completed, so a Stop can shut
-    it down (a thread blocked reading a socket wakes only then). The latest
+    it down (a thread blocked reading a socket wakes only then); while such a
+    step is under way, what stands for it (`connect.Opening`). The latest
     step's supersedes the one before: TLS wraps the TCP socket and detaches
     it. Only "connection." steps were caught once, and behind HTTPS_PROXY the
     TLS socket came from the proxy's own step: Stop shut down the detached
     TCP socket (a swallowed EBADF) and waited for the next chunk."""
+    opening = traced_opening(event_name, info)
+    if opening is not None:
+        return opening
     if not event_name.endswith(_SOCKET_STEPS):
         return None
     stream = info.get("return_value")
@@ -79,7 +86,7 @@ def traced_socket(event_name: str, info: dict[str, Any]) -> socket.socket | None
     return sock if isinstance(sock, socket.socket) else None
 
 
-def shut_down(sock: socket.socket | None) -> None:
+def shut_down(sock: socket.socket | Opening | None) -> None:
     """Wake whatever is blocked reading `sock`: shutting a socket down does,
     closing it doesn't (but on Windows, where Winsock wakes no read on a
     socket shut down: there it is closed too)."""
@@ -117,7 +124,7 @@ def shut_when(
         yield {}
         return
     lock = threading.Lock()
-    held: list[socket.socket] = []
+    held: list[socket.socket | Opening] = []
     over = threading.Event()
 
     def trace(event_name: str, info: dict[str, Any]) -> None:
@@ -484,8 +491,9 @@ def make_client(base_url: str, **kwargs: Any) -> httpx.Client:
     """An httpx client for `base_url`: no proxies for a local endpoint, the
     redirect guard, only gzip and deflate, a reply read whole read to
     REPLY_MAX_BYTES, no connection kept for the next request (so that a Stop
-    reaches every one), and the app's own User-Agent (USER_AGENT, whatever
-    `headers` says). `kwargs` go to `httpx.Client` as they are."""
+    reaches every one, while it is being opened too), and the app's own
+    User-Agent (USER_AGENT, whatever `headers` says). `kwargs` go to
+    `httpx.Client` as they are."""
     kwargs.setdefault("trust_env", not is_local(base_url))
     kwargs.setdefault("limits", httpx.Limits(max_keepalive_connections=0))
     headers = httpx.Headers(kwargs.pop("headers", None))
@@ -499,4 +507,7 @@ def make_client(base_url: str, **kwargs: Any) -> httpx.Client:
         refuse_unbounded_encoding,
         read_redirect_start,
     ]
-    return _Client(headers=headers, event_hooks=hooks, **kwargs)
+    client = _Client(headers=headers, event_hooks=hooks, **kwargs)
+    for transport in (client._transport, *client._mounts.values()):  # its proxies' among them
+        make_stoppable(transport)
+    return client

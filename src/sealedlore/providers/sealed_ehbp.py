@@ -76,6 +76,7 @@ from sealedlore.providers.base import (
     StreamEvent,
     relay_said,
 )
+from sealedlore.providers.connect import make_stoppable
 from sealedlore.providers.dcap import since_boot
 from sealedlore.providers.http import USER_AGENT, environment_proxy, make_client
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
@@ -480,6 +481,7 @@ def _sealing_transport(public_key: str, route: str | None = None) -> httpx.BaseT
             "the environment's proxy is a SOCKS proxy, which SealedLore can't use "
             "(httpx's socksio isn't installed); nothing was sent"
         ) from exc
+    make_stoppable(inner)  # inside EHBP's, where make_client doesn't see it
     return EHBPTransport.from_public_key_hex(public_key, inner=inner)
 
 
