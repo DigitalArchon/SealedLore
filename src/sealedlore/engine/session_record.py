@@ -140,3 +140,5 @@ class RecordRuntime:
         node.meta.public_record = list(state.facts)
         node.meta.public_notes = list(state.notes)
         node.meta.public_record_of = content_sha(node.content)
+        # Paid for, and often the last thing a turn does: kept at once.
+        self.save()

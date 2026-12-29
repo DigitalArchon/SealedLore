@@ -20,6 +20,7 @@ from sealedlore.engine.public_record import (
 )
 from sealedlore.models.node import Node
 from sealedlore.models.scene import SceneState
+from sealedlore.storage.repository import load_story_bundle
 from tests.test_reactions import MAELA_MODEL, a_cast, make_session, play, sent, turn
 
 HEADING = DEFAULT_TEXTS["characters.own.record.heading"]
@@ -110,6 +111,21 @@ def test_the_record_is_kept_after_a_passage_and_given_to_the_round(tmp_path: Pat
     assert sent(asked).index(HEADING) < sent(asked).index(
         DEFAULT_TEXTS["characters.own.history.heading"]
     )
+
+
+def test_the_record_is_on_disk_when_the_turn_is_done(tmp_path: Path) -> None:
+    """With their answers after the author's turn it is the last thing the
+    turn does: in memory alone, a crash before the next save paid for it
+    again."""
+    session = make_session(
+        tmp_path,
+        ["Hm.", "Across the town the bells ring noon.", '{"facts": ["The bells rang at noon."]}'],
+        record=True,
+    )
+    session.story.defaults.round_order = "after"
+    play(session, turn())
+    kept = load_story_bundle(session.story.id, root=tmp_path).nodes[-1]
+    assert kept.meta.public_record == ["The bells rang at noon."]
 
 
 def test_the_keepers_private_notes_reach_no_character(tmp_path: Path) -> None:

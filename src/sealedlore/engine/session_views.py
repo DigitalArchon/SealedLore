@@ -75,3 +75,6 @@ class ViewsRuntime:
                     "Who saw which part of a passage couldn't be read; "
                     "it counts whole for those in it."
                 )
+            else:
+                # Paid for, and often the last thing a turn does: kept at once.
+                self.save()

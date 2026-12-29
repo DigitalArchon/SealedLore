@@ -21,6 +21,7 @@ from sealedlore.engine.reactions import (
 )
 from sealedlore.models.node import Node
 from sealedlore.models.scene import SceneState
+from sealedlore.storage.repository import load_story_bundle
 from tests.test_reactions import a_cast, make_session, play, sent, turn
 
 ASKS = "WHEN THE PASSAGE BEGAN"
@@ -128,6 +129,13 @@ def test_she_is_given_only_what_she_was_there_for(tmp_path: Path) -> None:
     # Read once: the next round asks nothing more.
     list(session.mark_views(session.path()))
     assert len(view_calls(session)) == 1
+
+
+def test_what_was_worked_out_is_on_disk_at_once(tmp_path: Path) -> None:
+    session, _node = moved(tmp_path)
+    list(session.mark_views(session.path()))
+    kept = load_story_bundle(session.story.id, root=tmp_path).nodes[-1]
+    assert kept.meta.seen_parts == {"char-maela": [1]}
 
 
 def test_the_round_reads_the_passage_before_anyone_answers(tmp_path: Path) -> None:
