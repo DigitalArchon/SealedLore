@@ -116,6 +116,46 @@ def test_a_reader_scrolled_up_keeps_their_place_when_the_reply_is_in(
     window.close()
 
 
+def test_a_place_is_the_settled_one_while_a_reply_grows(app, tmp_path: Path, story, cast):
+    """A message that grows has the column laid out at its old height for one
+    event, every message too short: a place read then (the reply ends as its
+    last words are drawn) moved the text of a reader who had scrolled up."""
+    from PySide6.QtCore import QEvent
+
+    from sealedlore.gui.app import load_stylesheet
+
+    long = "The station hummed through its night cycle. " * 40
+    window = _window(tmp_path, story, cast, [long, "{}"] * 6)
+    window.transcript.setStyleSheet(load_stylesheet())
+    window.resize(1600, 900)
+    window.show()
+    for turn in range(4):
+        _send(window, f"I wait, turn {turn}.")
+        wait_for(app, lambda: not window._busy)
+    view = window.transcript
+    view.begin_streaming()
+    view.append_streaming("The lamps came up. ")
+    for _ in range(20):
+        app.processEvents()
+    bar = view.verticalScrollBar()
+    bar.setValue(bar.maximum() // 3)
+    app.processEvents()
+    before = view.place_of()
+    assert before is not None
+
+    # Many lines more, and only the column told of them so far: the moment
+    # between its own layout and the area's.
+    view._streaming.set_text(long)
+    column = view._container
+    for widget in (view._streaming, column):
+        app.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
+    assert column.height() < column.heightForWidth(column.width())
+
+    assert view.place_of() == before
+    view.end_streaming()
+    window.close()
+
+
 def test_a_stop_leaves_the_cache_readout_as_it_was(app, tmp_path: Path, story, cast):
     """A reply stopped before it ended reports no usage, and the readout
     went blank, which read as the cache lost."""

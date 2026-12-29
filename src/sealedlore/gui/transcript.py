@@ -2922,6 +2922,7 @@ class TranscriptView(QScrollArea):
     def place_of(self, node_id: str | None = None) -> tuple[str, int] | None:
         """Where the reader is: a message (this one, or the first in view) and
         its distance from the top of the view, for `keep_place` after a rebuild."""
+        self._settle_column()
         top = self.verticalScrollBar().value()
         if node_id is not None:
             widget = self.message_widget(node_id)
@@ -2932,6 +2933,17 @@ class TranscriptView(QScrollArea):
                 if widget.y() + widget.height() > top:
                     return widget.node_id, widget.y() - top
         return None
+
+    def _settle_column(self) -> None:
+        """The column at the height the area is about to give it. When a message
+        grows (a reply streaming in), the column lays them all out at its old
+        height first and the area gives it the new one an event later: between
+        the two every message is too short, and a place read there is off by as
+        much. It is never drawn so."""
+        column = self._container
+        height = max(self.viewport().height(), column.heightForWidth(column.width()))
+        if column.height() not in (0, height):
+            column.resize(column.width(), height)
 
     def keep_place(self, place: tuple[str, int] | None) -> None:
         """Put the view back where `place_of` found it. Saving an edit rebuilt
