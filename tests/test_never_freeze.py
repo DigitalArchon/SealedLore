@@ -472,7 +472,7 @@ def test_a_refused_write_is_not_asked_again_until_it_answers(memory_keychain, tm
 
 
 class _Encoding:
-    def encode(self, text: str) -> list[int]:
+    def encode(self, text: str, **_options) -> list[int]:
         return list(range(len(text.split())))
 
 
