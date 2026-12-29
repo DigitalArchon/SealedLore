@@ -28,6 +28,7 @@ from PySide6.QtCore import QObject, Signal
 
 from sealedlore.engine.videos import VideoRequest, follow_video, submit_video
 from sealedlore.gui.image_jobs import listing_is_stale
+from sealedlore.gui.window_saves import SAVE_WAIT_SECONDS
 from sealedlore.gui.workers import Fetching, post, run_detached
 from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.config import Config, without_password
@@ -170,7 +171,8 @@ class VideoCatalog(QObject):
         # Never a password written into the address: no file keeps one.
         self.config.video_models_source = without_password(source)
         try:
-            save_config(self.config, root=self.root)
+            # (Another thread saving them: the listing goes with a later save.)
+            save_config(self.config, root=self.root, wait=SAVE_WAIT_SECONDS)
         except OSError:
             pass
         self.changed.emit()

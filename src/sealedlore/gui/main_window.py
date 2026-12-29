@@ -6794,6 +6794,7 @@ class MainWindow(
         for step in self._closing_steps(self._job_let_go):
             self._go_on_past(step)
         self._saves_retry.stop()
+        self._settings_soon.stop()
         super().closeEvent(event)
 
     def _closing_steps(self, let_go: bool) -> list[Callable[[], object]]:

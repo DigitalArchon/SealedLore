@@ -19,6 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from sealedlore.engine.images import ImageRequest, PicturesMissing, run_image_request
+from sealedlore.gui.window_saves import SAVE_WAIT_SECONDS
 from sealedlore.gui.workers import Fetching, run_detached
 from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.config import Config, without_password
@@ -155,7 +156,8 @@ class ImageCatalog(QObject):
             without_password(media.base_url) if media is not None else None
         )
         try:
-            save_config(self.config, root=self.root)
+            # (Another thread saving them: the listing goes with a later save.)
+            save_config(self.config, root=self.root, wait=SAVE_WAIT_SECONDS)
         except OSError:
             pass
         self.changed.emit()

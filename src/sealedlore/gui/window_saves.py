@@ -13,7 +13,9 @@ the author asked to have saved there and then (Settings' Save, a new story).
 
 - The story, and Your characters: `StorySession.save` tells `on_saving`,
   which may be on a job's thread, and `unsaved` holds why (engine/session.py).
-- The settings: `_save_config`, the one way the window saves them.
+- The settings: `_save_config`, the one way the window saves them. Never
+  waited for behind another thread's save of them for longer than
+  `SAVE_WAIT_SECONDS`: a job stuck in one would hold its own Stop.
 - Lorebooks: they stay among the changed ones until written (window_lorebooks).
 - Pictures and videos that have come back, or been accepted, and are paid for:
   what files them waits, and is done again (`_write_later`).
@@ -65,9 +67,13 @@ _NAMES = {
 }
 
 RETRY_SECONDS = 20
-# How long the window as it closes waits for a save of the settings another
-# thread has begun (`save_config`'s wait).
+# How long the window waits for a save of the settings another thread has begun
+# (`save_config`'s wait: held across the keychain and the disk), and how long
+# as it closes. Past that they are tried again, by themselves, a moment later.
+SAVE_WAIT_SECONDS = 1.0
 CLOSE_SAVE_WAIT_SECONDS = 2.0
+BUSY_RETRY_SECONDS = 2
+_BUSY = "an earlier save of them hasn't finished"
 
 T = TypeVar("T")
 
@@ -101,6 +107,10 @@ class SavesWindow:
         self._saves_retry = QTimer(self)
         self._saves_retry.setInterval(RETRY_SECONDS * 1000)
         self._saves_retry.timeout.connect(self._try_saving)
+        self._settings_soon = QTimer(self)
+        self._settings_soon.setSingleShot(True)
+        self._settings_soon.setInterval(BUSY_RETRY_SECONDS * 1000)
+        self._settings_soon.timeout.connect(self._try_settings)
 
     def _sync_saving_banner(self) -> None:
         banner = self.saving_banner
@@ -183,7 +193,9 @@ class SavesWindow:
 
     def _save_config(self, *, wait: float | None = None) -> bool:
         """The settings, saved; whether they were. The one way the window
-        does it: a failure is said and tried again (above)."""
+        does it: a failure is said and tried again (above). `wait`: for
+        another thread's save of them, SAVE_WAIT_SECONDS unless given."""
+        wait = SAVE_WAIT_SECONDS if wait is None else wait
         try:
             saved = save_config(self.config, root=self.root, wait=wait)
         except (OSError, ValueError, RecursionError) as exc:
@@ -191,7 +203,16 @@ class SavesWindow:
             return False
         if saved:
             self._saved_again(SETTINGS)
+        else:
+            if SETTINGS not in self._unsaved:
+                self._note_unsaved(SETTINGS, TimeoutError(_BUSY))
+            self._settings_soon.start()
         return saved
+
+    def _try_settings(self) -> None:
+        """The settings, tried again without waiting for anyone."""
+        if SETTINGS in self._unsaved:
+            self._save_config(wait=0)
 
     def _try_saving(self) -> None:
         """What isn't on the disk, tried again. A story a thread is working
@@ -203,8 +224,7 @@ class SavesWindow:
         if LOREBOOKS in self._unsaved:
             self._flush_lorebooks()
         self._write_waiting()
-        if SETTINGS in self._unsaved:
-            self._save_config()
+        self._try_settings()
 
     def _write_later(self, key: str, write: Callable[[], object], exc: Exception) -> None:
         """What files a picture or video (`key`) couldn't: it is done again
