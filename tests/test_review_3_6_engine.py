@@ -1,0 +1,204 @@
+"""The review before 3.6.0, the engine: what a story knows of itself when a
+passage is written again, changed, or stands at the start of a branch, and
+what each of its models is sent and is paid for.
+
+The stories here are scripted: each model answers by what it was asked
+(`Answers`), so a test can say what the storyteller writes and what the read
+after it finds.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from sealedlore.engine.plot_md import parse_plot_markdown
+from sealedlore.engine.session import StorySession, TurnRequest
+from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.lore import LoreEntry
+from sealedlore.providers.base import ChatRequest
+from sealedlore.providers.mock import MockChatProvider
+from sealedlore.storage.repository import save_story_bundle
+from sealedlore.storage.scenario import bundle_from_scenario
+
+GATE = """---
+title: The Gate
+start: Day 1, 08:00
+---
+# World
+A road and a gate.
+
+# Characters
+## Ada
+- role: player
+
+A walker.
+## Bram
+- role: storyteller
+- hidden: yes
+
+A gatekeeper with a lantern.
+
+# Places
+## The gate
+- keywords: gate
+
+The gate.
+
+# Facts
+- met_bram: no (no, yes) — whether they have met
+
+# Timeline
+## Bram comes out
+- when: day 1
+- pacing: any time
+- brings: Bram
+- sets: met_bram = yes
+- tell: Bram comes out of the gatehouse and asks Ada her name.
+
+# Opening
+- location: The gate
+- mode: as written
+
+Ada stands before the gate.
+"""
+COMES = "Bram comes out of the gatehouse with a lantern"
+
+
+class Answers(MockChatProvider):
+    """Each reply made from its request."""
+
+    def __init__(self, reply: Callable[[ChatRequest], str]) -> None:
+        super().__init__([""])
+        self.reply = reply
+
+    def stream(self, request: ChatRequest):
+        self.responses = [self.reply(request)]
+        yield from super().stream(request)
+
+    def sent_to(self, model: str) -> list[str]:
+        """What each request to `model` said, in full."""
+        return [
+            "\n\n".join(message.text for message in request.messages)
+            for request in self.requests
+            if request.model == model
+        ]
+
+
+class Gate:
+    """The Gate's models. The storyteller writes Bram's arrival when the plot
+    begins it, unless told not to; the reads find what the passage says."""
+
+    def __init__(self) -> None:
+        self.passages = 0
+        self.arrives = True
+        # Fields the scene read adds to whatever it finds.
+        self.scene: dict[str, object] = {}
+
+    def __call__(self, request: ChatRequest) -> str:
+        user = request.messages[-1].text
+        if request.model == "m-story":
+            self.passages += 1
+            if COMES[:33] in user and self.arrives:
+                return f"Passage {self.passages}. {COMES} and asks her name."
+            return f"Passage {self.passages}. The wind moves over the road."
+        if request.model == "m-scene":
+            passage = user.split("THE LATEST PASSAGE:\n\n")[-1]
+            if "THE CLOCK, before" in user:
+                found: dict[str, object] = {
+                    "elapsed": {"amount": 30, "unit": "minutes", "quote": ""}
+                }
+                expected = re.search(r"EVENTS EXPECTED IN THIS PASSAGE:\n- (\S+?):", user)
+                if expected and COMES in passage:
+                    found["happened"] = [{"event": expected[1], "quote": COMES}]
+                return json.dumps(found)
+            if "Bram comes out" in passage:
+                arrived = [{"name": "Bram", "how": "came out of the gatehouse"}]
+                return json.dumps({"arrived": arrived, **self.scene})
+            return json.dumps(self.scene)
+        return "{}"
+
+
+def gate(
+    tmp_path: Path, *, scene_reads: str = "every_turn", **config: object
+) -> tuple[StorySession, Answers, Gate]:
+    """The Gate, its opening written, nothing played yet."""
+    bundle = bundle_from_scenario(parse_plot_markdown(GATE).scenario)
+    bundle.story.defaults.main_model = "m-story"
+    bundle.story.held_character_id = bundle.cast[0].id
+    save_story_bundle(bundle, root=tmp_path)
+    settings = Config(
+        providers=[
+            ProviderConfig(name="nano", base_url="https://nano-gpt.com/api/v1", model="m-story")
+        ],
+        active_provider_name="nano",
+        scene_model="m-scene",
+        plot_model="m-plot",
+        scene_reads=scene_reads,
+        lore_selector="similarity",
+        **config,
+    )
+    script = Gate()
+    provider = Answers(script)
+    session = StorySession(
+        bundle,
+        settings,
+        provider,
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+        learn_corrections=False,
+    )
+    list(session.begin(bundle.cast[0].id))
+    return session, provider, script
+
+
+def say(session: StorySession, text: str) -> None:
+    held = session.story.held_character_id
+    list(session.send(TurnRequest(speaker_id=held, user_text=text, controlled_character_id=held)))
+
+
+# --- the lore the picture's prompt writer reads (finding 3) ----------------------------
+
+
+def asked_for_a_picture(session: StorySession, provider: Answers) -> str:
+    """What the prompt writer was sent for a picture of the present moment."""
+    session.config.image_prompt_model = "m-pictures"
+    with pytest.raises(ValueError):
+        session.write_image_prompt("the moment")  # its reply is no prompt
+    return provider.sent_to("m-pictures")[-1]
+
+
+@pytest.mark.parametrize("way", ["taken back", "edited", "another branch", "switched off"])
+def test_the_picture_writer_gets_no_lore_of_a_turn_that_is_no_longer_there(
+    tmp_path: Path, way: str
+):
+    session, provider, _ = gate(tmp_path, lore_whole_share=0.0)
+    well = LoreEntry(
+        title="The old well", content="SOMETHING-LIVES-IN-IT", keywords=["well"], priority=1
+    )
+    well.until_mentioned = way != "switched off"
+    session.bundle.lore.append(well)
+    say(session, "I walk up the road.")
+    if way == "another branch":
+        turn = session.full_path()[1]
+        list(session.rewrite_from(turn.id, "I look down the well.", name="The well"))
+    else:
+        say(session, "I look down the well.")
+    assert "SOMETHING-LIVES-IN-IT" in provider.sent_to("m-story")[-1]
+    assert "SOMETHING-LIVES-IN-IT" in asked_for_a_picture(session, provider)
+
+    turn = session.full_path()[-2]
+    if way == "taken back":
+        session.delete_from(turn.id, take_back=True)
+    elif way == "another branch":
+        session.switch_branch(None)
+    elif way == "edited":
+        session.edit_node(turn.id, "I look down the road.")
+    else:
+        well.enabled = False
+    assert "SOMETHING-LIVES-IN-IT" not in asked_for_a_picture(session, provider)

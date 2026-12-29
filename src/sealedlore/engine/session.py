@@ -702,6 +702,8 @@ class StorySession(
         # again, and the repeat was left out (`_without_repeat`).
         self.repeat_dropped = False
         self.last_retrieval: RetrievalReport | None = None
+        # The author's turn it was chosen for: its message's id, and its words.
+        self._retrieved_for: tuple[str | None, str] = (None, "")
         self._decisions_client: DecisionsClient | None = None
         # Spend outside a turn or a summary — character scans — waiting for
         # the window to add it to the session's running cost.
@@ -1883,6 +1885,7 @@ class StorySession(
             # of one is added to what fired for the passage so far.
             self._tavern_pending = (turn, report, tuple(trigger) == CONTINUE)
         self.last_retrieval = report
+        self._retrieved_for = (turn.turn_node_id, turn.user_text)
         return report.entries
 
     # --- turns -------------------------------------------------------------

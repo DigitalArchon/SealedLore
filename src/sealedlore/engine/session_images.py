@@ -101,6 +101,22 @@ class ImageRuntime:
             return self.path()
         return self._path_to(anchor_id)
 
+    def _last_turns_lore(self, path: Sequence[Node]) -> tuple[LoreEntry, ...] | None:
+        """The lore the turn `path` ends on was written with, for the prompt
+        writer; None when the last lore chosen was for another: a turn taken
+        back, deleted or edited since, another branch's, an older passage's
+        retake. What that one revealed may be held back again here, and went
+        to the prompt writer all the same, and on in the picture's prompt.
+        Less any entry no model may see now (switched off since)."""
+        report = self.last_retrieval
+        if report is None or path != self.path():
+            return None
+        turn = next((node for node in reversed(path) if node.kind == "user"), None)
+        if turn is None or self._retrieved_for != (turn.id, turn.content):
+            return None
+        seen = {entry.id for entry in self.visible_lore() if entry.enabled}
+        return tuple(entry for entry in report.entries if entry.id in seen)
+
     # --- the place the scene is at (engine/places.py) ---------------------------
 
     def current_place(self) -> LoreEntry | None:
@@ -316,15 +332,13 @@ class ImageRuntime:
             if self.privacy(self.model).private:
                 model = self.model
         else:
-            lore = (
-                self.last_retrieval.entries
-                if span is None and self.last_retrieval is not None and path == self.path()
-                else self.retrieve(
+            lore = self._last_turns_lore(path) if span is None else None
+            if lore is None:
+                lore = self.retrieve(
                     self._question_as_turn(direction or (path[-1].content if path else "")),
                     path,
                     allow_network=False,
                 ).entries
-            )
             prompt = assemble_question(
                 story=self.story,
                 cast=self.visible_cast(path),
