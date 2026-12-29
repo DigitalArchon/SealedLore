@@ -539,8 +539,11 @@ def read_bytes(
     links are followed (Outside), which that Python looks at; one on this
     computer the caller has looked at itself."""
     if not remote(path):
-        data = Path(path).read_bytes()
-        if limit is not None and len(data) > limit:
+        if limit is None:
+            return Path(path).read_bytes()
+        with Path(path).open("rb") as handle:
+            data = handle.read(limit + 1)  # one past it, never all of a huge file
+        if len(data) > limit:
             raise OSError(f"{Path(path).name} is larger than any file of its kind")
         return data
     only = () if within is None else (str(within),)

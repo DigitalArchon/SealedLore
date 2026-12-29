@@ -9,12 +9,13 @@ from pathlib import Path
 import pytest
 
 from sealedlore.engine import session as session_module
+from sealedlore.engine.plot_md import PLOT_FILE_MOST
 from sealedlore.engine.session import StorySession
 from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story import Story
 from sealedlore.providers.mock import MockChatProvider
-from sealedlore.storage import keychain
+from sealedlore.storage import disk, keychain
 from sealedlore.storage.paths import story_dir
 from sealedlore.storage.repository import (
     StoryBundle,
@@ -361,3 +362,38 @@ def test_entries_from_many_threads_are_all_in_the_log_once_each(tmp_path: Path):
     assert sorted(entry["id"] for entry in entries) == sorted(given)
     for lane in range(8):  # each thread's own in the order it gave them
         assert [e["n"][1] for e in entries if e["n"][0] == lane] == list(range(60))
+
+
+# --- 8: a file larger than it may be ------------------------------------------------------
+
+
+def test_a_file_past_its_limit_isnt_read_to_the_end(tmp_path: Path, monkeypatch):
+    path, right = tmp_path / "huge.md", tmp_path / "right.md"
+    path.write_bytes(b"x" * (4 * PLOT_FILE_MOST))
+    right.write_bytes(b"x" * PLOT_FILE_MOST)
+    read: list[int] = []
+    opened = Path.open
+
+    class Counted:
+        def __init__(self, handle) -> None:
+            self.handle = handle
+
+        def read(self, size: int = -1) -> bytes:
+            data = self.handle.read(size)
+            read.append(len(data))
+            return data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc) -> None:
+            self.handle.close()
+
+    with monkeypatch.context() as counted:
+        counted.setattr(Path, "open", lambda self, *a, **k: Counted(opened(self, *a, **k)))
+        counted.setattr(Path, "read_bytes", lambda self: Counted(opened(self, "rb")).read())
+        with pytest.raises(OSError, match="larger than any file of its kind"):
+            disk.read_bytes(path, limit=PLOT_FILE_MOST)
+    assert read and sum(read) <= PLOT_FILE_MOST + 1
+    assert len(disk.read_bytes(path)) == 4 * PLOT_FILE_MOST  # with no limit, all of it
+    assert len(disk.read_bytes(right, limit=PLOT_FILE_MOST)) == PLOT_FILE_MOST
