@@ -40,6 +40,9 @@ START_SECONDS = 1.0
 END_SECONDS = 2.0
 # How much moves through a pipe at a time.
 _PIECE = 1 << 16
+# What is written goes to the child in pieces, each after its length in four
+# bytes, and this after the last (`sent`, in the child).
+_ALL_SENT = bytes(4)
 # The child's exit code when the system said the share can't be reached
 # (Windows: the network path or name is gone), which its own words for it
 # ("No such file or directory") said as a missing file.
@@ -132,14 +135,31 @@ try:
                 except OSError:
                     pass
         tmp = os.path.join(folder, own + str(os.getpid()) + ".tmp")
+        source = sys.stdin.buffer
+        def sent(count):
+            # The app gone (killed, crashed) closes the pipe, which looks just
+            # as a pipe closed after the last of it does: only its own mark for
+            # the end (an empty piece) says that all of the file has come.
+            # Taken for the end, half a file took the good one's place.
+            data = source.read(count)
+            if len(data) < count:
+                sys.stderr.write("it stopped before all of it had come"); sys.exit(5)
+            return data
         try:
             with open(tmp, "wb") as f:
+                unsaid = 0
                 while True:
-                    piece = sys.stdin.buffer.read(65536)
-                    if not piece:
+                    left = int.from_bytes(sent(4), "big")
+                    if not left:
                         break
-                    f.write(piece)
-                    out.write(b"."); out.flush()
+                    while left:
+                        piece = sent(min(left, 65536))
+                        left -= len(piece)
+                        f.write(piece)
+                        unsaid += len(piece)
+                        if unsaid >= 65536:
+                            unsaid = 0
+                            out.write(b"."); out.flush()
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, path)
@@ -267,6 +287,12 @@ def _environment() -> dict[str, str]:
     return child_environment(kept)
 
 
+def _sent(piece: bytes) -> bytes:
+    """A piece of a file as the child writing it reads one: never empty,
+    which is the end's mark (`_ALL_SENT`)."""
+    return len(piece).to_bytes(4, "big") + piece
+
+
 def _end(proc: subprocess.Popen) -> None:
     """Kill `proc` and wait END_SECONDS at most: one waiting on a share that
     has gone can't go until the share answers, and is left (Popen reaps it
@@ -303,6 +329,7 @@ def _child(
     )
     heard = [time.monotonic()]
     pieces: list[bytes] = []
+    unread: list[OSError] = []
     done = threading.Event()
 
     def listen() -> None:
@@ -318,18 +345,28 @@ def _child(
         finally:
             done.set()
 
+    def pieces_of() -> Iterator[bytes]:
+        if source is None:
+            assert data is not None
+            for start in range(0, len(data), _PIECE):
+                yield data[start : start + _PIECE]
+            return
+        try:
+            with open(source, "rb") as handle:
+                while piece := handle.read(_PIECE):
+                    yield piece
+        except OSError as exc:
+            # Said as what it is; the end is never marked, so the child
+            # leaves what stands at `path` as it was.
+            unread.append(exc)
+            raise
+
     def speak() -> None:
         try:
-            if source is not None:
-                with open(source, "rb") as handle:
-                    while piece := handle.read(_PIECE):
-                        proc.stdin.write(piece)  # type: ignore[union-attr]
-                        heard[0] = time.monotonic()
-            else:
-                assert data is not None
-                for start in range(0, len(data), _PIECE):
-                    proc.stdin.write(data[start : start + _PIECE])  # type: ignore[union-attr]
-                    heard[0] = time.monotonic()
+            for piece in pieces_of():
+                proc.stdin.write(_sent(piece))  # type: ignore[union-attr]
+                heard[0] = time.monotonic()
+            proc.stdin.write(_ALL_SENT)  # type: ignore[union-attr]
             proc.stdin.close()  # type: ignore[union-attr]
         except (OSError, ValueError):
             # The child went first (it refused, or was ended): this thread is the
@@ -363,6 +400,8 @@ def _child(
         for pipe in (proc.stdout, proc.stderr):
             _close_quietly(pipe)
     if proc.returncode != 0:
+        if unread:
+            raise unread[0]
         if proc.returncode == 3:
             raise OSError(f"{Path(path).name} is larger than any file of its kind")
         if proc.returncode == _GONE:
@@ -457,6 +496,8 @@ def write_bytes(
         finally:
             tmp.unlink(missing_ok=True)
         return
+    if source is None and data is None:
+        data = b""
     said = _child("write", target, data=data, source=source, cancel=cancel)
     if not said.endswith(b"!"):
         raise OSError(f"{target.name} wasn't written whole")
@@ -521,8 +562,9 @@ class _Pipe:
                     continue
                 if piece is None:
                     break
-                self._proc.stdin.write(piece)  # type: ignore[union-attr]
+                self._proc.stdin.write(_sent(piece))  # type: ignore[union-attr]
                 self._heard[0] = time.monotonic()
+            self._proc.stdin.write(_ALL_SENT)  # type: ignore[union-attr]
             self._proc.stdin.close()  # type: ignore[union-attr]
         except (OSError, ValueError) as exc:
             self._failed.append(exc)
@@ -543,14 +585,16 @@ class _Pipe:
                 continue
 
     def write(self, data: bytes) -> int:
-        self._put(bytes(data))
+        if data:  # an empty piece is the end's mark
+            self._put(bytes(data))
         return len(data)
 
     def flush(self) -> None:
         """Nothing is held here to flush (a zip being written asks)."""
 
     def finish(self) -> None:
-        """All of it handed on: the pipe is closed once it is in."""
+        """All of it handed on: the end is marked and the pipe closed once it
+        is in."""
         self._put(None)
 
 
