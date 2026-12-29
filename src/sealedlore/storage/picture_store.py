@@ -60,9 +60,11 @@ class PictureStore(Protocol):
     def log(self, kind: str, body: dict[str, Any]) -> str: ...
 
     # What a service has been paid for: `write` and `log`, but with no room on
-    # the disk it is held, and goes with the next `add_images` or `put_video`.
+    # the disk it is held, and goes with the next `add_images`, `put_video` or
+    # `write_held` (for a call that brought nothing to add).
     def keep(self, relative: str, data: bytes) -> None: ...
     def log_paid(self, kind: str, body: dict[str, Any]) -> str: ...
+    def write_held(self) -> None: ...
 
 
 def file_name(relative: str) -> str:
@@ -102,7 +104,7 @@ class DiskPictures:
 
     def _now_or_later(self, write: Callable[[], object]) -> None:
         """Never an error of the disk's: the picture this is for is paid for,
-        and would be lost with it. Whoever adds its record next is told, and
+        and would be lost with it. The window is told as the job ends, and
         tries again until it is written (gui/window_saves.py)."""
         if not self._waiting:
             try:
@@ -112,7 +114,7 @@ class DiskPictures:
                 pass
         self._waiting.append(write)
 
-    def _write_waiting(self) -> None:
+    def write_held(self) -> None:
         while self._waiting:
             self._waiting[0]()
             self._waiting.pop(0)
@@ -137,7 +139,7 @@ class DiskPictures:
         return load_generated_images(self.story_id, self.root)
 
     def add_images(self, records: Iterable[GeneratedImage]) -> None:
-        self._write_waiting()
+        self.write_held()
         add_generated_images(self.story_id, records, self.root)
 
     def remove_image(self, image_id: str) -> None:
@@ -147,7 +149,7 @@ class DiskPictures:
         return load_videos(self.story_id, self.root)
 
     def put_video(self, record: GeneratedVideo) -> None:
-        self._write_waiting()
+        self.write_held()
         put_video(self.story_id, record, self.root)
 
     def remove_video(self, video_id: str) -> None:
@@ -238,6 +240,9 @@ class MemoryPictures:
                 self._stamps[relative] = next(_WRITES)
 
     keep = write  # memory has no disk to be full
+
+    def write_held(self) -> None:
+        """Nothing is ever held."""
 
     def remove(self, relative: str) -> None:
         with self._lock:

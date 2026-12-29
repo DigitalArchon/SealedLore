@@ -16,9 +16,13 @@ from PySide6.QtCore import QTimer
 
 from sealedlore.gui import window_saves
 from sealedlore.gui.main_window import MainWindow
-from sealedlore.storage.repository import CONFIG_LOCK, load_config
+from sealedlore.providers import images as images_module
+from sealedlore.storage.images import load_generated_images
+from sealedlore.storage.repository import CONFIG_LOCK, load_config, read_api_log
 from tests.test_chat_gui import app, wait_for  # noqa: F401 - app is a fixture
+from tests.test_images_gui import duellist_request, failed_widgets
 from tests.test_images_gui import window as story_window  # noqa: F401 - a fixture
+from tests.test_review_3_6_network import LINKS, Service
 from tests.test_review_3_6_storage_gui import disk_  # noqa: F401 - a fixture
 
 # --- 5: the settings, while another thread is saving them ---------------------------------
@@ -68,3 +72,42 @@ def test_the_settings_are_never_waited_for_behind_another_threads_save(
     finally:
         release.set()
         window.close()
+
+
+# --- 6: a picture paid for that never came, on a full disk ----------------------------------
+
+
+@pytest.mark.parametrize("card", [False, True])
+def test_the_charge_of_a_picture_that_never_came_is_counted_once_there_is_room(
+    app,  # noqa: F811
+    story_window,  # noqa: F811
+    disk_,  # noqa: F811
+    monkeypatch,
+    card: bool,
+):
+    monkeypatch.setattr(images_module, "AGAIN_SECONDS", 0.0)
+    monkeypatch.setattr(images_module, "PATIENCE_SECONDS", 0.0)
+    window = story_window
+    service = Service({"cost": 0.04, "data": [{"url": LINKS + "a.png"}]}, status=410)
+    handle = service.handle
+
+    def filling(request):
+        disk_.full = True
+        return handle(request)
+
+    monkeypatch.setattr(service, "handle", filling)
+    changes = {"anchor_node_id": None, "background": True} if card else {}
+    window.image_jobs.start(duellist_request(window, **changes), service.client())
+    wait_for(app, lambda: not window.image_jobs.pending())
+    assert window_saves.PICTURES in window._unsaved
+    for widget in failed_widgets(app, window):
+        window.transcript.failed_picture_action.emit(widget.job_id, "dismiss")
+    assert not window.image_jobs.failures and window_saves.PICTURES in window._unsaved
+    disk_.full = False
+    window._save_again()
+    assert not window._unsaved and service.paid == 1
+    story_id = window.session.story.id
+    log = read_api_log(story_id, window.root)
+    assert [entry["kind"] for entry in log][-2:] == ["image_request", "image_response"]
+    assert log[-1]["usage"]["cost"] == 0.04
+    assert load_generated_images(story_id, window.root) == []

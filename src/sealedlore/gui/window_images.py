@@ -63,6 +63,7 @@ class ImagesWindow:
             self.config, self.root, self, in_memory=lambda: self.memory_chat
         )
         self.image_jobs.finished.connect(self._on_image_finished)
+        self.image_jobs.ended_empty.connect(self._on_image_ended_empty)
         self.image_jobs.failed.connect(self._on_image_failed)
         self.image_jobs.changed.connect(self._on_image_jobs_changed)
         self._images: list[GeneratedImage] = []
@@ -779,6 +780,25 @@ class ImagesWindow:
             self.statusBar().showMessage(
                 "A picture for another story is ready; it's in that story's Media page.", 8000
             )
+
+    def _on_image_ended_empty(self, job_id: str, story_id: str, store: PictureStore) -> None:
+        """No picture came, and a service that made one may have charged for
+        it all the same: its line of the log, which the store holds while the
+        disk has no room, is written once there is, whatever becomes of the
+        failed picture in the story. The story's cost had missed it."""
+        key = f"picture {job_id}"
+        try:
+            store.write_held()
+        except OSError as exc:
+            self._write_later(
+                key,
+                lambda: store.alive() and self._on_image_ended_empty(job_id, story_id, store),
+                exc,
+            )
+            return
+        self._written(key)
+        if self.session is not None and self.session.story.id == story_id:
+            self._refresh_story_cost()
 
     def _on_image_failed(self, job_id: str, story_id: str, message: str) -> None:
         failure = self.image_jobs.failures.get(job_id)

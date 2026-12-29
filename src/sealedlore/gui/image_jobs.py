@@ -221,6 +221,9 @@ class ImageJobs(QObject):
     finished = Signal(str, str, list, object)
     # (job id, story id, message); a stopped job fails with an empty message.
     failed = Signal(str, str, str)
+    # (job id, story id, the story's PictureStore): it ended with no picture,
+    # before `failed`. What it cost may be waiting for room on the disk.
+    ended_empty = Signal(str, str, object)
     changed = Signal()
 
     def __init__(self, root: Path | None, parent: QObject | None = None) -> None:
@@ -322,6 +325,8 @@ class ImageJobs(QObject):
         if job.records:
             # Kept even when stopped: the service finished it and charged for it.
             self.finished.emit(job.id, story_id, job.records, job.store)
+        else:
+            self.ended_empty.emit(job.id, story_id, job.store)
         if message or not job.records:
             self.failed.emit(job.id, story_id, message)
         job.thread = None
