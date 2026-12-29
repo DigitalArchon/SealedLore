@@ -27,7 +27,7 @@ from sealedlore.models.character import Character
 from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.image import ImageRef
 from sealedlore.models.lore import LoreEntry
-from sealedlore.models.node import Usage
+from sealedlore.models.node import DIRECTOR_SPEAKER_ID, Usage
 from sealedlore.providers.base import ChatRequest, StreamCancelled
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage.repository import load_story_bundle, read_api_log, save_story_bundle
@@ -76,7 +76,9 @@ Ada stands before the gate.
 """
 # Bram comes only when he is called for, or the author brings him in.
 CALLED = GATE.replace("- pacing: any time\n", "- pacing: any time\n- trigger: Ada calls out.\n")
-COMES = "Bram comes out of the gatehouse with a lantern"
+# As the plot tells the storyteller of it, and as the passage does.
+DIRECTED = "Bram comes out of the gatehouse"
+COMES = f"{DIRECTED} with a lantern"
 
 
 class Answers(MockChatProvider):
@@ -106,6 +108,8 @@ class Gate:
     def __init__(self) -> None:
         self.passages = 0
         self.arrives = True
+        # What the storyteller writes next, when not the script's own.
+        self.says = ""
         # Fields the scene read adds to whatever it finds.
         self.scene: dict[str, object] = {}
 
@@ -113,7 +117,10 @@ class Gate:
         user = request.messages[-1].text
         if request.model == "m-story":
             self.passages += 1
-            if COMES[:33] in user and self.arrives:
+            if self.says:
+                said, self.says = self.says, ""
+                return said
+            if DIRECTED in user and self.arrives:
                 return f"Passage {self.passages}. {COMES} and asks her name."
             return f"Passage {self.passages}. The wind moves over the road."
         if request.model == "m-scene":
@@ -507,6 +514,310 @@ def test_the_latest_passage_written_again_knows_whom_the_author_just_brought_in(
     session.bring_in(session.cast[1].id)
     list(session.regenerate())
     assert "A gatekeeper with a lantern." in provider.sent_to("m-story")[-1]
+
+
+# --- a passage that stands where another did (finding 1) --------------------------------
+
+
+def stands(session: StorySession) -> tuple[str, bool, bool, int]:
+    """Bram's event, whether Ada has met him, whether he is in the scene, and
+    the hour, as the story stands."""
+    chronicle = session.chronicle
+    (event,) = chronicle.events.values()
+    bram = next(c for c in session.cast if c.name == "Bram")
+    here = bram.id in session.story.scene.present_character_ids
+    return event.state, chronicle.facts["met_bram"] == "yes", here, chronicle.minutes // 60
+
+
+def told_and_a_turn_on(tmp_path: Path, **config: object) -> tuple[StorySession, Answers, Gate]:
+    """The Gate played on from its event: Bram has come out, and a turn after."""
+    session, provider, script = gate(tmp_path, **config)
+    say(session, "I walk up the road.")
+    assert COMES in session.path()[-1].content
+    assert stands(session) == ("happened", True, True, 9)
+    say(session, "I tell him my name.")
+    provider.requests.clear()
+    return session, provider, script
+
+
+def told_to_begin_it(provider: Answers) -> bool:
+    """Whether the last passage's turn asked for Bram's arrival."""
+    last = [request for request in provider.requests if request.model == "m-story"][-1]
+    return DIRECTED in last.messages[-1].text
+
+
+def reads_of(provider: Answers, words: str) -> int:
+    """How many reads were asked of a passage saying `words`."""
+    return sum(
+        words in sent.split("THE LATEST PASSAGE:\n\n")[-1] for sent in provider.sent_to("m-scene")
+    )
+
+
+@pytest.mark.parametrize("scene_reads", ["every_turn", "manual"])
+@pytest.mark.parametrize("text", ["the same", "a word changed", "without him"])
+def test_a_branch_begun_from_a_passage_goes_on_from_where_that_stood(
+    tmp_path: Path, text: str, scene_reads: str
+):
+    session, provider, script = told_and_a_turn_on(tmp_path)
+    session.config.scene_reads = scene_reads
+    passage = session.path()[-3]
+    words = {
+        "the same": passage.content,
+        "a word changed": passage.content.replace("with a lantern", "with a lantern lit"),
+        "without him": "Nobody comes. The road is empty.",
+    }[text]
+    list(session.rewrite_from(passage.id, words, name="Another way"))
+    # On the window's own thread: nothing asked of any model.
+    assert provider.requests == []
+    assert stands(session) == ("happened", True, True, 9)
+
+    script.arrives = text == "without him"
+    say(session, "I nod to him.")
+    assert told_to_begin_it(provider) is (text == "without him")
+    # The author's own words are read once, before the turn after them.
+    each = 2 if scene_reads == "every_turn" else 1
+    assert reads_of(provider, words) == (0 if text == "the same" else each)
+    assert stands(session)[0] == "happened"
+    session.delete_from(session.path()[-2].id, take_back=True)
+    say(session, "I nod.")
+    again = 1 if scene_reads == "manual" else 0  # with no scene read, nothing says it was read
+    assert reads_of(provider, words) == (0 if text == "the same" else each + again)
+
+
+@pytest.mark.parametrize("then", ["delete", "take back"])
+@pytest.mark.parametrize("way", ["regenerate", "change"])
+def test_a_take_the_story_steps_back_to_stands_where_the_one_before_it_did(
+    tmp_path: Path, way: str, then: str
+):
+    session, provider, script = told_and_a_turn_on(tmp_path)
+    passage, turn = session.path()[-3], session.path()[-2]
+    script.says = f"A dog barks. {COMES} and nods."
+    if way == "regenerate":
+        list(session.regenerate(passage.id))
+    else:
+        list(session.revise_passage(passage.id, "a dog"))
+    assert provider.sent_to("m-scene") == []  # the story stands after it: nothing to read
+    session.delete_from(turn.id, take_back=then == "take back")
+    assert session.path()[-1].content.startswith("A dog barks.")
+    assert stands(session) == ("happened", True, True, 9)
+
+    say(session, "I nod to him.")
+    assert not told_to_begin_it(provider)
+    assert reads_of(provider, "A dog barks.") == 2
+    assert stands(session) == ("happened", True, True, 9)
+
+
+def test_a_read_that_fails_before_a_turn_costs_neither_the_turn_nor_where_the_story_stood(
+    tmp_path: Path,
+):
+    session, provider, script = told_and_a_turn_on(tmp_path)
+    passage = session.path()[-3]
+    list(session.rewrite_from(passage.id, f"{COMES} and yawns."))
+    deaf(provider)
+    say(session, "I nod to him.")
+    assert session.path()[-1].content.startswith("Passage ")
+    assert stands(session) == ("happened", True, True, 9)
+
+
+def test_a_passage_read_before_a_turn_says_nothing_of_a_private_scene_after_it(tmp_path: Path):
+    session, provider, _ = told_and_a_turn_on(tmp_path)
+    passage = session.path()[-3]
+    list(session.rewrite_from(passage.id, f"{COMES} and yawns."))
+    a_scene_apart(session, "disk")
+    say(session, "I nod to him.")
+    assert reads_of(provider, "and yawns.") == 2
+    for request in provider.requests:
+        sent = "\n".join(message.text for message in request.messages)
+        assert "whisper" not in sent.lower()
+
+
+def deaf(provider: Answers) -> None:
+    """Every read's reply from now on is unreadable."""
+    reply = provider.reply
+    provider.reply = lambda request: "" if request.model == "m-scene" else reply(request)
+
+
+@pytest.mark.parametrize("way", ["continue", "time skipped"])
+def test_a_failed_read_of_the_clock_leaves_it_where_it_stood(tmp_path: Path, way: str):
+    session, provider, script = gate(tmp_path)
+    if way == "continue":
+        script.arrives = False
+        say(session, "I walk up the road.")
+        assert stands(session) == ("directed", False, False, 9)
+        script.says = f"Then {COMES}."
+        deaf(provider)
+        list(session.continue_passage())
+    else:
+        deaf(provider)
+        held = session.story.held_character_id
+        skip = TurnRequest(
+            speaker_id=DIRECTOR_SPEAKER_ID,
+            user_text="Two hours pass.",
+            controlled_character_id=held,
+        )
+        list(session.send(skip))
+    # He is in the passage, so his event has begun; the hour is as it was.
+    state, met, _, hour = stands(session)
+    assert (state, met, hour) == ("happened", True, 9 if way == "continue" else 10)
+
+
+# --- what the author set by hand at a passage (finding 2) -------------------------------
+
+
+CELLAR = "The cellar, by hand"
+
+
+def by_hand(session: StorySession) -> None:
+    """The author corrects the scene card: they are in the cellar, alone."""
+    scene = session.story.scene.model_copy(deep=True)
+    scene.location = CELLAR
+    scene.tracked = True
+    scene.present_character_ids = [session.cast[0].id]
+    session.set_scene(scene)
+
+
+@pytest.mark.parametrize("scene_reads", ["every_turn", "manual"])
+@pytest.mark.parametrize(
+    "way", ["regenerate", "stopped", "change", "continue", "older", "older changed", "another take"]
+)
+def test_the_scene_card_the_author_set_stands_at_every_version_of_its_passage(
+    tmp_path: Path, way: str, scene_reads: str
+):
+    session, provider, script = gate(tmp_path, plot=CALLED, scene_reads=scene_reads)
+    say(session, "I walk up the road.")
+    if way == "another take":
+        list(session.regenerate())
+    by_hand(session)
+    passage = session.path()[-1]
+    script.scene = {"location": "The road again"} if way != "continue" else {}
+    provider.requests.clear()
+    if way.startswith("older") or way == "another take":
+        script.scene = {}
+        say(session, "I wait.")
+    if way in ("regenerate", "older"):
+        list(session.regenerate(passage.id))
+    elif way == "stopped":
+        for event in (stream := session.regenerate()):
+            if not isinstance(event, SessionNotice):
+                break
+        stream.close()
+    elif way in ("change", "older changed"):
+        list(session.revise_passage(passage.id, "shorter"))
+    elif way == "continue":
+        list(session.continue_passage())
+    else:
+        # The other take has no card of its own: a read of it failed, or none
+        # was asked.
+        session.takes(passage.id)[0].meta.scene = None
+        session.switch_take(passage.id, -1)
+    assert (passage in session.path()) is (way == "continue")
+    assert session.story.scene.location == CELLAR
+    assert session.story.scene.present_character_ids == [session.cast[0].id]
+    # And from there on, for every take after it.
+    if not way.startswith("older") and way != "another take":
+        list(session.regenerate())
+        assert session.story.scene.location == CELLAR
+    say(session, "I sit down.")
+    assert CELLAR in provider.sent_to("m-story")[-1]
+
+
+def test_an_author_is_told_the_card_was_kept(tmp_path: Path):
+    session, _, _ = gate(tmp_path, plot=CALLED)
+    say(session, "I walk up the road.")
+    by_hand(session)
+    said = [event.text for event in session.regenerate() if isinstance(event, SessionNotice)]
+    assert "Scene: kept as you set it for this passage." in said
+
+
+def test_whoever_comes_in_the_part_continue_adds_joins_the_card_the_author_set(tmp_path: Path):
+    session, provider, script = gate(tmp_path, plot=CALLED)
+    bram = session.cast[1].id
+    session.bring_in(bram)
+    script.says = "Bram comes out, Ada thinks, but it is only the wind."
+    say(session, "I walk up the road.")
+    assert bram in session.story.scene.present_character_ids
+    by_hand(session)
+
+    provider.requests.clear()
+    script.says = "Then Bram comes out at last."
+    list(session.continue_passage())
+    asked = next(sent for sent in provider.sent_to("m-scene") if "THE CARD, before" in sent)
+    card, rest = asked.split("EARLIER PASSAGES, for context only:")
+    assert CELLAR in card
+    earlier, latest = rest.split("THE LATEST PASSAGE:")
+    assert "I walk up the road." in earlier and "only the wind" in earlier
+    assert latest.strip() == "Then Bram comes out at last."
+    scene = session.story.scene
+    assert scene.location == CELLAR and scene.present_character_ids == [session.cast[0].id, bram]
+
+    # More of it, with the card as it now stands.
+    script.says = "Rain falls."
+    list(session.continue_passage())
+    assert session.story.scene.location == CELLAR
+    assert bram in session.story.scene.present_character_ids
+
+    # Undo goes back to the card the author set, and no further.
+    assert session.scene_changed_here()
+    assert [change.name for change in session.story.scene.changes] == ["Bram"]
+    assert session.undo_scene_update()
+    assert session.story.scene.location == CELLAR
+    assert session.story.scene.present_character_ids == [session.cast[0].id]
+    assert not session.scene_changed_here() and not session.undo_scene_update()
+
+    # Another take hasn't got what was added.
+    script.says = "Then Bram comes out at last."
+    list(session.continue_passage())
+    assert bram in session.story.scene.present_character_ids
+    list(session.regenerate())
+    assert session.story.scene.present_character_ids == [session.cast[0].id]
+
+
+def test_the_scene_that_ended_in_the_added_part_is_on_record_until_undone(tmp_path: Path):
+    session, _, script = gate(tmp_path, plot=CALLED)
+    say(session, "I walk up the road.")
+    by_hand(session)
+    script.scene = {"scene_closed": True, "gist": "Ada waited.", "location": "The road"}
+    list(session.continue_passage())
+    assert [entry.location for entry in session.scene_log_on_path()] == [CELLAR]
+    assert session.story.scene.location == "The road"
+    session.undo_scene_update()
+    assert session.scene_log_on_path() == [] and session.story.scene.location == CELLAR
+
+
+@pytest.mark.parametrize("way", ["regenerate", "change", "older", "another take", "private"])
+def test_a_look_the_author_chose_stands_at_every_version_of_its_passage(tmp_path: Path, way: str):
+    session, provider, _ = gate(tmp_path, plot=CALLED, look_picks="manual")
+    ada = session.cast[0]
+    ada.reference_images = [ImageRef(id="p", file="a.png"), ImageRef(id="cloak", file="b.png")]
+    say(session, "I walk up the road.")
+    if way == "another take":
+        list(session.regenerate())
+    if way == "private":
+        session.enter_private(keep="memory", provider=provider, model="m-private")
+        say(session, "I whisper.")
+    session.show_look(ada.id, "cloak")
+    passage = session.full_path()[-1]
+    if way in ("older", "another take"):
+        say(session, "I wait.")
+    if way == "change":
+        list(session.revise_passage(passage.id, "shorter"))
+    elif way == "another take":
+        session.switch_take(passage.id, -1)
+    else:
+        list(session.regenerate(passage.id))
+    assert passage not in session.full_path()
+    assert session.looks_now() == {ada.id: "cloak"}
+
+
+def test_a_card_kept_by_hand_is_as_old_as_the_passage_it_was_set_at(tmp_path: Path):
+    session, _, _ = gate(tmp_path, plot=CALLED, scene_reads="manual")
+    say(session, "I walk up the road.")
+    by_hand(session)
+    for text in ("I wait.", "I wait on.", "I sit down."):
+        say(session, text)
+    assert session.scene_age() == 6
+    list(session.regenerate(session.path()[-3].id))
+    assert session.scene_age() == 6
 
 
 # --- a long entry cut to the room it has -----------------------------------------------

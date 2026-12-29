@@ -362,10 +362,12 @@ def build_read_messages(
     author_turn: str,
     passage: str,
     earlier: str = "",
+    so_far: str = "",
     perspective: Perspective = "whole_story",
     texts: PromptTexts = DEFAULT_TEXTS,
 ) -> list[PromptMessage]:
-    """The per-turn read. `earlier` is set only for a card that isn't tracked yet.
+    """The per-turn read. `earlier` is set only for a card that isn't tracked yet;
+    `so_far` when `passage` is only what was added to one: the rest of it.
 
     Staying with a character needs a character: with nobody held, the story
     follows the scene as a whole, and so does the read.
@@ -391,8 +393,9 @@ def build_read_messages(
         + render_card(scene, cast=cast, held_id=held.id if held else None),
         "PEOPLE ON FILE (spell them this way): " + _people_on_file(cast, supporting),
     ]
-    if seeding and earlier.strip():
-        body.append("EARLIER PASSAGES, for context only:\n\n" + earlier.strip())
+    context = [text.strip() for text in (earlier if seeding else "", so_far) if text.strip()]
+    if context:
+        body.append("EARLIER PASSAGES, for context only:\n\n" + "\n\n".join(context))
     if author_turn.strip():
         body.append("THE AUTHOR'S TURN:\n\n" + author_turn.strip())
     body.append("THE LATEST PASSAGE:\n\n" + passage.strip())

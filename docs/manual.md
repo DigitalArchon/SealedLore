@@ -2665,9 +2665,9 @@ one of the pictures below it) with its
 armour, injured), and its **Expression or pose**, which is the moment's
 (angry, talking, in a fighting stance). Then right-click their card here,
 **Show as**, and choose the one that fits: the card shows them that way from
-that point in the story on. It follows the story as the scene does: another
-branch or another take of a passage keeps its own, and **Their portrait**
-puts the portrait back. In a private scene a look is chosen once the scene
+that point in the story on. It follows the story as the scene does: a passage
+you have written again keeps the look you chose at it, another branch or take
+goes on with its own, and **Their portrait** puts the portrait back. In a private scene a look is chosen once the scene
 has a message of its own, and counts only until the scene ends.
 
 **Chosen as the story goes.** After each passage, the scene model chooses
@@ -2822,7 +2822,9 @@ it changed: who came in and how, who left, whether the scene moved, and
 whether it is private. The Scene page follows, and says what changed — "Changed
 by the story at passage 213: +Hollis (came in from the constable's office),
 −Ruiz (left for the clinic)" — with an **Undo**. Anything you change yourself
-wins, and the next read starts from your version. The roster covers everyone
+wins, and the next read starts from your version. It stands at that passage
+from then on: have the passage written again and the new take isn't read over
+your correction; press **Continue** and only the new part is read. The roster covers everyone
 with a name, not just your cast: your cast first (the one you are playing is
 marked "you"), then the supporting characters, each ticked when they are
 here, then **Also here** for the story's own people who have no card. The
@@ -2936,7 +2938,8 @@ paragraph; after one stopped or cut off mid-sentence, it goes on in the same
 line. Continued again, only the part added last time is new to the model:
 the rest of the passage is read from the cache, on an endpoint that caches
 prompts. Once the new text is in, the scene and the plot are read again over
-the whole passage. In a simple chat it is **⋯ → Continue this reply**. In a
+the whole passage (the scene over the new part alone where you had corrected
+it yourself, so your correction stays). In a simple chat it is **⋯ → Continue this reply**. In a
 private scene only the scene's own passages can be continued, and only by
 the scene's own model: one written before it is the story model's, and a
 scene kept on disk, reopened with no private model set up, can't be
@@ -2977,6 +2980,8 @@ from here…**, on any message, opens the same editor with a name field beside
 **Save as a new branch**: saving starts a new branch from that message,
 rewritten or as it is, note and all. A turn of yours is answered at once on
 the new branch; a passage is your own prose and waits for your next turn. The
+branch goes on from the scene and the plot as they stood at that passage, and
+if you changed its words it is read just before that turn is answered. The
 story as it was is kept, under its own name: the first line is **Main**, and a
 new branch is called what you type, or "Branch 2", "Branch 3"… if you leave
 the name blank (a name another branch already has gets a number). Rename any

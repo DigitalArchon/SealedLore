@@ -183,7 +183,10 @@ class LooksRuntime:
         path = self.model_nodes(
             path_to(self.nodes, node.id), include_span=span.id if span else None
         )
-        before = looks_at(path)
+        # As they were before the passage; a passage carried on, as they were
+        # after what it said so far. A new take holds what the old one's
+        # author chose (`_carry_corrections`), which is not for its pick.
+        before = looks_at(path if node.meta.continued_at else path[:-1])
         scene = scene_at(path[:-1], self.story.scene)
         supporting = self.visible_supporting()
         present = set(scene.present_character_ids) | {

@@ -65,10 +65,9 @@ def test_a_choice_goes_on_the_latest_message_and_follows_the_story(tmp_path: Pat
     session.show_look("char-serrik", "g")
     assert session.looks_now() == {"char-serrik": "g"}
     assert session.full_path()[-1].meta.looks == {"char-serrik": "g"}
-    # Another take of the passage was written without it: the choice stays
-    # with the take it was made on.
+    # Another take of the passage stands where the author's choice stood.
     list(session.regenerate())
-    assert session.looks_now() == {}
+    assert session.looks_now() == {"char-serrik": "g"}
     session.show_look("char-serrik", None)
     assert session.looks_now() == {}
     with pytest.raises(ValueError, match="isn't one of Serrik Vaun's"):

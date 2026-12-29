@@ -558,6 +558,8 @@ class PlotRuntime:
         scene = self._prepare_scene_read()
         if scene is not None:
             reads.append((scene, self.update_scene_after_turn))
+        elif self._scene_kept_as_set():
+            yield SessionNotice("Scene: kept as you set it for this passage.")
         chronicle = self._prepare_chronicle_read()
         # The reads that must wait for the scene read's (it is always first).
         after_scene: set[int] = set()
@@ -763,7 +765,13 @@ class PlotRuntime:
             delta = parse_chronicle(text)
         except Exception as exc:  # noqa: BLE001 - the passage is written: never the job
             why = self._side_failure("clock and facts read", exc)
-            begun = self._confirm_by_introductions(node, before, plot)
+            # From where the plot stands at the passage. What the read was given
+            # is from before the author's turn: the time that had skipped was
+            # taken back, and so was what an earlier read of the passage had
+            # found, before Continue carried it on.
+            stands = chronicle_at(self._path_to(node.id), plot)
+            take_viewpoint(stands, node.meta.controlled_character_id)
+            begun = self._confirm_by_introductions(node, stands, plot)
             also = (
                 " " + ", ".join(event.title for event in begun) + " taken as begun: the passage "
                 "brings in who it brings."
@@ -937,7 +945,7 @@ class PlotRuntime:
         yield SessionNotice("Plot: " + "; ".join(parts))
 
     def _confirm_by_introductions(
-        self, node: Node, before: Chronicle, plot: Plot
+        self, node: Node, stands: Chronicle, plot: Plot
     ) -> list[EventDef]:
         """With no read, a directed event whose people the passage names has begun.
 
@@ -946,10 +954,9 @@ class PlotRuntime:
         the priest arrived twice. Only what the event brings counts: a name
         the plot kept hidden until now is evidence no general word can be.
         """
-        after = before.model_copy(
-            update={"source": "story", "elapsed": 0, "elapsed_quote": "", "changes": []},
-            deep=True,
-        )
+        after = stands.model_copy(deep=True)
+        if node.meta.chronicle is None:
+            after.source, after.elapsed, after.elapsed_quote, after.changes = "story", 0, "", []
         begun = self._begun_by_introductions(node, after, plot)
         if begun:
             node.meta.chronicle = after
