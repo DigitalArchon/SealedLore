@@ -120,10 +120,11 @@ REBUILT_STREAMS = frozenset({"tee/gemma-4-31b-it"})
 # A usage is read with the rest of its line, so a reply of long lines full of
 # them costs the two multiplied. An honest one is a few megabytes of that, a
 # usage a line; past this many bytes no price is looked for.
-USAGES_MOST_BYTES = 64 * 1024 * 1024
-# And what follows a lone usage is hashed again for each price tried. An honest
-# one stands at the reply's end; with more than this after it no price is looked
-# for either, or the search would run far past its seconds.
+USAGES_MOST_BYTES = 16 * 1024 * 1024
+# An honest usage ends its line, and a lone one the reply. With more than this
+# after one no price is looked for either: what follows a lone one is hashed
+# again for each price tried, and a long usage takes long, and much memory, to
+# read, which nothing can stop partway.
 AFTER_USAGE_MOST_BYTES = 64 * 1024
 # Named on the model button (a shortfall): the quote binds the key that signs
 # each reply's record, not the receipt keys around it.
@@ -214,8 +215,9 @@ def _price_put_back(
     while at >= 0:
         end = data.find(b"\n", at)
         usages += 1
-        read += (len(data) if end < 0 else end) - at
-        if read > USAGES_MOST_BYTES:
+        rest = (len(data) if end < 0 else end) - at
+        read += rest
+        if rest > AFTER_USAGE_MOST_BYTES or read > USAGES_MOST_BYTES:
             return tee_price.UNTOLD
         at = data.find(usage, at + len(usage))
     if usages == 1 and len(data) - first > AFTER_USAGE_MOST_BYTES:
@@ -1633,9 +1635,10 @@ class TeeClient:
           tee_price.py): one that makes them those signed proves that nothing
           else was changed, whatever nano-gpt says of it. Where none does, the
           reply is "failed". Only where not every price could be tried, and
-          nano-gpt says it changed the reply (`altered`), can neither be said:
-          unchecked, and never "signed", or a gateway could have any change
-          read so by saying it made one and making the prices take too long;
+          nano-gpt says it changed the reply (`altered`) or Stop ended the
+          search, can neither be said: unchecked, and never "signed", or a
+          gateway could have any change read so by saying it made one and
+          making the prices take too long;
         - the receipt, signed (Ed25519) by a key of the attested keyset
           (`_take_keyset`), naming the same two hashes, and that its upstream
           was verified, as nano-gpt now requires;
@@ -1678,7 +1681,8 @@ class TeeClient:
         if compared and f"sha256:{response_hash.lower()}" != body_hash:
             price = _price_put_back(carried, response_hash, stop)
             untold = price == tee_price.UNTOLD
-            if price == tee_price.MORE or (untold and not altered):
+            stopped = stop is not None and stop.is_set()
+            if price == tee_price.MORE or (untold and not altered and not stopped):
                 return ReplyCheck("failed")
         receipt = body.get("receipt")
         # The signature alone says that the attested key signed this text: not
@@ -1698,8 +1702,8 @@ class TeeClient:
             return ReplyCheck("failed")
         if untold:
             raise ProviderError(
-                "nano-gpt says it changed the reply after it was signed, and whether it changed "
-                "more than the price at its end couldn't be told"
+                "the reply isn't as it was signed, and whether more than the price at its end was "
+                "changed couldn't be told"
             )
         mark = "verified" if compared else "signed"
         if not name_upstream:

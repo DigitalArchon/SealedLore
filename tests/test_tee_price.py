@@ -275,6 +275,9 @@ CHANGED = {
     "a word, and a long comment": lambda came: (
         came.replace(b"quoted", b"quotes") + b": " + b"x" * 100_000 + b"\n\n"
     ),
+    "a word, and a long usage": lambda came: came.replace(b"quoted", b"quotes").replace(
+        b"data: [DONE]", b'data: {"usage":{"a":[' + b"{}," * 30_000 + b"{}]}}\n\ndata: [DONE]"
+    ),
     "a word, and a cached count": lambda came: (
         came.replace(b"quoted", b"quotes")
         .replace(b'"prompt_tokens":19', b'"prompt_tokens":90000000')
@@ -306,6 +309,18 @@ def test_one_whose_price_could_not_be_looked_for_is_unchecked_if_said_to_be_chan
     kept = carried(came)
     kept.rates = (970, 1310, None)
     assert check(signed, came, altered=True, kept=kept) == "verified"
+
+
+@pytest.mark.parametrize("altered", [True, False])
+def test_a_search_that_stop_ended_shows_nothing_of_the_reply(altered):
+    """An honest reply's: it read "failed" where nano-gpt said nothing of its change,
+    and the model was attested again."""
+    stop = threading.Event()
+    stop.set()
+    signed, came = in_each((150, 600, None))
+    with pytest.raises(ProviderError, match="couldn't be told"):
+        check(signed, came, altered=altered, stop=stop)
+    assert check(signed, came, altered=altered) == "verified"
 
 
 def test_a_receipt_that_doesnt_hold_fails_whatever_is_said_of_the_reply():

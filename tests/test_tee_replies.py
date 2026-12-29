@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
+import pytest
 
 from sealedlore.models.private import Attestation
 from sealedlore.providers.base import ChatRequest, StreamCompleted
@@ -82,9 +83,20 @@ def test_a_replys_bytes_are_kept_no_longer_than_its_check(tmp_path):
     private scene's last reply stayed there after the scene had ended."""
     from sealedlore.providers import tee_price
 
-    session, provider, tee = tee_chat(tmp_path, ["A."], ["verified"])
     kept = tee_price.Carried()
-    kept.update(b"A.")
+    session, provider, tee = tee_chat(tmp_path / "chat", ["A."], ["verified"])
+    _carrying(provider, kept)
+    say(session, "One")
+    assert tee.checked[0]["carried"] is kept and session._last_completed is None
+    # A story's passage, which nothing checks.
+    session, main, held = build(tmp_path / "story")
+    _carrying(main, kept)
+    play(session, turn(held, "Two."))
+    assert session._last_completed is None
+
+
+def _carrying(provider, kept) -> None:
+    """`provider`'s replies, each with `kept` as the bytes it came in."""
     real = provider.stream
 
     def stream(request):
@@ -92,8 +104,22 @@ def test_a_replys_bytes_are_kept_no_longer_than_its_check(tmp_path):
             yield replace(event, carried=kept) if isinstance(event, StreamCompleted) else event
 
     provider.stream = stream
-    say(session, "One")
-    assert tee.checked[0]["carried"] is kept and session._last_completed is None
+
+
+@pytest.mark.parametrize("checked", [True, False])
+def test_nor_are_a_private_scenes(tmp_path, checked):
+    """With its TEE model checked, or not (Settings → Private)."""
+    from sealedlore.providers import tee_price
+
+    session, _main, held = build(tmp_path)
+    private = enter(session)
+    tee = RecordingTee("local/model", ["verified"])
+    session.private_tee = tee if checked else None
+    kept = tee_price.Carried()
+    _carrying(private, kept)
+    play(session, turn(held, "One."))
+    assert [record["carried"] is kept for record in tee.checked] == [True] * checked
+    assert session._last_completed is None
     session._last_completed = StreamCompleted(carried=kept)
     session._release_private()
     assert session._last_completed is None

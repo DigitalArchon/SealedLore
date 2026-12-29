@@ -1352,13 +1352,11 @@ class PrivateRuntime:
                 # part with no mark was sent with its turn in the clear once.
                 self._mark_sent(node, "encrypted")
             return
+        # The reply's bytes, text and all, are kept no longer than its check.
+        completed, self._last_completed = getattr(self, "_last_completed", None), None
         if node is None or self.private_tee is None:
             return
-        mark, upstream = self._tee_check(
-            getattr(self, "_last_completed", None), node.meta.model, name=True
-        )
-        # Checked: the reply's bytes, text and all, are kept no longer than that.
-        self._last_completed = None
+        mark, upstream = self._tee_check(completed, node.meta.model, name=True)
         mark = mark or "unchecked"
         node.meta.tee = self._with_carried(node, mark)
         node.meta.tee_upstream = self._upstream_carried(node, upstream)

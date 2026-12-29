@@ -1153,8 +1153,9 @@ class PrivateWindow:
             ),
             "unchecked": (
                 "⚠ This summary isn't verified: no signed record of it could be read, or its "
-                "record came with no receipt this app could check, so nothing shows that the "
-                "attested enclave wrote it for this scene."
+                "record came with no receipt this app could check, or NanoGPT changed it and "
+                "this app couldn't tell what was changed. So nothing shows that the attested "
+                "enclave wrote it as it is for this scene."
             ),
         }
         dialog = PrivateSummaryDialog(
