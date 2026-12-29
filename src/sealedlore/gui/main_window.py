@@ -470,6 +470,8 @@ class MainWindow(
     queued_turn_returned = Signal(str, str)
     # Phone access went on or off, or tor moved a step (gui/window_phone.py).
     phone_access_changed = Signal()
+    # It has closed, for good: the app ends (gui/app.py).
+    closed = Signal()
 
     def __init__(self, *, root: Path | None = None, use_mock: bool = False) -> None:
         super().__init__()
@@ -500,6 +502,9 @@ class MainWindow(
         self._plot_editor: PlotEditorWindow | None = None
         # Closing mid-generation waits for the worker's thread to finish.
         self._close_when_idle = False
+        # The questions closing asks are up: a turn waiting to go waits for
+        # their answer (`_run_queued`).
+        self._asked_to_close = False
         # The job couldn't take the closing window's Stop in time and was let
         # go of (`_let_go_of_job`).
         self._job_let_go = False
@@ -3823,6 +3828,10 @@ class MainWindow(
             self.composer.take_focus_back(also=self.transcript)
 
     def _run_queued(self) -> None:
+        if self._asked_to_close:
+            # Asked whether to close and lose it: sent behind the question,
+            # "Close and lose it" lost nothing, and it was paid for and saved.
+            return
         run, self._queued, self._queued_text = self._queued, None, None
         self._queued_origin = "desktop"
         if run is not None and self.session is not None and not self._busy:
@@ -6710,8 +6719,6 @@ class MainWindow(
         closeEvent), none of them let go until all are answered; then pictures
         and videos still being made, which stop as soon as they are answered
         (window_images, window_videos)."""
-        # Whether or not a job is `running`: one whose thread has just ended,
-        # before the window has heard, has still to send the turn.
         if self._queued is not None and not self._may_lose_queued():
             return False
         if not self._private_may_close():
@@ -6811,16 +6818,22 @@ class MainWindow(
             # Cancel, the job goes on and the window is as it was. The job
             # used to be stopped first, and a Cancel after it left the window
             # half finished, to close by itself when the next job ended.
-            if not self._may_close(running):
+            self._asked_to_close = True
+            try:
+                may = self._may_close(running)
+                if may and running and not self._job_running():
+                    # It ended while a question was up: nothing is left to stop,
+                    # and nothing would have closed the window. It stayed, saying
+                    # it was stopping, until the end of the next turn closed it.
+                    may = self._unsaved_allows_close()
+            finally:
+                self._asked_to_close = False
+            if not may:
+                if self._queued is not None and not self._busy:
+                    # What it waited for ended behind the question: it goes now.
+                    QTimer.singleShot(0, self, self._run_queued)
                 event.ignore()
                 return
-            if running and not self._job_running():
-                # It ended while a question was up: nothing is left to stop,
-                # and nothing would have closed the window. It stayed, saying
-                # it was stopping, until the end of the next turn closed it.
-                if not self._unsaved_allows_close():
-                    event.ignore()
-                    return
             if self._job_running():
                 self._queued = None
                 self._queued_text = None
@@ -6861,7 +6874,7 @@ class MainWindow(
             self.statusBar().showMessage("Not closed. What was being written was stopped.", 8000)
             QTimer.singleShot(0, self, self._offer_what_came)
             return
-        # A job that has only just ended isn't to send it from a closed window.
+        # A turn waiting to go, its job ended behind the question, is lost as agreed.
         self._queued = None
         self._queued_text = None
         self._queued_origin = "desktop"
@@ -6873,11 +6886,15 @@ class MainWindow(
         self._saves_retry.stop()
         self._settings_soon.stop()
         super().closeEvent(event)
+        self.closed.emit()
 
     def _job_running(self) -> bool:
-        """Whether a job still holds the window: one let go of
-        (`_let_go_of_job`) no longer does."""
-        return self._thread is not None and self._thread.isRunning() and not self._job_let_go
+        """Whether a job still holds the window, until its end has been taken in
+        (`_on_generation_finished`), not only while its thread runs: closed
+        between the two, a turn waiting to go was lost without a question, and
+        a failure was said over no window. One let go of (`_let_go_of_job`)
+        no longer does."""
+        return self._busy and self._thread is not None and not self._job_let_go
 
     def _closing_steps(self, let_go: bool) -> list[Callable[[], object]]:
         """What closing the window does once nothing more is asked, in order.

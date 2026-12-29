@@ -167,6 +167,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         QMessageBox.warning(None, "SealedLore is already running", str(exc))
         return 1
     window = MainWindow(root=options.data_dir, use_mock=options.mock)
+    # Ended with the window, whatever comes after it: Qt takes back the quit of
+    # its last window's close when another is shown, and a box over the closed
+    # window (an attestation refused as it closed) left the process running
+    # with none, holding the data folder's lock.
+    window.closed.connect(lambda: app.exit(0))
     _tell_unwritten(window)
     if options.story:
         window.open_story(options.story)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
 from sealedlore.gui.workers import post, run_detached
@@ -32,6 +33,10 @@ WHAT = (
     "computer. It retrieved lore as well as NanoGPT's in our tests; the first use "
     "loads it (about 0.6 GB of memory)."
 )
+
+
+# How often a download begun elsewhere is looked at.
+ELSEWHERE_MS = 1000
 
 
 class BuiltinModelRow(QWidget):
@@ -64,6 +69,10 @@ class BuiltinModelRow(QWidget):
         column.addWidget(self.bar)
         self._stopping = False
         self._running = False
+        # While a download begun before this dialog goes on: its end isn't told here.
+        self._elsewhere = QTimer(self)
+        self._elsewhere.setInterval(ELSEWHERE_MS)
+        self._elsewhere.timeout.connect(self.refresh)
         self.refresh()
 
     @property
@@ -77,6 +86,8 @@ class BuiltinModelRow(QWidget):
         self.state.setToolTip(str(model_dir(self.root)))
         # A download begun before this dialog was opened goes on: no second.
         elsewhere = not self._running and downloading(self.root)
+        if elsewhere != self._elsewhere.isActive():
+            self._elsewhere.start() if elsewhere else self._elsewhere.stop()
         if elsewhere and not said:
             self.state.setText("Downloading (begun before Settings was opened)…")
         self.download_button.setVisible((not here or self._running) and not elsewhere)

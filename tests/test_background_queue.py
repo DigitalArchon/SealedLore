@@ -296,8 +296,7 @@ def test_closing_with_a_queued_turn_asks_first(app, tmp_path: Path, story, cast,
 def test_a_turn_lost_on_purpose_as_the_reads_end_is_never_sent(
     app, tmp_path: Path, story, cast, monkeypatch
 ):
-    """Closed between the reads' end and the window hearing of it: the turn
-    was sent, and paid for, from the closed window."""
+    """Closed between the reads' end and the window hearing of it."""
     window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}", "Up.", "{}"])
     window.show()
     reads = hold_replies(window._provider)
@@ -310,8 +309,7 @@ def test_a_turn_lost_on_purpose_as_the_reads_end_is_never_sent(
     started: list = []
     monkeypatch.setattr(window, "_start", lambda *job, **_how: started.append(job))
     window.close()
-    assert not window.isVisible()
-    wait_for(app, lambda: not window._busy)
+    wait_for(app, lambda: not window.isVisible())
     for _ in range(20):  # a turn waiting goes a moment after the job is done with
         app.processEvents()
     assert started == []
