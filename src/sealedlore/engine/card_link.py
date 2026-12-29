@@ -173,8 +173,10 @@ def story_copy(
     copy.tavern.assets = []
     copy.collection = None
     copy.reference_images = []
-    # Who plays them is this story's to say (`Character.forget_own_model`).
+    # Who plays them is this story's to say (`Character.forget_own_model`), and
+    # so is what part they have (a card kept before Dec 2026 may name one).
     copy.forget_own_model()
+    copy.forget_part()
     main = collection.main_of(card, characters)
     copy.linked = CardLink(
         card_id=card.id,
@@ -663,8 +665,10 @@ def kept_from_story(character: Character, came_from: str) -> Character:
     kept.linked = None
     kept.plot_hidden = False
     kept.origin = "author"
-    # The model that played them was that story's choice, not the card's.
+    # The model that played them was that story's choice, not the card's, and
+    # the part they had there is that story's.
     kept.forget_own_model()
+    kept.forget_part()
     kept.collection = CollectionInfo(came_from=came_from)
     if kept.tavern is None:
         kept.tavern = TavernFields()

@@ -76,6 +76,7 @@ class PlotWindow:
             model=session.authoring_model,
             replacing=session.story.plot is not None,
             begun=bool(session.path()),
+            wishes=self._plot_typed.get(session.story.id),
         )
         try:
             if dialog.exec() != QDialog.Accepted:
@@ -110,11 +111,14 @@ class PlotWindow:
         if session is None:
             return
         session.provider = self._current_provider()
+        # Stopped or failed, what was asked for is in the dialog next time.
+        self._plot_typed[session.story.id] = wishes
         made: dict[str, object] = {}
 
         def job():
             try:
                 made["draft"] = yield from session.draft_plot(wishes)
+                self._plot_typed.pop(session.story.id, None)
             except StreamCancelled:
                 raise  # Stop: the worker ends the job quietly, and nothing changed
             except (ProviderError, ValueError) as exc:

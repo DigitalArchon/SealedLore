@@ -131,6 +131,16 @@ class Character(BaseModel):
             return self.swappable
         return self.is_player_available and not supporting
 
+    def forget_part(self) -> None:
+        """The part they had was one story's (whether a player may swap them,
+        or fills it at the start, and what it is called): one who leaves it
+        goes without it. Someone who had filled a part, kept in Your
+        characters and brought into another story, was "left to the story"
+        there, and a stranger made up in their place."""
+        self.swappable = None
+        self.player_fills = False
+        self.part = None
+
     def forget_own_model(self) -> None:
         """The model that plays them is one story's choice on one computer
         (its endpoint's name, its route, the notes written for it): a copy

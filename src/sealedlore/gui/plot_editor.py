@@ -38,7 +38,7 @@ import html
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QFont, QKeySequence
@@ -84,6 +84,7 @@ from sealedlore.engine.plot_file import (
     PLACE,
     STORYTELLER,
     STORYTELLER_HEADING,
+    UNNAMED,
     WORLD,
     DocProblem,
     ItemRef,
@@ -292,6 +293,20 @@ NOTHING_LOST_BUT_ERRORS = (
     "with errors aren't checked: fix them, and they are."
 )
 NOT_CHECKED = "Fix the plot's errors to check the starting places."
+
+
+# What Add gives a new item, and nobody wrote.
+_NEW = {"initial": ("", "no"), "when": (None, (1, 1))}
+
+
+def _written_on(item: Any) -> bool:
+    """Whether an item holds more than its name and what Add gave it."""
+    blank = type(item)()
+    return any(
+        getattr(item, field) not in _NEW.get(field, (getattr(blank, field),))
+        for field in type(item).model_fields
+        if field not in ("name", "title", "story_id", "timeline")
+    )
 
 
 def _same_folder(first: Path, second: Path) -> bool:
@@ -1000,6 +1015,11 @@ class PlotEditorWindow(QMainWindow):
         if ref is None or ref[0] == HEADER:
             return
         kind, index, variant = ref
+        item = self._items(kind)[index]
+        if kind == EVENT and variant >= 0:
+            item = item.variants[variant]
+        if _written_on(item) and not self._may_remove(item):
+            return
         if kind == EVENT and variant >= 0:
             del self.document.events[index].variants[variant]
             select: ItemRef = (EVENT, index, -1)
@@ -1011,6 +1031,18 @@ class PlotEditorWindow(QMainWindow):
                 select = (HEADER, TIMELINE, -1)
         self._rebuild_tree(select=select)
         self._touch()
+
+    def _may_remove(self, item: Any) -> bool:
+        """What is written on it goes with it, and nothing brings it back."""
+        name = getattr(item, "name", "") or getattr(item, "title", "") or UNNAMED
+        answer = QMessageBox.question(
+            self,
+            "Remove from the plot",
+            f"Remove “{name}” and everything written on it?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return answer == QMessageBox.Yes
 
     def _move(self, step: int) -> None:
         ref = self.current_ref()
@@ -1336,15 +1368,14 @@ class PlotEditorWindow(QMainWindow):
             start = str(Path(disk.start_folder(self.path.parent)) / self.path.name)
         else:
             start = str(Path.home() / self._suggested_name())
-        chosen, _ = file_dialogs.save_file_name(
-            self, "Save plot file", start, f"Plot files (*{PLOT_SUFFIX});;All files (*)"
+        path = user_files.where_to_save(
+            self,
+            "Save plot file",
+            start,
+            f"Plot files (*{PLOT_SUFFIX});;All files (*)",
+            endings=(PLOT_SUFFIX,),
         )
-        if not chosen:
-            return False
-        path = Path(chosen)
-        if path.suffix.lower() != PLOT_SUFFIX:
-            path = path.with_suffix(PLOT_SUFFIX)
-        return self._write(path)
+        return path is not None and self._write(path)
 
     def _suggested_name(self) -> str:
         title = "".join(c for c in self.document.title if c.isalnum() or c in " -_").strip()

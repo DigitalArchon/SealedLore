@@ -276,8 +276,12 @@ class ChatWindow:
             return
         if before and self.session.note_model_move(before, self.session.model):
             self.reload_transcript()
-        # Moved on purpose, and checked first: the chat is recorded where it is.
+        # Moved on purpose, and checked first: the chat is recorded where it is,
+        # on disk too. The callers saved before this, and another story opened
+        # before the new model was attested left the new model beside the old
+        # one's record: the chat came back refusing everything.
         self.session.adopt_chat_privacy()
+        self.session.save()
         old, self.session.private_tee = self.session.private_tee, None
         if old is not None:
             old.close()

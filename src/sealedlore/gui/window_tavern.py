@@ -55,6 +55,7 @@ from sealedlore.storage.tavern_cards import (
     card_bytes,
     card_charx,
     card_data,
+    changed_elsewhere,
     character_from_card,
     expression_refs,
     expressions_from_zip,
@@ -287,7 +288,7 @@ class TavernWindow:
                 card, to_cast, chosen_lore, dropped, with_lore, lore_notes if chosen_lore else []
             )
             return
-        notes: list[str] = []
+        notes = changed_elsewhere(card)
         if card.picture is not None:
             # Left out of what comes back if nothing could clean it: then it
             # is no picture SealedLore keeps (no kind of its own, below).
@@ -488,26 +489,23 @@ class TavernWindow:
         if png and count > 1:
             # Every picture, labelled: a PNG card holds one.
             kinds = f"CHARX card, with all {count} pictures (*.charx);;" + kinds
-        chosen, kind = file_dialogs.save_file_name(
+        path = user_files.where_to_save(
             self._dialog_parent(),
             "Export a character card",
             str(Path.home() / f"{safe.strip() or 'character'}{'.png' if png else '.json'}"),
             kinds,
-        )
-        if not chosen:
-            return
-        path = Path(chosen)
-        if path.suffix.lower() not in (".png", ".json", ".charx"):
-            ending = (
+            # A PNG card is its picture: none without one.
+            endings=(".png", ".json", ".charx") if png else (".json", ".charx"),
+            ending=lambda kind: (
                 ".charx"
                 if kind.startswith("CHARX")
                 else ".png"
                 if kind.startswith("PNG")
                 else ".json"
-            )
-            path = path.with_name(path.name + ending)
-        if path.suffix.lower() == ".png" and png is None:
-            path = path.with_suffix(".json")
+            ),
+        )
+        if path is None:
+            return
         if path.suffix.lower() == ".charx":
             self._export_charx(path, character, lore if with_lore else ())
             return
@@ -648,17 +646,15 @@ class TavernWindow:
             self.statusBar().showMessage("The story has no lore to export.", 6000)
             return
         safe = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in session.story.title)
-        chosen, _ = file_dialogs.save_file_name(
+        path = user_files.where_to_save(
             self._dialog_parent(),
             "Export the lore as a lorebook",
             str(Path.home() / f"{safe.strip() or 'story'} lorebook.json"),
             "SillyTavern lorebooks (*.json)",
+            endings=(".json",),
         )
-        if not chosen:
+        if path is None:
             return
-        path = Path(chosen)
-        if path.suffix.lower() != ".json":
-            path = path.with_name(path.name + ".json")
         try:
             user_files.write_bytes(
                 path, lorebook_bytes(lore), parent=self._dialog_parent(), here=write_bytes_atomic

@@ -661,11 +661,14 @@ class ImageDialog(QDialog):
 
     def _sync_ref_buttons(self) -> None:
         row = self.refs.currentRow()
+        # Not while the prompt is written: the writer's own list takes their
+        # place when it comes, and one added meanwhile was lost with no word.
+        free = self._worker is None
         # A picture can always be added from disk, so there is always a choice.
-        self.add_ref.setEnabled(self._max_refs() > 0)
-        self.remove_ref.setEnabled(row >= 0)
-        self.left_ref.setEnabled(row > 0)
-        self.right_ref.setEnabled(0 <= row < len(self._refs) - 1)
+        self.add_ref.setEnabled(free and self._max_refs() > 0)
+        self.remove_ref.setEnabled(free and row >= 0)
+        self.left_ref.setEnabled(free and row > 0)
+        self.right_ref.setEnabled(free and 0 <= row < len(self._refs) - 1)
 
     def _fill_add_menu(self) -> None:
         menu = self.add_ref.menu()
@@ -1176,17 +1179,22 @@ def save_picture_as(parent: QWidget, data: bytes | None, name: str) -> None:
         return
     name = named
     suffix = Path(name).suffix
-    target, _ = file_dialogs.save_file_name(
-        parent, "Save picture", str(Path.home() / name), f"Pictures (*{suffix})"
-    )
-    if target:
-        from sealedlore.gui import user_files
+    from sealedlore.gui import user_files
 
+    kind = raster_kind(data) or video_kind(data) or suffix
+    target = user_files.where_to_save(
+        parent,
+        "Save picture",
+        str(Path.home() / name),
+        f"Pictures (*{suffix})",
+        endings=_SAME_KIND.get(kind) or VIDEO_SUFFIXES.get(kind) or (kind,),
+        ending=suffix,
+    )
+    if target is not None:
         try:
-            # On a network share, off the window's thread (gui/user_files.py).
-            user_files.write_bytes(
-                Path(target), data, parent=parent, here=lambda path, data: path.write_bytes(data)
-            )
+            # Whole or not at all: a disk that filled part-way left half of it
+            # over a good one. On a network share, off the window's thread.
+            user_files.write_bytes(target, data, parent=parent)
         except user_files.Cancelled:
             return
         except OSError as exc:

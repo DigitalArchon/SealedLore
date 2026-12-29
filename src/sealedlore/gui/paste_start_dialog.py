@@ -437,10 +437,17 @@ class PasteStartDialog(QDialog):
         super().reject()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        """The title bar's close, with a sort under way: stopped, and the
-        dialog closes once its job has ended or been let go of."""
+        """The title bar's close, with a sort under way: the text pasted
+        here asked about, as ever, then the sort stopped, and the dialog
+        closes once its job has ended or been let go of."""
         if self._worker is not None:
+            if not self._closing and not may_discard(self, self._typed, self._as_typed()):
+                event.ignore()
+                return
             self._closing = True
+            if self._worker is None:  # it ended while the question stood
+                super().reject()
+                return
             self._worker.stop()
             stop_then_let_go(self, self._thread, self._worker, self._on_finished, self._let_go)
             event.ignore()

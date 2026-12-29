@@ -1094,12 +1094,33 @@ class ReadLorebook:
         return LoreImport(left_out=Counter(self.left_out)).notes()
 
 
+# The largest lorebooks people write hold some hundreds of entries, a few
+# thousand at most. A small file can hold any number of a few bytes each (a
+# card's picture packs them): a hundred thousand held the window for seconds
+# and took a quarter of a gigabyte as a story's lore.
+ENTRIES_MOST = 10_000
+
+
+def too_many_entries(book: Any) -> str | None:
+    """Why a lorebook, whichever app's, isn't read in, or None."""
+    if not isinstance(book, Mapping):
+        return None
+    listed = [book.get(name) for name in ("entries", "data")]
+    count = max((len(found) for found in listed if isinstance(found, Mapping | list)), default=0)
+    if count <= ENTRIES_MOST:
+        return None
+    return f"holds {count:,} entries, and SealedLore reads {ENTRIES_MOST:,} at most"
+
+
 def lorebook_of(data: Any, name: str, *, picture: bool = False) -> ReadLorebook:
     """A lorebook file's JSON as SillyTavern's import takes it: another app's
     converted into its own shape, its own (or a card's book) as it is.
     `picture` for what a picture held, which it takes only as another app's.
     LorebookError, in words, for anything else. A file marked as two apps'
     it converts twice, and its server can't read the pair: refused too."""
+    unread = too_many_entries(data)
+    if unread is not None:
+        raise LorebookError(f"{name} {unread}.")
     formats = other_formats(data)
     if len(formats) > 1:
         both = " and ".join(_FORMAT_WORDS[kind] for kind in formats)

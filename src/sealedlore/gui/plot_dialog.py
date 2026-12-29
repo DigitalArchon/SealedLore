@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.engine.plot_draft import PlotWishes
 from sealedlore.engine.plot_file import render_plot_markdown
 from sealedlore.gui.markdown_text import markdown_html
 from sealedlore.gui.plot_wishes import ABOUT, PlotWishesForm
@@ -70,7 +71,16 @@ def written_by(model: str) -> str:
 
 
 class PlotDialog(QDialog):
-    def __init__(self, parent: QWidget | None, *, model: str, replacing: bool, begun: bool) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None,
+        *,
+        model: str,
+        replacing: bool,
+        begun: bool,
+        wishes: PlotWishes | None = None,
+    ) -> None:
+        """`wishes`: what was asked for last, when no plot came of it."""
         super().__init__(parent)
         self.setWindowTitle("Write a plot with the model")
         layout = QVBoxLayout(self)
@@ -90,6 +100,8 @@ class PlotDialog(QDialog):
                 )
             )
         self.form = PlotWishesForm(offer_none=False)
+        if wishes is not None:
+            self.form.set_wishes(wishes)
         layout.addWidget(self.form)
         layout.addWidget(_hint(written_by(model)))
         layout.addStretch(1)

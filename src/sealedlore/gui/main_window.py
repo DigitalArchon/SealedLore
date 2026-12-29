@@ -44,6 +44,7 @@ from sealedlore.engine.chronicle import format_clock
 from sealedlore.engine.export import markdown_user_name, render_markdown
 from sealedlore.engine.model_tuning import sent_differently
 from sealedlore.engine.model_tuning import summary as tuning_summary
+from sealedlore.engine.plot_draft import PlotWishes
 from sealedlore.engine.plot_md import (
     PLOT_FILE_MOST,
     PLOT_SUFFIX,
@@ -230,7 +231,7 @@ from sealedlore.storage.archive import (
     restore_archive,
     write_archive,
 )
-from sealedlore.storage.atomic import save_problem
+from sealedlore.storage.atomic import save_problem, utf8
 from sealedlore.storage.collection_backup import BACKUP_SUFFIX, is_backup
 from sealedlore.storage.formats import NewerStory
 from sealedlore.storage.images import is_video_file, reference_files, without_videos
@@ -532,6 +533,10 @@ class MainWindow(
         # A competence suggestion waiting for the author, set by the worker job.
         self._pending_tiers: tuple[str, dict] | None = None
         self._pending_review: SettingsReview | None = None
+        # What was last asked of a review, and of a plot, by story: offered
+        # again until a call with it has answered.
+        self._review_typed: dict[str, str] = {}
+        self._plot_typed: dict[str, PlotWishes] = {}
         # The complaint and model of the review in flight, for its findings.
         self._review_request: tuple[str, str] = ("", "")
         self._pending_scene: SceneProposal | None = None
@@ -1354,13 +1359,15 @@ class MainWindow(
         session = self.session
         if session is None:
             return people_view([], [], SceneState(), None)
+        # A card's {{char}} and {{user}} read as they are sent.
+        named = session.placeholder_names().characters
         if session.story.chat:
             # A chat's characters, for their pictures alone (people_page.chat_view).
             here = session.chat_present()
             missing, _lore = session.without_pictures()
             return chat_view(
-                here,
-                [c for c in session.cast if c not in here],
+                named(here),
+                named(c for c in session.cast if c not in here),
                 story_id=session.story.id,
                 missing=[c.name for c in missing],
                 pictures_ready=session.config.images() is not None,
@@ -1370,8 +1377,8 @@ class MainWindow(
         hidden = set() if self.config.show_plot_spoilers else session.hidden_ids()
         missing, _lore = session.without_pictures()
         return people_view(
-            [c for c in session.cast if c.id not in hidden],
-            [c for c in session.supporting if c.id not in hidden],
+            named(c for c in session.cast if c.id not in hidden),
+            named(c for c in session.supporting if c.id not in hidden),
             session.story.scene,
             session.story.held_character_id,
             story_id=session.story.id,
@@ -2147,16 +2154,16 @@ class MainWindow(
         self._flush_edits()
         story = self.session.story
         safe = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in story.title).strip()
-        path, _ = file_dialogs.save_file_name(
+        path = user_files.where_to_save(
             self,
             "Export as scenario",
             str(Path.home() / f"{safe or 'story'}{SCENARIO_SUFFIX}"),
             f"SealedLore scenarios (*{SCENARIO_SUFFIX})",
+            endings=(".json",),
+            ending=SCENARIO_SUFFIX,
         )
-        if not path:
+        if path is None:
             return
-        if not path.endswith(".json"):
-            path += SCENARIO_SUFFIX
         try:
             files = reference_files(self.session.bundle, self.root)
             scenario = scenario_from_bundle(self.session.bundle, files)
@@ -2164,9 +2171,9 @@ class MainWindow(
                 # Off the window's thread: written on the window's, a scenario
                 # for a share cut a moment before froze it for 83 seconds
                 # (Windows 11 lab, Nov 29 2026).
-                user_files.write_bytes(Path(path), scenario_bytes(scenario), parent=self)
+                user_files.write_bytes(path, scenario_bytes(scenario), parent=self)
             else:
-                write_scenario(Path(path), scenario)
+                write_scenario(path, scenario)
         except user_files.Cancelled:
             self.statusBar().showMessage("The scenario wasn't written", 6000)
             return
@@ -2599,8 +2606,8 @@ class MainWindow(
             # Pictures drawn for its cards, or to be its background, while
             # another story was open; a card's pictures its as-written
             # opening shows.
-            ("its opening's pictures", session.show_opening_pictures),
-            ("the pictures drawn for its cards", session.take_card_pictures),
+            ("its opening's pictures", self._take_opening_pictures),
+            ("the pictures drawn for its cards", self._take_cards_at_open),
             ("its new background", self._take_background),
             ("its pages", self.refresh_panels),
             # Before the first page: a story opened from a chat found People
@@ -2640,6 +2647,16 @@ class MainWindow(
                 f"this couldn't be shown: {'; '.join(dict.fromkeys(failed))}. The rest of "
                 "the story is shown as it is.",
             )
+
+    def _take_cards_at_open(self) -> None:
+        """Before the pages are filled, so nothing of them is brought up to
+        date here (`_take_card_pictures`). What the disk has no room for goes
+        on the cards once it has, as the banner says: it was called a story
+        that isn't as SealedLore writes it."""
+        try:
+            self.session.take_card_pictures()
+        except OSError as exc:
+            self._write_later("cards", self._take_card_pictures, exc)
 
     def _take_background(self) -> None:
         try:
@@ -3522,14 +3539,11 @@ class MainWindow(
             user_name=markdown_user_name(story, self.session.cast),
         )
         try:
-            if user_files.remote(path):
-                # Off the window's thread, and never a copy here first (a
-                # chat kept in memory only), with the lines this system's
-                # own text files end with, as `write_text` writes them.
-                data = text.replace("\n", os.linesep).encode("utf-8")
-                user_files.write_bytes(path, data, parent=self)
-            else:
-                path.write_text(text, encoding="utf-8")
+            # Whole or not at all (a disk that filled part-way left half of it
+            # over a good one), with the lines this system's own text files
+            # end with. On a network share off the window's thread, and never
+            # a copy here first (a chat kept in memory only).
+            user_files.write_bytes(path, utf8(text.replace("\n", os.linesep)), parent=self)
         except user_files.Cancelled:
             self.statusBar().showMessage("Nothing was exported", 6000)
             return
@@ -3542,14 +3556,14 @@ class MainWindow(
         assert self.session is not None
         name = self.session.story.title
         safe = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in name).strip()
-        chosen, _ = file_dialogs.save_file_name(
-            self, title, str(Path.home() / f"{safe or 'story'}{suffix}"), f"{label} (*{suffix})"
+        return user_files.where_to_save(
+            self,
+            title,
+            str(Path.home() / f"{safe or 'story'}{suffix}"),
+            f"{label} (*{suffix})",
+            endings=(f".{suffix.rpartition('.')[2]}",),
+            ending=suffix,
         )
-        if not chosen:
-            return None
-        if not chosen.endswith(suffix) and not chosen.endswith(".json"):
-            chosen += suffix
-        return Path(chosen)
 
     def _story_log(self) -> list[dict]:
         """The open story's API log: from disk, or a memory-only chat's own."""
@@ -4877,8 +4891,18 @@ class MainWindow(
         self._sync_private_ui()
         if self._close_when_idle:
             # Closing once this is done: nothing is offered, or its dialog
-            # would stand in the way as the window goes.
+            # would stand in the way as the window goes (closeEvent offers it
+            # should the window stay after all).
             return
+        self._offer_what_came()
+        if self._queued is not None:
+            # After the thread has let go of the job, not inside its signal.
+            QTimer.singleShot(0, self, self._run_queued)
+        elif self._choices_due(result):
+            QTimer.singleShot(0, self, self._offer_choices)
+
+    def _offer_what_came(self) -> None:
+        """What the job that has just ended brought for the author to look at."""
         # What the job's starter wanted done once it is in (`_after_job`:
         # Fill with lore characters…, window_cast.py). Taken before anything
         # is offered: an offer may start the next job with its own (approving
@@ -4891,11 +4915,6 @@ class MainWindow(
         self._offer_private_summary()
         if after is not None:
             QTimer.singleShot(0, self, after)
-        if self._queued is not None:
-            # After the thread has let go of the job, not inside its signal.
-            QTimer.singleShot(0, self, self._run_queued)
-        elif self._choices_due(result):
-            QTimer.singleShot(0, self, self._offer_choices)
 
     # --- panels ------------------------------------------------------------
 
@@ -5268,7 +5287,9 @@ class MainWindow(
             price_for=self.session.cached_price,
             output_limit_for=self.session.cached_output_limit,
             browse=self._browse_models,
-            last_complaint=last.complaint if last else "",
+            last_complaint=self._review_typed.get(
+                self.session.story.id, last.complaint if last else ""
+            ),
             clear_marks=self.session.review_marks.clear,
             parent=self,
             privacy_of=self._privacy_of,
@@ -5283,6 +5304,7 @@ class MainWindow(
         if not accepted:
             self.reload_transcript()  # the marks may have been cleared
             return
+        self._review_typed[self.session.story.id] = complaint
         if self.session.story.defaults.authoring_model:
             # This story's own stays its own: a model typed here is this story's.
             self.session.story.defaults.authoring_model = typed_model or None
@@ -5319,6 +5341,7 @@ class MainWindow(
             side_texts=side_texts,
         )
         self._pending_review = review
+        self._review_typed.pop(self.session.story.id, None)
         count = len(review.changes)
         yield SessionNotice(f"Review ready: {count} proposed change{'s' if count != 1 else ''}")
 
@@ -5338,6 +5361,21 @@ class MainWindow(
         if not accepted:
             self._update_controls()
             return
+        left = ""
+        if send_direction and any((part or "").strip() for part in self.composer.draft()):
+            # As a suggestion asks (`_take_suggestion`): put in without a word,
+            # it replaced what was being written, past Ctrl+Z.
+            answer = QMessageBox.question(
+                self,
+                "Replace what you wrote?",
+                "The box already holds something you wrote. Replace it with the review's "
+                "Director turn? If not, the turn stays in Story → Last review….",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                send_direction = False
+                left = " Its Director turn is in Story → Last review…."
         results = self.session.apply_review(chosen, sent_director_turn=send_direction)
         applied = [change for change in chosen if results.get(change.id) is None]
         problems = [
@@ -5358,7 +5396,7 @@ class MainWindow(
             names = ", ".join(describe(change) for change in applied)
             self.statusBar().showMessage(
                 f"Applied: {names}. The next turn uses the new settings; Story → Undo review "
-                "changes puts them back.",
+                f"changes puts them back.{left}",
                 15000,
             )
         if problems:
@@ -6739,8 +6777,7 @@ class MainWindow(
             if self._plot_editor.isVisible():
                 event.ignore()
                 return
-        # A job let go of (`_let_go_of_job`) no longer holds the window.
-        running = self._thread is not None and self._thread.isRunning() and not self._job_let_go
+        running = self._job_running()
         if not self._close_when_idle:
             # Every question first, before anything is stopped: answered
             # Cancel, the job goes on and the window is as it was. The job
@@ -6749,7 +6786,14 @@ class MainWindow(
             if not self._may_close(running):
                 event.ignore()
                 return
-            if running:
+            if running and not self._job_running():
+                # It ended while a question was up: nothing is left to stop,
+                # and nothing would have closed the window. It stayed, saying
+                # it was stopping, until the end of the next turn closed it.
+                if not self._unsaved_allows_close():
+                    event.ignore()
+                    return
+            if self._job_running():
                 self._queued = None
                 self._queued_text = None
                 self._queued_origin = "desktop"
@@ -6771,16 +6815,21 @@ class MainWindow(
         elif running:
             event.ignore()  # still stopping: thread.finished closes the window
             return
-        elif (
-            not (self._job_let_go or self._unsaved_allows_close())
-            or not self._images_allow_close()
-            or not self._videos_allow_close()
+        elif not self._job_let_go and not (
+            self._unsaved_allows_close()
+            and self._images_allow_close()
+            and self._videos_allow_close()
         ):
             # The job is done; only what couldn't be saved, or a picture or
             # video begun while it stopped, is asked about, and kept, the
-            # window stays as the job left it.
+            # window stays as the job left it: what it brought is offered now
+            # (`_finish_job` offered nothing, closing). Left waiting, a scene's
+            # summary that was stopped was asked about after the next turn.
+            # With the job let go of nothing is asked: the window can't stay,
+            # as nothing more of the story would be kept.
             self._close_when_idle = False
             event.ignore()
+            QTimer.singleShot(0, self, self._offer_what_came)
             return
         # From here on it closes, and every step is taken whatever another
         # raises: a full disk used to stop it at the first save, with phone
@@ -6790,6 +6839,11 @@ class MainWindow(
         self._saves_retry.stop()
         self._settings_soon.stop()
         super().closeEvent(event)
+
+    def _job_running(self) -> bool:
+        """Whether a job still holds the window: one let go of
+        (`_let_go_of_job`) no longer does."""
+        return self._thread is not None and self._thread.isRunning() and not self._job_let_go
 
     def _closing_steps(self, let_go: bool) -> list[Callable[[], object]]:
         """What closing the window does once nothing more is asked, in order.

@@ -71,8 +71,14 @@ class CardFillDialog(QDialog):
     character comes from."""
 
     def __init__(
-        self, mode: FillMode, character: Character, model: str, parent: QWidget | None = None
+        self,
+        mode: FillMode,
+        character: Character,
+        model: str,
+        parent: QWidget | None = None,
+        typed: tuple[str, str] | None = None,
     ) -> None:
+        """`typed`: what was asked for last (`chosen`), when nothing came of it."""
         super().__init__(parent)
         self.mode = mode
         self.setWindowTitle(TITLES[mode])
@@ -123,6 +129,11 @@ class CardFillDialog(QDialog):
         layout.addStretch(1)
         layout.addWidget(buttons)
         size_to_screen(self, 0.4, 0.4)
+        if typed is not None:
+            wishes, world = typed
+            self.wishes.setPlainText(wishes)
+            self.from_world.setChecked(bool(world))
+            self.world.setText(world or self.world.text())
         self._opened = self._state()
 
     def _state(self) -> tuple:
@@ -244,11 +255,13 @@ def write_profile(
     """Asks how, writes, and asks what to take: the changes taken, or None.
     `session`: the one whose authoring model writes (Your characters')."""
     model = session.authoring_model
-    ask = CardFillDialog(mode, character, model, parent)
+    # Stopped or failed, what was asked for is in the dialog the next time.
+    asked = session.card_fill_asked
+    ask = CardFillDialog(mode, character, model, parent, asked.get((character.id, mode)))
     try:
         if ask.exec() != QDialog.Accepted:
             return None
-        wishes, world = ask.chosen()
+        wishes, world = asked[(character.id, mode)] = ask.chosen()
     finally:
         ask.deleteLater()
     result: dict[str, object] = {}
@@ -266,6 +279,7 @@ def write_profile(
     fill = result.get("fill")
     if not isinstance(fill, CardFill):
         return None  # stopped
+    asked.pop((character.id, mode), None)
     changes = proposed_changes(character, fill, mode)
     if not changes:
         QMessageBox.information(

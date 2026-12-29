@@ -19,7 +19,7 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMessageBox
 
-from sealedlore.gui import file_dialogs, user_files, user_launch
+from sealedlore.gui import user_files, user_launch
 from sealedlore.gui.video_dialog import VideoDialog
 from sealedlore.gui.video_jobs import VideoCatalog, VideoJobs
 from sealedlore.gui.video_view import (
@@ -309,6 +309,10 @@ class VideosWindow:
         self._warn_plain("The video wasn't made", message)
 
     def _on_video_jobs_changed(self) -> None:
+        self._count_drawing()
+
+    def _count_drawing(self) -> None:
+        """The status bar's count: pictures and videos both, whichever changed."""
         self.status_strip.set_pictures(
             len(self.image_jobs.pending()) + len(self.video_jobs.pending())
         )
@@ -465,18 +469,20 @@ class VideosWindow:
             name = file_name(video.file)
             if Path(name).suffix.lower() not in VIDEO_SUFFIXES[kind]:
                 name = Path(name).stem + kind
-            target, _ = file_dialogs.save_file_name(
-                self, "Save video", str(Path.home() / name), f"Videos (*{Path(name).suffix})"
+            target = user_files.where_to_save(
+                self,
+                "Save video",
+                str(Path.home() / name),
+                f"Videos (*{Path(name).suffix})",
+                endings=VIDEO_SUFFIXES[kind],
+                ending=Path(name).suffix,
             )
-            if target:
+            if target is not None:
                 try:
-                    # On a network share, off the window's thread.
-                    user_files.write_bytes(
-                        Path(target),
-                        data,
-                        parent=self,
-                        here=lambda path, data: path.write_bytes(data),
-                    )
+                    # Whole or not at all: a disk that filled part-way left
+                    # half of it over a good one. On a network share, off the
+                    # window's thread.
+                    user_files.write_bytes(target, data, parent=self)
                 except user_files.Cancelled:
                     pass
                 except OSError as exc:

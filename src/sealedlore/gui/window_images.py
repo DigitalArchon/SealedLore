@@ -731,8 +731,7 @@ class ImagesWindow:
         return True
 
     def _on_image_jobs_changed(self) -> None:
-        count = len(self.image_jobs.pending())
-        self.status_strip.set_pictures(count)
+        self._count_drawing()
         self._ask_to_fetch()
 
     def _on_image_finished(

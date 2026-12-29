@@ -10,9 +10,10 @@ again, or discards the scene instead.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QInputDialog, QMessageBox
+from PySide6.QtCore import Qt, QThread, QTimer
+from PySide6.QtWidgets import QApplication, QCheckBox, QInputDialog, QMessageBox
 
 from sealedlore.engine.session_plot import SessionNotice
 from sealedlore.engine.session_private import NO_PLACE, UNRECORDED_PLACE
@@ -61,6 +62,9 @@ REEMBED_PAUSED = (
     "Paused during a private scene: embedding the lorebook again waits until the scene "
     "ends, as nothing but the scene's own model is called until then."
 )
+# How often an attestation's box, held back while another dialog is open, looks
+# whether it still is (`_once_no_dialog_is_open`).
+DIALOG_OPEN_POLL_MS = 250
 # On the model button while a TEE/ model runs unchecked (Settings → Private).
 UNCHECKED_TEE = "⚠ not checked (Check TEE models is off)"
 # On the model button: the sealing Tinfoil's attested key takes
@@ -629,7 +633,7 @@ class PrivateWindow:
             self.session.tee_block = f"The attestation was refused: {reason}"
             self._tee_state = "⚠ refused"
             self._refresh_model_button()
-            self._offer_reattest(reason, for_chat)
+            self._once_no_dialog_is_open(lambda: self._offer_reattest(reason, for_chat))
             return
         self.session.tee_block = None
         self._tee_state = self._attested_state(attestation)
@@ -641,6 +645,29 @@ class PrivateWindow:
             + (what_was_attested(attestation) or attestation.detail),
             15000,
         )
+
+    def _once_no_dialog_is_open(self, offer: Callable[[], object]) -> None:
+        """What an attestation found, offered (`offer`) once no other dialog
+        is up. Its box can close the chat or end the scene: over Setup or
+        Draw a picture… it closed the story they were open on, and saving them
+        raised. Nothing is sent meanwhile (`tee_block`), and it is offered only
+        while that is still why.
+
+        A dialog just accepted is no longer up, but what opened it has yet to
+        go on (Setup's Save): the loop it ran in still counts, above the
+        application's own."""
+        session, block = self.session, self.session.tee_block
+
+        def when_free() -> None:
+            if self.session is not session or session.tee_block != block:
+                return  # closed, moved to another model, or being checked again
+            up = QApplication.activeModalWidget() is not None
+            if up or QThread.currentThread().loopLevel() > 1:
+                QTimer.singleShot(DIALOG_OPEN_POLL_MS, self, when_free)
+                return
+            offer()
+
+        when_free()
 
     @staticmethod
     def _attested_state(attestation) -> str:
@@ -867,7 +894,7 @@ class PrivateWindow:
         self.session.tee_block = f"{model} is no longer offered by {self._sealed_by()}"
         self._tee_state = "⚠ no longer offered"
         self._refresh_model_button()
-        self._say_model_retired(model, for_chat)
+        self._once_no_dialog_is_open(lambda: self._say_model_retired(model, for_chat))
 
     def _say_model_retired(self, model: str, for_chat: bool, *, ending: bool = False) -> None:
         if for_chat:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -11,27 +12,51 @@ import pytest
 
 from sealedlore import cli
 from sealedlore.engine.attestation_check import check_attestation
+from sealedlore.engine.card_link import kept_from_story, story_copy
+from sealedlore.engine.placeholders import names_for
+from sealedlore.engine.plot_bring import bring_in, collection_offers, story_offers
+from sealedlore.engine.plot_file import render_plot_markdown
 from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.engine.prompt import TurnRequest
 from sealedlore.engine.session import StorySession
+from sealedlore.engine.story_plot import document_from_story
+from sealedlore.engine.swap import swap_in, swappable
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.authoring import SettingsChange
 from sealedlore.models.character import Character
 from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.lore import LoreEntry
 from sealedlore.models.node import Node, Usage
+from sealedlore.models.plot_file import CharacterDoc, PlotDocument
 from sealedlore.models.scene import SceneState
 from sealedlore.models.story import Story
+from sealedlore.models.tavern import TavernFields
 from sealedlore.providers.base import ProviderError, StreamCompleted, TextDelta
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.private_mode import PrivateModeProvider
 from sealedlore.providers.tee import OUT_OF_REACH, TeeClient, TeeRefused
+from sealedlore.storage import tavern_cards
 from sealedlore.storage.repository import (
     StoryBundle,
     load_config,
     read_api_log,
     save_story_bundle,
 )
-from sealedlore.storage.scenario import bundle_from_scenario, fresh_playthrough
+from sealedlore.storage.scenario import (
+    bundle_from_scenario,
+    fresh_playthrough,
+    scenario_from_bundle,
+    write_scenario,
+)
+from sealedlore.storage.tavern_cards import (
+    CardError,
+    card_data,
+    character_from_card,
+    json_card,
+    keep_placeholders,
+    read_card,
+)
+from sealedlore.storage.tavern_lore import LorebookError, lorebook_of
 
 # --- the network -------------------------------------------------------------------------
 
@@ -420,3 +445,214 @@ def test_a_ledger_paid_for_is_on_the_log_without_its_chapter(tmp_path):
     kinds = [entry["kind"] for entry in read_api_log(session.story.id, root=tmp_path)]
     assert kinds.count("ledger_request") == kinds.count("ledger_response") == 1
     assert not session.summaries
+
+
+# --- files read in ------------------------------------------------------------------------
+
+
+def test_a_lorebook_of_countless_entries_is_refused_in_words():
+    entries = [{"keys": [], "content": "x"}] * 10_001
+    said = r"10,001 entries, and SealedLore reads 10,000 at most"
+    with pytest.raises(LorebookError, match=said):
+        lorebook_of({"entries": entries}, "Tides.json")
+    with pytest.raises(LorebookError, match=said):  # SillyTavern's own shape
+        lorebook_of({"entries": {str(n): e for n, e in enumerate(entries)}}, "Tides.json")
+    card = {"name": "Ann Vale", "description": "A clerk.", "character_book": {"entries": entries}}
+    path_card = {"spec": "chara_card_v2", "spec_version": "2.0", "data": card}
+    with pytest.raises(CardError, match=said):
+        read_card(Path("ann.json"), json.dumps(path_card).encode())
+    card["character_book"]["entries"] = entries[:-1]  # a guard: as many as that are read
+    assert read_card(Path("ann.json"), json.dumps(path_card).encode()).name == "Ann Vale"
+
+
+def ann(**changes) -> Character:
+    fields = {
+        "name": "Ann Vale",
+        "summary": "A clerk.",
+        "full_description": "She counts coins for the mill.",
+        "personality": "Dry.",
+        "voice_notes": "Low, in short sentences.",
+        "gender": "female",
+        "competence": {"tiers": {"accounts": "expert"}},
+    }
+    return Character(**{**fields, **changes})
+
+
+def there_and_back(character: Character, change: Callable[[dict], None] | None = None):
+    """`character` as a card, changed in another app, and read in again."""
+    data = json_card(card_data(character)[1])
+    if change is not None:
+        change(data["data"])
+        data["description"] = data["data"]["description"]
+    card = read_card(Path("ann.json"), json.dumps(data).encode())
+    return character_from_card(card, keep_placeholders), card
+
+
+def test_a_card_comes_back_with_everything_it_said(tmp_path):
+    was = ann()
+    now, card = there_and_back(was)
+    kept = ("summary", "full_description", "personality", "voice_notes", "gender", "competence")
+    assert {name: getattr(now, name) for name in kept} == {
+        name: getattr(was, name) for name in kept
+    }
+    assert tavern_cards.changed_elsewhere(card) == []
+
+
+def test_a_card_rewritten_in_another_app_comes_back_as_it_was_rewritten():
+    new = "She robbed the mill and fled north."
+
+    def rewrite(data: dict) -> None:
+        data["description"] = data["description"].replace(ann().full_description, new)
+
+    now, card = there_and_back(ann(), rewrite)
+    assert now.full_description == new
+    assert tavern_cards.changed_elsewhere(card) == [tavern_cards.CHANGED_ELSEWHERE]
+    # What still ends the description as it was written is still apart from it.
+    assert now.voice_notes == "Low, in short sentences." and now.competence == ann().competence
+    assert now.personality == "Dry." and now.gender == "female"
+
+    # Rewritten whole, voice and skills with it: they aren't kept beside it.
+    now, _card = there_and_back(ann(), lambda data: data.update(description=new))
+    assert now.full_description == new and not now.voice_notes
+    assert not now.competence.tiers
+    # A summary taken from the description follows it; one of the author's stays.
+    assert now.summary == "A clerk."
+    taken = ann(summary="She counts coins for the mill.")
+    assert there_and_back(taken, lambda data: data.update(description=new))[0].summary == new
+
+
+# --- a character's part in one plot ---------------------------------------------------------
+
+
+THE_ROAD = """---
+title: The Road
+---
+# Characters
+## The survivor
+- role: player
+- part: you
+
+## Your partner
+- role: supporting
+- swap: ask
+- part: your partner
+- hidden: no
+
+# World
+A road.
+"""
+
+
+def test_whoever_filled_a_part_leaves_it_with_that_story():
+    bundle = bundle_from_scenario(parse_plot_markdown(THE_ROAD).scenario)
+    part = bundle.supporting.characters[0]
+    assert part.player_fills
+    swap_in(bundle, part.id, Character(name="Mira Kest", full_description="My own."))
+    mira = bundle.supporting.characters[0]
+    assert mira.name == "Mira Kest" and mira.player_fills, "a guard: a Restart asks again"
+    kept = kept_from_story(mira, "The Road")
+    assert (kept.player_fills, kept.part, kept.swappable) == (False, None, None)
+    # One kept before says it still: its copy in the next story doesn't.
+    marked = kept.model_copy(update={"player_fills": True, "part": "your partner"})
+    copy = story_copy(marked, [marked], None)
+    assert (copy.player_fills, copy.part, copy.swappable) == (False, None, None)
+    other = StoryBundle(story=Story(title="Another"), cast=[Character(name="Ann Vale"), copy])
+    assert not any(card.player_fills for card, _hidden in swappable(other))
+
+
+# --- whose {{char}} an entry's is, in a plot file --------------------------------------------
+
+
+MILL = "{{char}} owns the mill and owes {{user}} nine coins."
+
+
+def as_played(document: PlotDocument) -> list[str]:
+    """What the lore of `document` says in a story made from its plot file."""
+    parsed = parse_plot_markdown(render_plot_markdown(document).text)
+    assert not [p for p in parsed.problems if "placeholder" in p.describe()]
+    bundle = bundle_from_scenario(parsed.scenario)
+    names = names_for(bundle.story, [*bundle.cast, *bundle.supporting.characters])
+    return [names.entry(entry).content for entry in bundle.lore]
+
+
+def a_mill_plot() -> PlotDocument:
+    document = PlotDocument(title="The mill debt")
+    document.characters.append(
+        CharacterDoc(name="Ann Vale", role="player", choose=True, present=True, description="A.")
+    )
+    document.opening.notes = "Ann comes to the mill."
+    return document
+
+
+def test_a_cards_lore_keeps_whose_it_is_in_a_plot_file():
+    entry = {"keys": ["mill"], "content": MILL, "comment": "The mill", "enabled": True}
+    book = {"name": "", "entries": [{**entry, "insertion_order": 1, "extensions": {}}]}
+    mira = Character(
+        name="Mira Kest",
+        full_description="{{char}} counts coins.",
+        tavern=TavernFields(character_book=book),
+    )
+    said = ["Mira Kest owns the mill and owes Ann Vale nine coins."]
+    document = a_mill_plot()
+    bring_in(document, collection_offers([mira]), with_lore=True)
+    assert as_played(document) == said
+
+    # From another story, where the entry says it is hers.
+    story = Story(title="The mill")
+    lore = LoreEntry(title="The mill", content=MILL, keywords=["mill"], of_character="c-mira")
+    other = StoryBundle(
+        story=story,
+        cast=[Character(id="c-ann", name="Ann Vale"), Character(id="c-mira", name="Mira Kest")],
+        lore=[lore],
+    )
+    other.story.held_character_id = "c-ann"
+    document = a_mill_plot()
+    bring_in(document, story_offers(other))
+    assert as_played(document) == said
+    # And that story as a plot file of its own.
+    other.story.setup.opening_text = "Ann comes to the mill."
+    assert as_played(document_from_story(other, whole=True)) == said
+    assert other.lore[0].content == MILL, "a guard: the story's own entry is as it was"
+
+
+def test_a_new_playthrough_keeps_the_storys_private_rules(tmp_path):
+    story = Story(title="The mill")
+    story.private_prompt.mode = "custom"
+    story.private_prompt.custom = "My rules."
+    story.private_prompt.notes = "Keep it slow."
+    bundle = StoryBundle(story=story, cast=[Character(name="Ann Vale")])
+    again = fresh_playthrough(bundle, "The mill").story.private_prompt
+    assert again == story.private_prompt and again is not story.private_prompt
+    # A guard: a file for other people says nothing of them.
+    path = tmp_path / "mill.json"
+    write_scenario(path, scenario_from_bundle(bundle))
+    assert "My rules." not in path.read_text(encoding="utf-8")
+
+
+def test_a_card_of_countless_like_lines_is_compared_at_once():
+    pytest.importorskip("PySide6")
+    from sealedlore.gui.card_changes import marked_both
+
+    lines = "- a\n" * 8_000
+    began = time.monotonic()
+    marked_both(lines, "- b\n" + lines)
+    assert time.monotonic() - began < 2
+
+
+# --- the message deleted, and what is after it ------------------------------------------------
+
+
+def test_deleting_counts_an_ended_scenes_messages_as_the_page_shows_them(tmp_path):
+    session, teller = a_story(tmp_path)
+    says(session, "Hello.")
+    session.enter_private(keep="disk", provider=teller, model="near")
+    says(session, "A word in private.")
+    says(session, "Another.")
+    scene = [node for node in session.full_path() if node.meta.private_span]
+    for _notice in session.close_private("They talked."):
+        pass
+    assert len(scene) == 4 and len(session.path()) == 3
+    deletion = session.deletion_for(scene[0].id)
+    assert (deletion.on_path, deletion.other_branches) == (5, 0)
+    deletion = session.deletion_for(scene[-1].id)
+    assert (deletion.on_path, deletion.other_branches) == (2, 0)

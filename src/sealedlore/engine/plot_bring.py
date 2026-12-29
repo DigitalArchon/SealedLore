@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 
+from sealedlore.engine.placeholders import Names, names_for
 from sealedlore.engine.story_plot import character_doc, entry_doc
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
@@ -81,8 +82,11 @@ def _fresh_entry(doc: EntryDoc) -> EntryDoc:
     return doc.model_copy(update={"hidden": False, "story_id": ""})
 
 
-def _lore_docs(entries: Iterable[LoreEntry]) -> list[EntryDoc]:
-    return [_fresh_entry(entry_doc(entry)) for entry in entries if entry.title.strip()]
+def _lore_docs(entries: Iterable[LoreEntry], names: Names | None = None) -> list[EntryDoc]:
+    """Entries as a plot's, {{char}} as whoever `names` says it is: the file
+    has no place for whose an entry was, and there it named nobody."""
+    named = [names.whose_it_is(entry) if names else entry for entry in entries]
+    return [_fresh_entry(entry_doc(entry)) for entry in named if entry.title.strip()]
 
 
 def character_offer(card: Character, *, supporting: bool = False, label: str = "") -> Offer:
@@ -92,7 +96,10 @@ def character_offer(card: Character, *, supporting: bool = False, label: str = "
     doc = character_doc(card, supporting=supporting, personality=True, pictures=True)
     book = card.tavern.character_book if card.tavern is not None else None
     lore = (
-        _lore_docs(lore_from_book(book, came_from=their_lorebook(card.name)).entries)
+        _lore_docs(
+            lore_from_book(book, came_from=their_lorebook(card.name)).entries,
+            Names(char=card.name),
+        )
         if book
         else []
     )
@@ -137,7 +144,8 @@ def story_offers(bundle: StoryBundle) -> list[Offer]:
     places = {place.lore_id for place in plot.places if place.lore_id} if plot else set()
     offers = [character_offer(card) for card in bundle.cast]
     offers += [character_offer(card, supporting=True) for card in bundle.supporting.characters]
-    for entry in bundle.lore:
+    names = names_for(bundle.story, [*bundle.cast, *bundle.supporting.characters])
+    for entry in map(names.whose_it_is, bundle.lore):
         if not entry.title.strip():
             continue
         offers.append(

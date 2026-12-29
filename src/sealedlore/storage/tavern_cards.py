@@ -75,6 +75,7 @@ from sealedlore.storage.tavern_lore import (
     other_formats,
     read_json,
     their_lorebook,
+    too_many_entries,
 )
 from sealedlore.storage.zip_members import read_member
 
@@ -179,6 +180,8 @@ _OWN = (
     "is_player_available",
     "author_only",
     "canon",
+    # Whose he, she or they are, for a plot's words about them.
+    "gender",
     # Their sheet's own rows and columns (engine/look_sheet.py), and the
     # words each is drawn with.
     "sheet_looks",
@@ -310,6 +313,9 @@ def _card_of(
     if found is None:
         raise CardError(f"{name} isn't a character card.")
     fields, spec = found
+    unread = too_many_entries(fields.get("character_book"))
+    if unread is not None:
+        raise CardError(f"{name} can't be read: its lorebook {unread}.")
     card = TavernCard(fields=fields, picture=picture, spec=spec)
     _read_assets(card, _Held(member or (lambda _path: None), size or (lambda _path: None)))
     return card
@@ -914,19 +920,84 @@ def character_from_card(
         voice_notes=examples or None,
         tavern=tavern_fields(card, fill),
     )
-    own = card.extensions.get("sealedlore")
-    if isinstance(own, Mapping):
-        try:
-            return Character.model_validate(
-                {
-                    **character.model_dump(),
-                    **{key: _filled(own[key], fill) for key in _OWN if key in own},
-                    "id": character.id,
-                }
-            )
-        except ValidationError:
-            pass  # someone else's edit broke it: the card's own fields stand
+    own, _changed = _own_fields(card)
+    if own:
+        filled = {key: _filled(value, fill) for key, value in own.items()}
+        return character.model_validate({**character.model_dump(), **filled, "id": character.id})
     return character
+
+
+CHANGED_ELSEWHERE = (
+    "SealedLore wrote this card, and its words were changed since in another app: they were "
+    "taken as they are now. Look over the summary, the voice and the skills, which the card "
+    "only shows inside its description."
+)
+
+
+def changed_elsewhere(card: TavernCard) -> list[str]:
+    """What to say of a card SealedLore wrote whose words were changed since
+    in another app; nothing for any other."""
+    return [CHANGED_ELSEWHERE] if _own_fields(card)[1] else []
+
+
+def _own_fields(card: TavernCard) -> tuple[dict[str, Any], bool]:
+    """SealedLore's own fields on a card it wrote, as far as the card still
+    says what they do, and whether it doesn't any more: only its visible
+    words are changed by another app, and read from the fields alone, a
+    description rewritten in SillyTavern came back as it had been, with
+    nothing said (the review, Dec 29 2026). The description there is the card's,
+    then the voice and the skills (`card_data`): whichever of those still ends
+    it as it was written stays apart from it."""
+    found = card.extensions.get("sealedlore")
+    if not isinstance(found, Mapping):
+        return {}, False
+    own = {key: found[key] for key in _OWN if key in found}
+    try:
+        was = Character.model_validate({"name": "Unnamed", **own})
+    except ValidationError:
+        return {}, False  # someone else's edit broke it: the card's own fields stand
+
+    def plain(text: str | None) -> str:
+        return (text or "").replace("\r\n", "\n").strip()
+
+    def joined(*parts: str) -> str:
+        return "\n\n".join(part for part in parts if part)
+
+    shown, body = plain(card.text("description")), plain(was.full_description or was.summary)
+    voice, skills = plain(was.voice_notes), plain(_skills(was))
+    said = f"Voice: {voice}" if voice else ""
+    # Read from the example messages, it isn't in the description.
+    from_examples = bool(voice) and voice == plain(example_dialogue(card.text("mes_example")))
+    changed = False
+    if shown == joined(body, said, skills):
+        pass
+    elif shown == joined(body, skills):
+        if not from_examples:
+            own.pop("voice_notes", None)  # the examples' own words now
+            changed = True
+    else:
+        changed = True
+        tail = next(
+            (end for end in (joined(said, skills), skills, said) if end and shown.endswith(end)),
+            "",
+        )
+        now = shown.removesuffix(tail).strip()
+        if voice and not (said in tail or from_examples):
+            own.pop("voice_notes", None)
+        if skills and skills not in tail:
+            own.pop("competence", None)
+        if plain(was.summary) in ("", first_sentence(plain(was.full_description))) or not plain(
+            was.full_description
+        ):
+            own["summary"] = first_sentence(now) or None
+        own["full_description"] = now or None
+    depth = card.extensions.get("depth_prompt")
+    note = plain(str(depth.get("prompt") or "")) if isinstance(depth, Mapping) else ""
+    if note:
+        # Never written by SealedLore: put there since.
+        own["full_description"] = joined(plain(own.get("full_description")), note)
+        changed = True
+    return own, changed
 
 
 def _filled(value: Any, fill: Callable[[str], str]) -> Any:
@@ -1262,6 +1333,7 @@ def scenario_from_card(
             )
     else:
         character = character_from_card(card, fill)
+        notes += changed_elsewhere(card)
         portrait = _picture_ref(card, scenario, PORTRAIT_CAPTION)
         if portrait is not None:
             look, expression, caption, framing = card.picture_labels.get(

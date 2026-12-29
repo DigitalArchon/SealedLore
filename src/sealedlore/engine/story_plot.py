@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 
 from sealedlore.engine.chronicle import time_of_day_minutes
 from sealedlore.engine.picture_styles import write_style
-from sealedlore.engine.placeholders import Names
+from sealedlore.engine.placeholders import Names, names_for
 from sealedlore.engine.plot_file import UNNAMED, one_line, render_plot_markdown
 from sealedlore.engine.plot_md import _norm, parse_plot_markdown
 from sealedlore.engine.start_reach import without_start_places
@@ -373,7 +373,11 @@ def document_from_story(
 
     start = "" if aside else _start_location(bundle)
     plot = without_start_places(story.plot, aside)
-    entries = {entry.id: entry for entry in bundle.lore}
+    # {{char}} in an entry that came with someone's card means them, which a
+    # file has no place to say: their name.
+    names = names_for(story, [*bundle.cast, *bundle.supporting.characters])
+    lore = [names.whose_it_is(entry) for entry in bundle.lore]
+    entries = {entry.id: entry for entry in lore}
     # Two entries of one title would be one name to the importer (it refuses
     # them): the first stands for both.
     seen: set[str] = set()
@@ -387,7 +391,7 @@ def document_from_story(
             entry_doc(entry, pictures=whole) if entry is not None else EntryDoc(name=place.name)
         )
     start_ids = set(setup.start_places)
-    for entry in bundle.lore:
+    for entry in lore:
         if entry.id in aside or not entry.title.strip() or _norm(entry.title) in seen:
             continue
         if for_model and not entry.enabled:

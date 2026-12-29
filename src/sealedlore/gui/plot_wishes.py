@@ -223,6 +223,22 @@ class PlotWishesForm(QWidget):
             depth="" if newcomers == "none" else self.depth.currentData() or "",
         )
 
+    def set_wishes(self, wishes: PlotWishes) -> None:
+        """Filled in as `wishes` gave them."""
+        self.set_choice(MADE_UP if wishes == PlotWishes() else DESCRIBED)
+        self.premise.setPlainText(wishes.premise)
+        for combo, value in (
+            (self.events, wishes.events),
+            (self.spacing, wishes.spacing),
+            (self.scale, wishes.scale),
+            (self.disruption, wishes.disruption),
+            (self.newcomers, wishes.newcomers),
+            (self.depth, wishes.depth),
+        ):
+            combo.setCurrentIndex(max(combo.findData(value), 0))
+        for key, box in self.kinds.items():
+            box.setChecked(key in wishes.kinds)
+
     def set_read_only(self, read_only: bool) -> None:
         """While a draft is written: looked at, not changed."""
         self._read_only = read_only

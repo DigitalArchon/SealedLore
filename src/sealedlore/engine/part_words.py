@@ -777,6 +777,9 @@ def placeholder_problems(
     problems = []
     for found in PLACEHOLDER.finditer(text):
         key, role = found.group(1).strip(), found.group(2)
+        around = text[: found.start()][-1:] + text[found.end() :][:1]
+        if around == "{}" and role is None and key.casefold() in ("user", "char"):
+            continue  # {{user}} and {{char}} are the story's (placeholders.py), no part's
         names = [card.name.strip() for card in keys.get(key.casefold(), [])]
         if not names:
             problems.append(f"{found.group(0)} names nobody in the plot")

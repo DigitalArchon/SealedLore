@@ -181,6 +181,14 @@ class Names:
             )
         return entry.model_copy(update=update)
 
+    def whose_it_is(self, entry: LoreEntry) -> LoreEntry:
+        """An entry leaving for where nothing says whose it is (a plot file):
+        its {{char}} written out as whoever it means here, {{user}} kept for
+        whoever plays there. As it is when it means nobody known."""
+        if self.owner_of(entry) is None and self.char == NO_CHAR:
+            return entry
+        return self.entry(entry, keep_user=True)
+
     def entries(self, entries: Sequence[LoreEntry]) -> list[LoreEntry]:
         return [self.entry(entry) for entry in entries]
 

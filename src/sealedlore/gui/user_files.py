@@ -13,23 +13,26 @@ for good.
 
 Every import and export of a file the author chooses goes through here:
 `chosen_bytes` (one file read, for a reader that takes its bytes),
-`read_each` (several), `write_bytes` (one file written whole) and `Folder`
-(files written into a folder, a free name found for each). Windows 11 lab,
+`read_each` (several), `where_to_save` (the Save dialog), `write_bytes` (one
+file written whole) and `Folder` (files written into a folder, a free name
+found for each). Windows 11 lab,
 Nov 29 2026: an import or an export left on the window's thread froze it for
 about 82 seconds on a share cut a moment before.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TypeVar
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QProgressDialog, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QWidget
 
 from sealedlore import threads
+from sealedlore.gui import file_dialogs
 from sealedlore.storage import disk
 from sealedlore.storage.disk import Cancelled, Outside, ShareGone
 from sealedlore.threads import BackgroundThread
@@ -45,6 +48,7 @@ __all__ = [
     "read_bytes",
     "read_each",
     "remote",
+    "where_to_save",
     "write_bytes",
 ]
 
@@ -225,6 +229,58 @@ def read_each(
             except OSError as exc:
                 found[index] = exc
     return found
+
+
+def where_to_save(
+    parent: QWidget | None,
+    title: str,
+    start: str,
+    filters: str = "",
+    *,
+    endings: Sequence[str],
+    ending: str | Callable[[str], str] | None = None,
+) -> Path | None:
+    """Where the author wants a file saved, None for nowhere. A name typed
+    with none of `endings` gets `ending` (the first of them by default, or
+    what it returns for the filter chosen) after the whole of it: "The well
+    v1.2" is no name with the ending ".2". The dialog has asked about the name
+    as it was typed, so a file already there under the one it becomes is asked
+    about here: it was written over without a word."""
+    chosen, picked = file_dialogs.save_file_name(parent, title, start, filters)
+    if not chosen:
+        return None
+    path = Path(chosen)
+    if path.name.casefold().endswith(tuple(end.casefold() for end in endings)):
+        return path
+    if callable(ending):
+        ending = ending(picked)
+    path = path.with_name(path.name + (ending or endings[0]))
+    if not disk.remote(path):
+        there = os.path.lexists(path)
+    else:
+        try:
+            found = off_the_window(
+                f"Looking for {path.name} on the network share…",
+                lambda _cancel: disk.ask(path, disk.SHARE_SECONDS),
+                parent=parent,
+            )
+        except Cancelled:
+            return None
+        if found is None:
+            QMessageBox.warning(parent, title, f"Nothing was saved: {path.parent} isn't answering.")
+            return None
+        there = found[0] or found[2]
+    if there:
+        answer = QMessageBox.question(
+            parent,
+            title,
+            f"{path.name} is already in that folder. Replace it?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return None
+    return path
 
 
 def write_bytes(

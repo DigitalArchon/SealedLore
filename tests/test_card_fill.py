@@ -152,6 +152,7 @@ def test_write_profile_asks_writes_and_returns_what_is_taken(app, monkeypatch) -
     from sealedlore.gui import card_fill
 
     class Session:
+        card_fill_asked: dict = {}
         authoring_model = "authoring-model"
         provider = None
 

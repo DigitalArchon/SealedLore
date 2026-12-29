@@ -39,6 +39,7 @@ from sealedlore.storage.tavern_cards import (
     ICON_NAME,
     PORTRAIT_CAPTION,
     TavernCard,
+    changed_elsewhere,
     character_from_card,
     expression_refs,
 )
@@ -488,7 +489,7 @@ def kept_from_card(
     words."""
     character = character_from_card(card, lambda text: text, for_story=False)
     character.collection = CollectionInfo(came_from=came_from)
-    notes: list[str] = []
+    notes = changed_elsewhere(card)
 
     def keep(data: bytes, caption: str = "") -> ImageRef | None:
         data = _without_hidden_data(data, clean)

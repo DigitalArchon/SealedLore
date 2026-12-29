@@ -248,6 +248,9 @@ def fresh_playthrough(
     """
     bundle = bundle_from_scenario(scenario_from_bundle(source, files), title=title)
     bundle.story.defaults = source.story.defaults.model_copy(deep=True)
+    # The author's own rules for private scenes too: a file for others goes
+    # without them, and a scene here was played by the usual ones unsaid.
+    bundle.story.private_prompt = source.story.private_prompt.model_copy(deep=True)
     return bundle
 
 

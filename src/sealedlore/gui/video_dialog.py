@@ -489,7 +489,10 @@ class VideoDialog(QDialog):
             combo.blockSignals(True)
             combo.setCurrentIndex(0)
             combo.blockSignals(False)
-            self._add_from_disk(combo)
+            if self._worker is None:
+                self._add_from_disk(combo)
+            else:  # the writer's thread has the story, which it would be added to
+                self._show_status("A picture can be added once the prompt is written.")
         self._show_thumb(self.start_choice, self.start_thumb)
         self._show_thumb(self.end_choice, self.end_thumb)
         self._sync()
@@ -765,6 +768,11 @@ class VideoDialog(QDialog):
                 QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
+                return
+            # A price that came while that was asked is another to accept
+            # (`_sync` unticks the one that was).
+            self._sync()
+            if not self.accept_cost.isChecked():
                 return
         in_private = self.session.in_private
         self.request = VideoRequest(

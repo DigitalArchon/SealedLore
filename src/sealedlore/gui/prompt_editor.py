@@ -513,27 +513,27 @@ class PromptEditorDialog(QDialog):
             )
             return
         name = self.story.title if self.scope_name == "story" and self.story else "SealedLore"
-        path, _ = file_dialogs.save_file_name(
+        path = user_files.where_to_save(
             self,
             "Export prompts",
             str(Path.home() / f"{name} prompts{PROMPT_SET_SUFFIX}"),
             f"Prompt sets (*{PROMPT_SET_SUFFIX})",
+            endings=(".json",),
+            ending=PROMPT_SET_SUFFIX,
         )
-        if not path:
+        if path is None:
             return
-        if not path.endswith(PROMPT_SET_SUFFIX):
-            path = str(Path(path).with_suffix("")) + PROMPT_SET_SUFFIX
         try:
             # On a network share, off the window's thread (gui/user_files.py).
             user_files.write_bytes(
-                Path(path), prompt_set_bytes(edits), parent=self, here=atomic_write_bytes
+                path, prompt_set_bytes(edits), parent=self, here=atomic_write_bytes
             )
         except user_files.Cancelled:
             return
         except OSError as exc:
             QMessageBox.warning(self, "Export prompts", f"Couldn't write {path}: {exc}")
             return
-        self.scope_note.setText(f"Saved {len(edits)} edited texts to {Path(path).name}.")
+        self.scope_note.setText(f"Saved {len(edits)} edited texts to {path.name}.")
 
     def _import(self) -> None:
         path, _ = file_dialogs.open_file_name(

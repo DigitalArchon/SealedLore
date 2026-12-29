@@ -773,6 +773,9 @@ class StorySession(
         # The settings before the last review was applied, until something
         # else changes them (see apply_review / undo_review).
         self.review_undo: ReviewSnapshot | None = None
+        # What Write with AI was asked for a character, by card and way,
+        # until it has answered (gui/card_fill.py).
+        self.card_fill_asked: dict[tuple[str, str], tuple[str, str]] = {}
         # The author's follow-ups this session, by target, and what undoes
         # them, newest last (engine/session_followup.py).
         self.follow_ups: dict[str, list] = {}
@@ -3918,7 +3921,10 @@ class StorySession(
         """Everything `delete_from(node_id)` would remove, without removing it."""
         ids = subtree_ids(self.nodes, node_id)
         doomed = set(ids)
-        on_path = sum(1 for node in self.path() if node.id in doomed)
+        # As the page shows it: an ended private scene's messages are on it
+        # (`path()` leaves them out), and counted off it they were called other
+        # takes, or "the -1 after it".
+        on_path = sum(1 for node in self.full_path() if node.id in doomed)
         # A summary covers one exact run of nodes; lose any of them and it can
         # never match a path again, so it goes too.
         summaries = tuple(s for s in self.summaries if doomed.intersection(s.covered_node_ids))

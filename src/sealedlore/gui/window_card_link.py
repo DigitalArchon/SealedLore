@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QTimer
@@ -69,6 +69,23 @@ def copy_picture(ref: ImageRef, source: PictureStore, target: PictureStore) -> I
     copy.drawn_as = ""
     target.write(copy.file, data)
     return copy
+
+
+def _as_they_are(kept: Character, *others: Character) -> Callable[[PictureStore], None]:
+    """`kept` and `others` as they are now, put back by what this returns when
+    a change of them can't be kept, the pictures copied for `kept` taken out
+    of the store given."""
+    before = [(card, card.model_copy(deep=True)) for card in (kept, *others)]
+
+    def put_back(store: PictureStore) -> None:
+        copied = {ref.file for ref in kept.reference_images}
+        for now, was in before:
+            for name in type(now).model_fields:
+                setattr(now, name, getattr(was, name))
+        for file in copied - {ref.file for ref in kept.reference_images}:
+            store.remove(file)
+
+    return put_back
 
 
 @dataclass
@@ -568,17 +585,27 @@ class CardLinkWindow:
             return
         collection_store = self._collection_store()
         if choice == SAVE and chosen:
-            card_link.save_to_card(
-                character,
-                card,
-                chosen,
-                story_refs=story_refs,
-                card_refs=card_refs,
-                copy=lambda ref: copy_picture(ref, session.pictures, collection_store),
-            )
-            collection.touch(card)
-            saved = self._save_collection()
-            session.save()
+            put_back = _as_they_are(card, character)
+            try:
+                card_link.save_to_card(
+                    character,
+                    card,
+                    chosen,
+                    story_refs=story_refs,
+                    card_refs=card_refs,
+                    copy=lambda ref: copy_picture(ref, session.pictures, collection_store),
+                )
+                collection.touch(card)
+                saved = self._save_collection(undone=f"{card.name}'s card is as it was.")
+            except OSError:  # a picture with no room to be copied to: said by the window
+                put_back(collection_store)
+                raise
+            if saved:
+                session.save()
+            else:
+                # Linked all the same, the story said the card had its words:
+                # at the next start the card's old ones were offered as new.
+                put_back(collection_store)
             # Both sides changed: the story's character too, when a summary it
             # never touched follows the description saved (`_follow_derived`).
             self.refresh_panels()
@@ -594,14 +621,19 @@ class CardLinkWindow:
             session.save()
         elif choice == TAKE and chosen:
             old_name = character.name
-            card_link.take_from_card(
-                character,
-                card,
-                chosen,
-                story_refs=story_refs,
-                card_refs=card_refs,
-                copy=lambda ref: copy_picture(ref, collection_store, session.pictures),
-            )
+            put_back = _as_they_are(character)
+            try:
+                card_link.take_from_card(
+                    character,
+                    card,
+                    chosen,
+                    story_refs=story_refs,
+                    card_refs=card_refs,
+                    copy=lambda ref: copy_picture(ref, collection_store, session.pictures),
+                )
+            except OSError:
+                put_back(session.pictures)
+                raise
             # A name taken in keeps their place on the rosters, as a rename
             # on the Cast page does.
             session.rename_on_rosters(character, old_name)
@@ -616,6 +648,16 @@ class CardLinkWindow:
             )
         self._refresh_collection()
         self._sync_card_link()
+
+    def _forget_copies(self, cards: Sequence[Character], store: PictureStore) -> None:
+        """The files copied into Your characters for `cards`, which couldn't
+        be kept. Never one a card there names: a version not all copied yet
+        still names the files of the card it is a version of."""
+        named = {file for card in self._kept() for file in collection.files_of(card)}
+        for card in cards:
+            for file in collection.files_of(card):
+                if file not in named:
+                    store.remove(file)
 
     def _version_from_story(
         self, character: Character, card: Character, story_marks: list[PictureMark]
@@ -637,14 +679,22 @@ class CardLinkWindow:
         version = card_link.version_from_story(character, card, kept, name=name.strip())
         version.collection.came_from = f"the story {session.story.title}"
         store = self._collection_store()
-        collection.copy_files(version, store)
-        for ref in character.reference_images:
-            new = copy_picture(ref, session.pictures, store)
-            if new is not None:
-                version.reference_images.append(new)
-        self._collection_session().cast.append(version)
+        try:
+            collection.copy_files(version, store)
+            for ref in character.reference_images:
+                new = copy_picture(ref, session.pictures, store)
+                if new is not None:
+                    version.reference_images.append(new)
+        except OSError:
+            self._forget_copies([version], store)
+            raise
+        cast = self._collection_session().cast
+        cast.append(version)
+        if not self._save_collection(undone="No new version was made."):
+            cast.remove(version)
+            self._forget_copies([version], store)
+            return
         card_link.relink(character, version, story_marks, main_id=main.id)
-        self._save_collection()
         session.save()
         self.statusBar().showMessage(
             f"A new version of {main.name}: {name.strip()}. This story's {character.name} is "
@@ -706,20 +756,25 @@ class CardLinkWindow:
         clashes: list[str] = []
         for character in characters:
             kept = card_link.kept_from_story(character, came_from)
-            for ref in character.reference_images:
-                new = copy_picture(ref, session.pictures, store)
-                if new is not None:
-                    kept.reference_images.append(new)
+            made.append(kept)
+            try:
+                for ref in character.reference_images:
+                    new = copy_picture(ref, session.pictures, store)
+                    if new is not None:
+                        kept.reference_images.append(new)
+            except OSError:
+                # None of them yet among the author's own, so those before
+                # this one aren't left there, linked to nobody.
+                self._forget_copies(made, store)
+                raise
             if kept.name.casefold() in names:
                 clashes.append(kept.name)
             names.add(kept.name.casefold())
-            kept_session.cast.append(kept)
-            made.append(kept)
+        kept_session.cast.extend(made)
         if not self._save_collection(undone="Nobody was added to them."):
             for kept in made:
                 kept_session.cast.remove(kept)
-                for ref in kept.reference_images:
-                    store.remove(ref.file)
+            self._forget_copies(made, store)
             return []
         for character, kept in zip(characters, made, strict=True):
             story_marks, _refs, _unknown = self._marks(

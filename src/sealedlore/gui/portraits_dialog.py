@@ -450,6 +450,10 @@ class PortraitsDialog(QDialog):
             self.sends.setText(WORDS_ONLY)
         self.model_note.setText(note)
         self.busy.setVisible(self.writing())
+        if self.style.from_picture is not None:
+            # Its call goes on the client writing the prompts: a Stop of it
+            # stopped them too, and each fell back to a plain one.
+            self.style.from_picture.setEnabled(not self.writing())
         count = len(wanted)
         if self.writing():
             self.status.setText("Writing the prompts…")

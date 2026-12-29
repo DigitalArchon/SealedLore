@@ -57,6 +57,10 @@ READ_SIDE = 140
 # with the square of its length, and a card's 3,000-word description,
 # diffed whole, held the window 1-2 seconds a side.
 WORD_DIFF_MOST = 1200
+# And so are two texts of more sentences than this, both together: matching
+# them is quick only while few are alike, and a stranger's card of twenty
+# thousand short lines all the same held the window for eleven seconds.
+SENTENCE_DIFF_MOST = 2000
 
 Pieces = list[tuple[str, bool]]
 
@@ -98,6 +102,8 @@ def _diff(mine: list[str], theirs: list[str]) -> list[tuple[str, int, int, int, 
     """Opcodes over the tokens: sentences matched first (few of them, and
     seldom alike, so quick), then the words inside each stretch that differs."""
     ours, others = _sentences(mine), _sentences(theirs)
+    if len(ours) + len(others) > SENTENCE_DIFF_MOST:
+        return _words_diff(mine, theirs, 0, len(mine), 0, len(theirs))
 
     def bounds(spans: list[tuple[int, int]], lo: int, hi: int, total: int) -> tuple[int, int]:
         start = spans[lo][0] if lo < len(spans) else total

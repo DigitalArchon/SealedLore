@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import io
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from PySide6.QtCore import QFile, Qt, QTimer
@@ -142,7 +142,10 @@ def move_to_trash(path: Path) -> bool:
 
 
 def _safe(name: str) -> str:
-    return re.sub(r"[^\w\- ]", "_", name).strip() or "character"
+    """A character's name as a file's: no file system takes one of more than
+    255 bytes, and an imported card's may be a sentence."""
+    safe = re.sub(r"[^\w\- ]", "_", name).strip()
+    return safe.encode("utf-8")[:120].decode("utf-8", "ignore").strip() or "character"
 
 
 @contextmanager
@@ -335,17 +338,16 @@ class CollectionWindow:
         if not session.cast:
             return
         self._flush_collection()
-        chosen, _ = file_dialogs.save_file_name(
+        path = user_files.where_to_save(
             self._dialog_parent(),
             "Back up all your characters",
             str(Path.home() / f"Your characters{BACKUP_SUFFIX}"),
             f"Backups of your characters (*{BACKUP_SUFFIX});;All files (*)",
+            endings=(".zip",),
+            ending=BACKUP_SUFFIX,
         )
-        if not chosen:
+        if path is None:
             return
-        path = Path(chosen)
-        if path.suffix.lower() != ".zip":
-            path = path.with_name(path.name + BACKUP_SUFFIX)
         try:
             if user_files.remote(path):
                 # Streamed there by a Python of its own, off the window's
@@ -959,7 +961,8 @@ class CollectionWindow:
         except (OSError, CardError):
             return False
         finally:
-            path.unlink(missing_ok=True)
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
 
     # --- several at once (chosen in the list with Ctrl or Shift) ----------------------------
 
@@ -1172,17 +1175,15 @@ class CollectionWindow:
             "charx": f"CHARX card, with {_everything(card)} (*.charx)",
             "json": "JSON card (*.json)",
         }
-        chosen, _ = file_dialogs.save_file_name(
+        path = user_files.where_to_save(
             self._dialog_parent(),
             f"Export {card.name}",
             str(Path.home() / f"{_safe(card.name)}.{kind}"),
             filters[kind],
+            endings=(f".{kind}",),
         )
-        if not chosen:
+        if path is None:
             return
-        path = Path(chosen)
-        if path.suffix.lower() != f".{kind}":
-            path = path.with_name(path.name + f".{kind}")
         try:
             # On a network share, off the window's thread (gui/user_files.py).
             user_files.write_bytes(
@@ -1250,17 +1251,15 @@ class CollectionWindow:
         elif what == "export":
             book = tavern.character_book or {}
             count = len(entries_of(book))
-            chosen, _ = file_dialogs.save_file_name(
+            path = user_files.where_to_save(
                 self._dialog_parent(),
                 f"Export {card.name}'s lorebook",
                 str(Path.home() / f"{_safe(card.name)} lorebook.json"),
                 "SillyTavern lorebooks (*.json)",
+                endings=(".json",),
             )
-            if not chosen:
+            if path is None:
                 return
-            path = Path(chosen)
-            if path.suffix.lower() != ".json":
-                path = path.with_name(path.name + ".json")
             try:
                 # Every setting kept, as SillyTavern makes the file from a card;
                 # on a network share, off the window's thread.
@@ -1384,21 +1383,24 @@ class CollectionWindow:
             name = _safe(asset.name or asset.type)
             if not name.lower().endswith(f".{asset.ext}"):
                 name = f"{name}.{asset.ext}"
-            chosen, _ = file_dialogs.save_file_name(
-                self._dialog_parent(), f"Save {asset.name or asset.type}", str(Path.home() / name)
+            path = user_files.where_to_save(
+                self._dialog_parent(),
+                f"Save {asset.name or asset.type}",
+                str(Path.home() / name),
+                endings=(f".{asset.ext}" if asset.ext else "",),
             )
-            if not chosen:
+            if path is None:
                 return
             try:
                 user_files.write_bytes(
-                    Path(chosen), data, parent=self._dialog_parent(), here=write_bytes_atomic
+                    path, data, parent=self._dialog_parent(), here=write_bytes_atomic
                 )
             except user_files.Cancelled:
                 return
             except OSError as exc:
                 self._warn_plain("Couldn't save the file", str(exc))
                 return
-            self.statusBar().showMessage(f"Saved {Path(chosen).name}", 6000)
+            self.statusBar().showMessage(f"Saved {path.name}", 6000)
             return
         if what == "picture":
             data = self._clean_picture(data)
@@ -1422,9 +1424,11 @@ class CollectionWindow:
                 f"{asset.name or 'The picture'} is one of {card.name}'s pictures now.", 8000
             )
 
-    def _files_changed(self, card: Character, chosen: int | None = None) -> None:
+    def _files_changed(self, card: Character, chosen: int | None = None) -> bool:
+        """A card's files as they stand now, kept and shown; whether they
+        were kept."""
         collection.touch(card)
-        self._save_collection()
+        saved = self._save_collection()
         # Read again before they show: one added under the name of a file
         # taken off showed the old one's picture.
         for asset in card.tavern.assets if card.tavern else ():
@@ -1432,6 +1436,7 @@ class CollectionWindow:
                 self.collection_page.forget_file(asset.file)
         self.collection_page.show_files(chosen)
         self._refresh_collection()
+        return saved
 
     def _add_card_files(self, card: Character | None, chosen: list[str] | None = None) -> None:
         """Files from disk onto their card (chosen, or dropped on the Files
@@ -1565,9 +1570,10 @@ class CollectionWindow:
             return
         row = card.tavern.assets.index(asset)
         card.tavern.assets.remove(asset)
-        self._files_changed(card, min(row, len(card.tavern.assets) - 1))
+        saved = self._files_changed(card, min(row, len(card.tavern.assets) - 1))
         used = {file for other in self._kept() for file in collection.files_of(other)}
-        if asset.held and asset.file not in used:
+        # Not saved, the card on the disk still names it.
+        if saved and asset.held and asset.file not in used:
             self._collection_store().remove(asset.file)
 
     def _collection_expressions(self, card_id: str) -> None:

@@ -316,18 +316,19 @@ class LorebooksWindow:
 
     def _export_kept_lorebook(self, book: StoredLorebook) -> None:
         safe = "".join(c if c.isalnum() or c in " -_" else "_" for c in book.name).strip()
-        path, _ = file_dialogs.save_file_name(
+        path = user_files.where_to_save(
             self._dialog_parent(),
             "Export the lorebook",
             str(Path.home() / f"{safe or 'lorebook'}.json"),
             "SillyTavern lorebooks (*.json)",
+            endings=(".json",),
         )
-        if not path:
+        if path is None:
             return
         try:
             # On a network share, off the window's thread (gui/user_files.py).
             user_files.write_bytes(
-                Path(path),
+                path,
                 lorebooks.export_bytes(book),
                 parent=self._dialog_parent(),
                 here=atomic_write_bytes,
