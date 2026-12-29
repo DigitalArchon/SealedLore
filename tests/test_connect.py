@@ -154,32 +154,60 @@ def _listening() -> tuple[socket.socket, int]:
     return listener, listener.getsockname()[1]
 
 
+def _taken_and_read(listener: socket.socket):
+    """What the one connection made to `listener` sends until it is closed, once it
+    has been; raises what kept it from being. Taken as it comes, on a thread: Windows
+    drops one closed before it is taken, as if it had never been made."""
+    came: list[object] = []
+
+    def take() -> None:
+        try:
+            taken, _ = listener.accept()
+            with taken:
+                taken.settimeout(STUCK)
+                sent = b""
+                while piece := taken.recv(65536):
+                    sent += piece
+            came.append(sent)
+        except OSError as exc:
+            came.append(exc)
+
+    thread = threading.Thread(target=take, daemon=True)
+    thread.start()
+
+    def read() -> bytes:
+        thread.join(STUCK * 3)
+        assert came, "the connection was never closed"
+        if isinstance(came[0], OSError):
+            raise came[0]
+        return came[0]
+
+    return read
+
+
 def test_a_stop_doesnt_wait_for_tls_that_never_ends_and_its_connection_is_closed(monkeypatch):
     listener, port = _listening()
+    read = _taken_and_read(listener)
     try:
         ask, stop = _by_the_chats_client(f"https://127.0.0.1:{port}")
         raised, took = _stopped(ask, stop)
         assert isinstance(raised, StreamCancelled) and took < AT_ONCE
-        taken, _ = listener.accept()
-        taken.settimeout(AT_ONCE)
-        with taken:
-            while taken.recv(65536):  # its hello, then the end of it
-                pass
+        stopped = time.monotonic()
+        assert read()  # its hello, then the end of it
+        assert time.monotonic() - stopped < AT_ONCE
     finally:
         listener.close()
 
 
 def test_a_connection_that_opens_after_the_stop_is_closed_with_nothing_sent(lookup):
     listener, port = _listening()
+    read = _taken_and_read(listener)
     try:
         ask, stop = _by_the_chats_client(f"https://slow.example:{port}")
         _raised, took = _stopped(ask, stop)
         assert took < AT_ONCE
         lookup.set()
-        taken, _ = listener.accept()
-        taken.settimeout(AT_ONCE)
-        with taken:
-            assert taken.recv(65536) == b""
+        assert read() == b""
     finally:
         listener.close()
 
