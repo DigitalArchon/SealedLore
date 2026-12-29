@@ -338,6 +338,8 @@ MAX_AUTO_ARCHIVE_ROUNDS = 8
 # How long closing a story waits, at most, for the jobs still out in the
 # background (`close`): all of them together, on the window's thread.
 CLOSE_WAIT_SECONDS = 2.0
+# And how long for an entry another thread is writing to the API log just then.
+CLOSE_LOG_SECONDS = 2.0
 # How often a wait a job makes on a thread of its own looks for its Stop.
 STOP_POLL_SECONDS = 0.1
 # The notes kept under one message (`_kept_notice`): the latest, a retake
@@ -745,12 +747,19 @@ class StorySession(
         self.unreported_usage: list[Usage] = []
         # A memory-only chat's API log, which is never written (`memory_only`).
         self.memory_log: list[dict[str, Any]] = []
-        # Set at the end of `close()`, under the lock `_log` takes on
-        # whichever thread a call is logged from (the worker's, a picture
-        # job's, the portrait prompt writer's second lane): nothing of the
-        # story is written after it.
+        # Set at the end of `close()`, or by `let_go`: nothing more is logged
+        # for the story, on whichever thread a call comes back (the worker's, a
+        # picture job's, the portrait prompt writer's second lane).
         self._closed = False
-        self._closing = threading.RLock()
+        # What waits for the log goes no further either: the story was left
+        # while an entry was still being written (`let_go`, `close`).
+        self._abandoned = False
+        # Held for `_unlogged` and these flags alone, never while the disk is
+        # written: leaving the story waited for a write that had stalled.
+        self._closing = threading.Lock()
+        # Set while no thread is writing the log (`_write_log`: one at a time).
+        self._log_idle = threading.Event()
+        self._log_idle.set()
         # A memory-only chat's pictures (`pictures`); a story's are on disk.
         self._memory_pictures: MemoryPictures | None = None
         # Prices fetched for a memory-only chat, never written to the config.
@@ -5889,9 +5898,7 @@ class StorySession(
         """One API log entry; its id. Nothing is written once the story is
         closed (`close`): a call still out on its own thread (the map's
         painting, Oct 2026) wrote its request into a story being deleted,
-        and the folder came back as a ghost (or `rmtree` failed on it). The lock holds a
-        write that passed the check until it is done, so `close` can't slip
-        in between."""
+        and the folder came back as a ghost (or `rmtree` failed on it)."""
         entry_id = new_id()
         entry = {"id": entry_id, "kind": kind, "at": utc_now_iso(), **body}
         if kind.endswith("request"):
@@ -5905,30 +5912,48 @@ class StorySession(
                 return entry_id
             if self.memory_only:
                 self.memory_log.append(entry)
-            else:
-                self._unlogged.append(entry)
-                self._write_log()
+                return entry_id
+            self._unlogged.append(entry)
+        self._write_log()
         return entry_id
 
     def _write_log(self) -> None:
         """What waits for the API log, written in the order it came. When the
         disk has no room and somebody is told of it (`on_saving`), it waits
         for the next entry or save: a call that has been paid for, and the
-        turn it was for, aren't lost with its record."""
+        turn it was for, aren't lost with its record. One thread writes at a
+        time, and writes what the others bring meanwhile: none of them waits
+        for the disk behind it."""
         with self._closing:
-            while self._unlogged:
-                try:
-                    append_api_log(self.story.id, self._unlogged[0], root=self.root)
-                except OSError as exc:
-                    if self.on_saving is None:
-                        self._unlogged.clear()
-                        raise
-                    self._not_saved(exc)
+            if not self._log_idle.is_set():
+                return  # whoever is writing takes these too
+            self._log_idle.clear()
+        while True:
+            with self._closing:
+                if not self._unlogged or self._abandoned:
+                    # Seen empty under the lock an entry is added under: none
+                    # is left behind.
+                    self._log_idle.set()
                     return
-                except BaseException:
-                    self._unlogged.pop(0)  # the entry's own doing: it never can be
+                entry = self._unlogged[0]
+            try:
+                append_api_log(
+                    self.story.id, entry, root=self.root, still=lambda: not self._abandoned
+                )
+            except OSError as exc:
+                told = self.on_saving is not None
+                if not told:
+                    self._unlogged.clear()
+                self._log_idle.set()
+                if not told:
                     raise
-                self._unlogged.pop(0)
+                self._not_saved(exc)
+                return
+            except BaseException:
+                self._unlogged.pop(0)  # the entry's own doing: it never can be
+                self._log_idle.set()
+                raise
+            self._unlogged.pop(0)
 
     def _save_config(self) -> None:
         if self.memory_only:
@@ -5957,7 +5982,7 @@ class StorySession(
             self._not_saved(exc)
             return False
         self._write_log()
-        if self._unlogged:
+        if self._unlogged and self.unsaved is not None:
             return False
         if self.unsaved is not None:
             self.unsaved = None
@@ -5975,9 +6000,10 @@ class StorySession(
         take its Stop in time (gui/workers.let_go: its writes are dropped).
         The story stands as it was last saved: nothing more is logged for it,
         the calls its background jobs have out are stopped, and nothing is
-        waited for; the process ends without it (gui/app.py `_leave`)."""
-        with self._closing:
-            self._closed = True
+        waited for, an entry of the log being written least of all (it may be
+        what the job is stuck in); the process ends without it (gui/app.py
+        `_leave`)."""
+        self._closed = self._abandoned = True
         for job in (self._archive_job, self._merge_job, self._rebuild_job, self._condense_job):
             if job is not None:
                 background.stop(job.clients)
@@ -6064,3 +6090,7 @@ class StorySession(
             self._memory_pictures.close()
         with self._closing:
             self._closed = True
+        if not self._log_idle.wait(CLOSE_LOG_SECONDS):
+            # Another thread's write of it has stalled: left to it, and nothing
+            # follows it into a folder that may be gone by then.
+            self._abandoned = True

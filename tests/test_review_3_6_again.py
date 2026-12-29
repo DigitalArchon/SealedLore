@@ -3,18 +3,26 @@ test_review_3_6_*): each fails on 05309433 but where it says it is a guard."""
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
 
+from sealedlore.engine import session as session_module
+from sealedlore.engine.session import StorySession
 from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story import Story
+from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import keychain
+from sealedlore.storage.paths import story_dir
 from sealedlore.storage.repository import (
     StoryBundle,
+    delete_story,
     load_config,
+    read_api_log,
     save_config,
+    save_story_bundle,
 )
 from sealedlore.storage.scenario import (
     bundle_from_scenario,
@@ -284,3 +292,72 @@ def test_the_picture_writer_reads_a_part_of_an_entry_as_the_turn_was_sent_it(tmp
     after = asked_for_a_picture(session, provider)
     assert "OTHER-WORDS" in after and "FIRST-WORDS" not in after
     assert long not in after
+
+
+# --- 4: a log write that has stalled, and quitting ----------------------------------------
+
+
+@pytest.mark.parametrize("way", ["let_go", "close"])
+def test_a_stalled_log_write_never_holds_the_story_from_being_left(
+    tmp_path: Path, monkeypatch, way: str
+):
+    """Quitting, and opening another story, waited for it as long as it took;
+    and what came after it was written into a story that could be deleted by
+    then."""
+    monkeypatch.setattr(session_module, "CLOSE_LOG_SECONDS", 0.2, raising=False)
+    bundle = StoryBundle(story=Story(title="The Farm"))
+    save_story_bundle(bundle, root=tmp_path)
+    session = StorySession(bundle, Config(), MockChatProvider([""]), root=tmp_path)
+    began, release, wrote = threading.Event(), threading.Event(), []
+    real = session_module.append_api_log
+
+    def stalled(story_id, entry, **how):
+        wrote.append(entry["kind"])
+        began.set()
+        release.wait(20)
+        real(story_id, entry, **how)
+
+    monkeypatch.setattr(session_module, "append_api_log", stalled)
+    worker = threading.Thread(target=lambda: session._log("first_request", {}), daemon=True)
+    worker.start()
+    assert began.wait(5)
+    # Another call's entry waits its turn, and its thread for nothing.
+    other = threading.Thread(target=lambda: session._log("second_request", {}), daemon=True)
+    other.start()
+    other.join(5)
+    waited_for = not other.is_alive()
+    leaving = threading.Thread(target=getattr(session, way), daemon=True)
+    leaving.start()
+    leaving.join(5)
+    left = not leaving.is_alive()
+    delete_story(bundle.story.id, root=tmp_path)
+    release.set()
+    for thread in (leaving, other, worker):
+        thread.join(5)
+    assert left and waited_for
+    # Nothing more is written for it, by whoever is late, and it stays deleted.
+    session._log("late_request", {})
+    assert wrote == ["first_request"]
+    assert not story_dir(bundle.story.id, tmp_path).exists()
+
+
+def test_entries_from_many_threads_are_all_in_the_log_once_each(tmp_path: Path):
+    bundle = StoryBundle(story=Story(title="The Farm"))
+    save_story_bundle(bundle, root=tmp_path)
+    session = StorySession(bundle, Config(), MockChatProvider([""]), root=tmp_path)
+    given: list[str] = []
+
+    def log(lane: int) -> None:
+        for number in range(60):
+            given.append(session._log("scene_request", {"n": [lane, number]}))
+
+    threads = [threading.Thread(target=log, args=(lane,)) for lane in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    session.close()
+    entries = read_api_log(bundle.story.id, tmp_path)
+    assert sorted(entry["id"] for entry in entries) == sorted(given)
+    for lane in range(8):  # each thread's own in the order it gave them
+        assert [e["n"][1] for e in entries if e["n"][0] == lane] == list(range(60))

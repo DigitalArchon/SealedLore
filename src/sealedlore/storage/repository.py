@@ -1137,8 +1137,15 @@ def _repair_leaf(story: Story, nodes: list[Node], directory: Path, notices: list
     )
 
 
-def append_api_log(story_id: str, record: dict, root: Path | None = None) -> None:
-    append_jsonl(story_dir(story_id, root) / "api_log.jsonl", record)
+def append_api_log(
+    story_id: str,
+    record: dict,
+    root: Path | None = None,
+    *,
+    still: Callable[[], bool] | None = None,
+) -> None:
+    """`still`: as `append_jsonl`'s."""
+    append_jsonl(story_dir(story_id, root) / "api_log.jsonl", record, still=still)
 
 
 def read_api_log(story_id: str, root: Path | None = None) -> list[dict]:

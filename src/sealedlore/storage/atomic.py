@@ -30,7 +30,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -633,14 +633,18 @@ def open_private(path: Path, flags: int) -> int:
     return os.open(path, flags | os.O_CREAT | _O_BINARY, FILE_MODE)
 
 
-def append_jsonl(path: Path, record: Any) -> None:
+def append_jsonl(path: Path, record: Any, *, still: Callable[[], bool] | None = None) -> None:
     """One record on a line of its own. A file whose last line a crash cut
     short (no newline after it) gets one first: written straight on, the
-    record would join that half line and be lost with it to every reader."""
+    record would join that half line and be lost with it to every reader.
+    `still`: asked just before the folder and the file are touched, and with
+    a no nothing is (the story was left meanwhile, and may be deleted)."""
     line = utf8(json.dumps(record, ensure_ascii=False) + "\n")
     if _let_go():
         return  # a job let go of writes nothing
     with _held(path):
+        if still is not None and not still():
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = open_private(path, os.O_RDWR | os.O_APPEND)
         with os.fdopen(fd, "r+b", buffering=0) as handle:
