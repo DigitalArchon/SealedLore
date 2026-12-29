@@ -12,9 +12,10 @@ import json
 import os
 import shutil
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -145,15 +146,19 @@ def save_config(config: Config, root: Path | None = None, *, wait: float | None 
             return False  # a job let go of writes nothing, the keychain included
         ensure_data_home(root)
         _keep_damaged(root)
-        content, keys = _as_written(config, root)
-        try:
-            atomic_write_json(
-                config_file(root), with_format(content, CONFIG_FORMAT), mode=CONFIG_FILE_MODE
-            )
-        except BaseException:
-            keys.put_back(root)
-            raise
-        config.keychain_slots = keys.kept
+        path = config_file(root)
+        keys = _keys_to_keep(config, root)
+        elsewhere = keys.for_another_place(root)
+        for slot in list(keys.moving):
+            if slot not in elsewhere:
+                keys.move(slot, root)
+        if elsewhere:
+            _write_config(path, _as_written(config, keys.kept, elsewhere))
+            config.keychain_slots = list(keys.kept)
+            for slot in elsewhere:
+                keys.move(slot, root)
+        _write_config(path, _as_written(config, keys.kept))
+        config.keychain_slots = list(keys.kept)
         for slot in keys.unneeded:
             keychain.remove(slot, root)
         for field in LISTINGS:
@@ -282,47 +287,88 @@ def _listings_shared(config: Config) -> dict[int, Any]:
     return {id(getattr(config, field)): getattr(config, field) for field in LISTINGS}
 
 
-class _KeysMoved:
+def _write_config(path: Path, content: dict[str, Any]) -> None:
+    atomic_write_json(path, with_format(content, CONFIG_FORMAT), mode=CONFIG_FILE_MODE)
+
+
+class _KeysMoving:
     """What a save does in the keychain round the writing of config.json, so
-    that every key is always in at least one of the two: one going into the
-    keychain is there before the file is written without it; one coming out
-    (kept in the file from now on, or its field emptied) is taken from the
-    keychain only once the file is in place. Taken out first, a key moved to
-    the file was in neither when the file couldn't be written."""
+    that every key is always in at least one of the two, and none is ever
+    beside an address it isn't for, wherever a full disk or a crash stops it:
+
+    - one the keychain hasn't got goes in before the file is written without it;
+    - one coming out (kept in the file from now on, or its field emptied) is
+      taken from the keychain only once the file is in place. Taken out first,
+      a key moved to the file was in neither when the file couldn't be written;
+    - a new key for another address, under a name the file on disk already has
+      (`for_another_place`), goes in only once the file has the new address,
+      saying its key is still the one for the old. Put in first, it went to
+      the old address with the next start if the file couldn't be written,
+      and the old key put back afterwards only where this process knew it: not
+      after a start with the keychain locked."""
 
     def __init__(self) -> None:
         self.kept: list[str] = []  # the slots config.json will list
         self.unneeded: list[str] = []  # to take out of the keychain afterwards
-        self._were: dict[str, str] = {}
+        # What goes into the keychain, by slot, with the place it is for: a
+        # key's `key_saved_for`, or an address without its password. None for
+        # one that is for no address (the phones').
+        self.moving: dict[str, tuple[str, str | None]] = {}
 
-    def write(self, slot: str, root: Path | None, value: str, *, listed: bool) -> None:
-        """Raises KeychainError."""
-        was = keychain.held(slot, root) if listed else None
-        keychain.write(slot, root, value)
-        if was is not None and was != value:
-            self._were[slot] = was
+    def keep(self, slot: str, value: str, place: str | None) -> None:
         self.kept.append(slot)
+        self.moving[slot] = (value, place)
 
-    def put_back(self, root: Path | None) -> None:
-        """The file couldn't be written, so it still names the places each key
-        was last saved for: the keys it had go back under them. Left, a new
-        key would have gone with the next start to the old address."""
-        for slot, value in self._were.items():
-            try:
-                keychain.write(slot, root, value)
-            except keychain.KeychainError:
-                pass
+    def for_another_place(self, root: Path | None) -> dict[str, str]:
+        """The slots whose new value is for another place than the one the file
+        on disk has them for, with that place."""
+        new = {
+            slot: place
+            for slot, (value, place) in self.moving.items()
+            if place is not None and keychain.held(slot, root) != value
+        }
+        if not new:
+            return {}  # nearly every save: no key has changed
+        places = _places_on_disk(root)
+        if places is None:
+            return dict.fromkeys(new, UNREAD_PLACE)
+        return {slot: places[slot] for slot in new if places.get(slot, new[slot]) != new[slot]}
+
+    def move(self, slot: str, root: Path | None) -> None:
+        """Into the keychain; one it refuses stays in the file this time."""
+        try:
+            keychain.write(slot, root, self.moving[slot][0])
+        except keychain.KeychainError as exc:
+            what = "an address's password" if slot.startswith(keychain.ADDRESS) else "the key"
+            keychain.last_problem = f"the keychain refused {what} ({exc})"
+            # In the file as typed, never lost.
+            self.kept = [kept for kept in self.kept if kept != slot]
 
 
-def _as_written(config: Config, root: Path | None) -> tuple[dict[str, Any], _KeysMoved]:
+def _places_on_disk(root: Path | None) -> dict[str, str] | None:
+    """What each key the file on disk leaves to the keychain is for, by slot
+    (`_KeysMoving.moving`). None when the file can't be read."""
+    try:
+        data = read_json(config_file(root), {}, remember=False)
+        saved = Config.model_validate(data)
+    except (OSError, ValueError, RecursionError):
+        return None
+    places = {
+        slot: holder.key_saved_for or key_origin(address)
+        for slot, holder, address in saved.key_holders()
+    }
+    places |= {slot: holder.base_url for slot, holder in keychain.address_slots(saved)}
+    return {slot: place for slot, place in places.items() if slot in saved.keychain_slots}
+
+
+def _keys_to_keep(config: Config, root: Path | None) -> _KeysMoving:
     # A key saved with no place recorded is for the address saved beside it.
     bind_unbound_keys(config)
     reachable = keychain.problem() is None
     use = config.key_storage == "keychain" and reachable
     listed = set(config.keychain_slots)
     present: set[str] = set()
-    keys = _KeysMoved()
-    kept = keys.kept
+    keys = _KeysMoving()
     keychain.last_problem = None if use or config.key_storage == "file" else keychain.problem()
     # Keys kept in the file by choice: one the keychain has said it hasn't got
     # has nothing to bring there, and is no longer looked for. One it couldn't
@@ -334,16 +380,12 @@ def _as_written(config: Config, root: Path | None) -> tuple[dict[str, Any], _Key
         if slot in listed and not value and not keychain.known(slot, root):
             if by_choice and keychain.gone(config, root, slot):
                 continue
-            kept.append(slot)  # still there, out of reach: never lost
+            keys.kept.append(slot)  # still there, out of reach: never lost
         elif not use:
             if slot in listed and reachable:
                 keys.unneeded.append(slot)  # emptied, or moved to the file by choice
         elif value:
-            try:
-                keys.write(slot, root, value, listed=slot in listed)
-            except keychain.KeychainError as exc:
-                keychain.last_problem = f"the keychain refused the key ({exc})"
-                continue
+            keys.keep(slot, value, getattr(holder, "key_saved_for", None))
         elif slot in listed:
             keys.unneeded.append(slot)  # the author emptied the field
     # A password written into an address goes as a key does: the keychain
@@ -354,29 +396,35 @@ def _as_written(config: Config, root: Path | None) -> tuple[dict[str, Any], _Key
         if without_password(typed) == typed:
             if slot in listed and not keychain.known(slot, root):
                 if not (by_choice and keychain.gone(config, root, slot)):
-                    kept.append(slot)  # still there, out of reach: never lost
+                    keys.kept.append(slot)  # still there, out of reach: never lost
             elif slot in listed and reachable:
                 keys.unneeded.append(slot)  # the password taken out, or another address
         elif not use:
             if slot in listed and reachable:
                 keys.unneeded.append(slot)  # in the file as typed, by choice
         else:
-            try:
-                keys.write(slot, root, typed, listed=slot in listed)
-            except keychain.KeychainError as exc:
-                keychain.last_problem = f"the keychain refused an address's password ({exc})"
-                continue  # in the file as typed this time, never lost
+            keys.keep(slot, typed, without_password(typed))
     if reachable:
         keys.unneeded += sorted(listed - present)  # a provider renamed or gone
+    return keys
+
+
+def _as_written(
+    config: Config, kept: Sequence[str], elsewhere: Mapping[str, str] = MappingProxyType({})
+) -> dict[str, Any]:
+    """config.json's content, the keys and passwords of the slots `kept` left
+    to the keychain, those of `elsewhere` still for the place given there."""
     written = _copy_of(config)
     written.keychain_slots = list(kept)
     for slot, holder in keychain.slots(written):
         if slot in kept:
             holder.api_key = ""
+        if slot in elsewhere:
+            holder.key_saved_for = elsewhere[slot]
     for slot, holder in keychain.address_slots(written):
         if slot in kept:
             holder.base_url = without_password(holder.base_url)
-    return written.model_dump(), keys
+    return written.model_dump()
 
 
 # The endpoints' model listings, each a day's cache that config.json is

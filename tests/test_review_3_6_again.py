@@ -7,9 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.story import Story
+from sealedlore.storage import keychain
 from sealedlore.storage.repository import (
     StoryBundle,
+    load_config,
+    save_config,
 )
 from sealedlore.storage.scenario import (
     bundle_from_scenario,
@@ -18,6 +22,7 @@ from sealedlore.storage.scenario import (
     scenario_from_bundle,
 )
 from tests.test_review_3_6_plots import story, swap
+from tests.test_review_3_6_storage import _full
 
 # --- 1: words the author took out, in the templates a swap keeps -----------------------
 
@@ -110,3 +115,131 @@ def test_a_template_kept_by_an_edited_text_still_follows_the_part():
     _raw, theirs = shared(bundle)
     swap(theirs, "Mae Hollis", Character(name="Tom Vale"))
     assert theirs.story.world_bible == "Tom sweeps the barn."
+
+
+# --- 2: a new key, the keychain locked at the start and the save failing ----------------
+
+
+def test_a_new_key_never_goes_to_the_old_address_though_the_old_key_wasnt_read(
+    tmp_path, monkeypatch, memory_keychain
+):
+    old, new = "https://models.example.org/v1", "https://other.example.net/v1"
+    save_config(
+        Config(providers=[ProviderConfig(name="farm", base_url=old, api_key="sk-old")]), tmp_path
+    )
+    keychain.forget()
+    # Locked as the app starts: the key isn't read.
+    with monkeypatch.context() as locked:
+
+        def no(*_args) -> None:
+            raise keychain.Locked()
+
+        locked.setattr(keychain, "_get", no)
+        config = load_config(tmp_path)
+    assert config.providers[0].api_key == ""
+    farm = config.providers[0]
+    farm.base_url, farm.api_key = new, "sk-new"
+    farm.key_saved_for = "https://other.example.net"
+    with monkeypatch.context() as full:
+        _full(full)
+        with pytest.raises(OSError):
+            save_config(config, tmp_path)
+    keychain.forget()
+    after = load_config(tmp_path).providers[0]
+    assert (after.base_url, after.api_key) == (old, "sk-old")
+    # With room, the pair as the author gave it.
+    keychain.forget()
+    save_config(config, tmp_path)
+    keychain.forget()
+    after = load_config(tmp_path).providers[0].sendable()
+    assert (after.base_url, after.api_key, after.key_withheld) == (new, "sk-new", "")
+
+
+OLD, NEW = "https://models.example.org", "https://other.example.net"
+
+
+class Crash(BaseException):
+    """The process ended here."""
+
+
+def _crash_at(monkeypatch, step: int) -> list[str]:
+    """The app ending just before the `step`th thing a save does: a file put
+    in place, or an entry of the keychain changed."""
+    from sealedlore.storage import atomic
+
+    done: list[str] = []
+
+    def stopping(name: str, real):
+        def tried(*args, **kwargs):
+            if len(done) == step:
+                raise Crash()
+            done.append(name)
+            return real(*args, **kwargs)
+
+        return tried
+
+    monkeypatch.setattr(atomic, "replace", stopping("file", atomic.replace))
+    monkeypatch.setattr(keychain, "_set", stopping("set", keychain._set))
+    monkeypatch.setattr(keychain, "_delete", stopping("delete", keychain._delete))
+    return done
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("change", ["moved", "swapped", "renamed", "password"])
+@pytest.mark.parametrize("step", range(8))
+def test_a_save_stopped_anywhere_leaves_no_key_beside_anothers_address(
+    tmp_path, monkeypatch, memory_keychain, change: str, known: bool, step: int
+):
+    """Each key goes only to the place it was entered for, whatever was on the
+    disk and in the keychain when the app ended."""
+    password = "farm:hay@" if change == "password" else ""
+    farm = ProviderConfig(
+        name="farm", base_url=f"https://{password}models.example.org/v1", api_key="sk-old"
+    )
+    mill = ProviderConfig(name="mill", base_url=f"{NEW}/v1", api_key="sk-new")
+    given = [farm, mill] if change == "swapped" else [farm]
+    save_config(Config(providers=given), tmp_path)
+    keychain.forget()
+    config = load_config(tmp_path)
+    if change == "swapped":
+        config.providers[0].name, config.providers[1].name = "mill", "farm"
+    else:
+        moved = config.providers[0]
+        moved.name = "barn" if change == "renamed" else "farm"
+        moved.base_url = f"https://{password.replace('hay', 'oats')}other.example.net/v1"
+        moved.api_key, moved.key_saved_for = "sk-new", NEW
+    if not known:
+        keychain.forget()  # locked as the app started: what it holds isn't known
+    with monkeypatch.context() as crashing:
+        done = _crash_at(crashing, step)
+        try:
+            save_config(config, tmp_path)
+        except Crash:
+            assert len(done) == step
+    keychain.forget()
+    for provider in load_config(tmp_path).providers:
+        sent = provider.sendable()
+        assert (sent.api_key, sent.key_saved_for) in {
+            ("sk-old", OLD),
+            ("sk-new", NEW),
+            ("", OLD),
+            ("", NEW),
+        }
+        if sent.api_key:
+            assert sent.key_saved_for in sent.base_url.replace("farm:hay@", "").replace(
+                "farm:oats@", ""
+            )
+        assert "oats" not in sent.base_url or "other.example.net" in sent.base_url
+        assert "hay" not in sent.base_url or "models.example.org" in sent.base_url
+    # Saved again, all of it is as the author gave it.
+    keychain.forget()
+    save_config(config, tmp_path)
+    keychain.forget()
+    after = {p.name: p.sendable() for p in load_config(tmp_path).providers}
+    assert {name: p.base_url for name, p in after.items()} == {
+        p.name: p.base_url for p in config.providers
+    }
+    assert {name: p.api_key for name, p in after.items()} == {
+        p.name: p.api_key for p in config.providers
+    }
+    assert all(value in {"sk-old", "sk-new"} for value in map(lambda p: p.api_key, after.values()))
