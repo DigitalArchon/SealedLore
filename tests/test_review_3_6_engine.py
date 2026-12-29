@@ -9,22 +9,26 @@ after it finds.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from sealedlore.engine.plot_draft import PlotWishes
 from sealedlore.engine.plot_md import parse_plot_markdown
-from sealedlore.engine.session import StorySession, TurnRequest
+from sealedlore.engine.session import SessionNotice, StorySession, TurnRequest
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.image import ImageRef
 from sealedlore.models.lore import LoreEntry
-from sealedlore.providers.base import ChatRequest
+from sealedlore.models.node import Usage
+from sealedlore.providers.base import ChatRequest, StreamCancelled
 from sealedlore.providers.mock import MockChatProvider
-from sealedlore.storage.repository import load_story_bundle, save_story_bundle
+from sealedlore.storage.repository import load_story_bundle, read_api_log, save_story_bundle
 from sealedlore.storage.scenario import bundle_from_scenario
 
 GATE = """---
@@ -126,10 +130,14 @@ class Gate:
 
 
 def gate(
-    tmp_path: Path, *, scene_reads: str = "every_turn", **config: object
+    tmp_path: Path,
+    *,
+    plot: str = GATE,
+    scene_reads: str = "every_turn",
+    **config: object,
 ) -> tuple[StorySession, Answers, Gate]:
     """The Gate, its opening written, nothing played yet."""
-    bundle = bundle_from_scenario(parse_plot_markdown(GATE).scenario)
+    bundle = bundle_from_scenario(parse_plot_markdown(plot).scenario)
     bundle.story.defaults.main_model = "m-story"
     bundle.story.held_character_id = bundle.cast[0].id
     save_story_bundle(bundle, root=tmp_path)
@@ -321,3 +329,118 @@ def test_a_story_with_no_placeholder_is_sent_as_it_is(tmp_path: Path):
     names = session.placeholder_names()
     assert names.story(session.story) is session.story
     assert names.scene(session.story.scene) is session.story.scene
+
+
+# --- every reply paid for is on record and in the story's cost (finding 6) --------------
+
+
+def logged(session: StorySession, kind: str) -> list[dict]:
+    log = read_api_log(session.story.id, root=session.root)
+    return [entry for entry in log if entry["kind"] == kind]
+
+
+def test_a_reply_asked_for_again_is_counted_with_the_one_before_it(tmp_path: Path):
+    """A plot writer that reasoned to its limit and wrote nothing is asked
+    once more: the first reply is most of what the plot cost."""
+    session, provider, _ = gate(tmp_path)
+    provider.usage = Usage(
+        prompt_tokens=8000, completion_tokens=32000, cost=0.5, cost_reported=True
+    )
+    replies = iter(["", "No plot at all.", "Nor now."])  # the last: asked to put it right
+
+    def reply(_request: ChatRequest) -> str:
+        text = next(replies)
+        provider.finish_reason = "stop" if text else "length"
+        return text
+
+    provider.reply = reply
+    session.unreported_usage.clear()
+    with pytest.raises(ValueError):
+        list(session.draft_plot(PlotWishes()))
+    answers = [entry["usage"] for entry in logged(session, "plot_draft_response")]
+    assert [usage["completion_tokens"] for usage in answers] == [64000, 32000]
+    assert [usage["cost"] for usage in answers] == [1.0, 0.5]
+    assert sum(usage.cost for usage in session.unreported_usage) == 1.5
+
+
+def test_a_directors_reply_that_cant_be_read_is_on_record(tmp_path: Path):
+    asked = GATE.replace("- pacing: any time\n", "- pacing: any time\n- trigger: Ada calls out.\n")
+    session, provider, script = gate(tmp_path, plot=asked)
+    provider.reply = lambda request: (
+        "I would begin it now." if request.model == "m-plot" else script(request)
+    )
+    say(session, "I call out.")
+    assert len(provider.sent_to("m-plot")) == 1
+    [answer] = logged(session, "director_response")
+    assert answer["text"] == "I would begin it now." and answer["usage"]["prompt_tokens"]
+    assert "directions" not in answer
+
+
+class Beside(Answers):
+    """Can make calls beside each other, as a real endpoint's client can. The
+    scene read answers only once it is stopped."""
+
+    def __init__(self, reply: Callable[[ChatRequest], str]) -> None:
+        super().__init__(reply)
+        self.scene_out = threading.Event()
+        self.others_back = threading.Semaphore(0)
+
+    def stream(self, request: ChatRequest):
+        if request.model == "m-scene" and "THE CLOCK, before" not in request.messages[-1].text:
+            self.scene_out.wait(10)
+            raise StreamCancelled()
+        yield from super().stream(request)
+
+    def complete(self, request: ChatRequest):
+        reply = super().complete(request)
+        self.others_back.release()
+        return reply
+
+    def cancel(self) -> None:
+        super().cancel()
+        self.scene_out.set()
+
+    def beside(self) -> Beside:
+        other = copy.copy(self)  # its own cancel; the script and the events shared
+        return other
+
+    sibling = detached = beside
+
+
+def test_what_had_come_back_when_the_reads_are_stopped_is_on_record(tmp_path: Path):
+    session, provider, script = gate(tmp_path, scene_reads="manual")
+    session.config.scene_reads = "every_turn"
+    session.config.lore_selector = "picker"
+    session.config.lore_model = "m-lore"
+    session.config.lore_whole_share = 0.0
+    beside = Beside(
+        lambda request: '{"pick": [1]}' if request.model == "m-lore" else script(request)
+    )
+    session.provider = beside
+    session.unreported_usage.clear()
+    before = len(logged(session, "chronicle_response"))
+    held = session.story.held_character_id
+    job = session.send(
+        TurnRequest(speaker_id=held, user_text="I wait.", controlled_character_id=held)
+    )
+    for event in job:
+        if isinstance(event, SessionNotice) and event.waiting_since is not None:
+            break
+    # The clock's read and the lore pick are back; the scene read never is.
+    assert beside.others_back.acquire(timeout=10) and beside.others_back.acquire(timeout=10)
+    for thread in threading.enumerate():
+        if thread.name == "lore-pick":
+            thread.join(10)
+    beside.cancel()
+    job.close()
+
+    assert not logged(session, "scene_response")
+    [clock] = logged(session, "chronicle_response")[before:]
+    assert clock["request_log_ref"] == logged(session, "chronicle_request")[-1]["id"]
+    assert clock["usage"]["prompt_tokens"]
+    assert len(logged(session, "lore_pick_response")) == 1
+    assert len(session.unreported_usage) == 2
+    # Nothing is taken from a read that was stopped; the pick is for the next turn.
+    passage = session.full_path()[-1]
+    assert passage.meta.chronicle is None
+    assert passage.meta.lore_picks == [session.bundle.lore[0].id]

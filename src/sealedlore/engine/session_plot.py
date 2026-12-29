@@ -600,8 +600,8 @@ class PlotRuntime:
             thread.start()
             boxes.append(box)
             threads.append(thread)
+        waiting = list(range(len(reads)))
         try:
-            waiting = list(range(len(reads)))
             since = time.monotonic()
             # Said before the wait, and again after each that comes back
             # while others are still out: the window counts a long one up.
@@ -626,6 +626,24 @@ class PlotRuntime:
             # ends the calls; don't leave without them.
             for thread in threads:
                 thread.join()
+            for i in waiting:
+                # Back before the Stop and never taken in: paid for all the
+                # same, so on record and in the story's cost.
+                if "reply" not in boxes[i]:
+                    continue
+                pending, finish = reads[i]
+                text, completed = boxes[i]["reply"]  # type: ignore[misc]
+                self._log(
+                    _READ_KINDS[finish.__name__],
+                    {
+                        "request_log_ref": pending.log_ref,  # type: ignore[attr-defined]
+                        "text": text,
+                        "usage": completed.raw_usage,
+                        "stopped": True,
+                    },
+                )
+                model = pending.request.model  # type: ignore[attr-defined]
+                self.unreported_usage.append(self.priced(completed.usage, model, fetch=False))
 
     def _prepare_chronicle_read(self) -> _ChronicleRead | None:
         """The chronicle read's request for the latest passage, logged; None if
@@ -1457,17 +1475,15 @@ class PlotRuntime:
         )
         text, completed = self.provider.complete(request)
         self.unreported_usage.append(self.priced(completed.usage, self.plot_model))
-        reply = parse_director(text, candidates)
-        self._log(
-            "director_response",
-            {
-                "request_log_ref": log_ref,
-                "text": text,
-                "usage": completed.raw_usage,
-                "directions": [d.model_dump() for d in reply.directions],
-                "refused": reply.refused,
-            },
-        )
+        answered = {"request_log_ref": log_ref, "text": text, "usage": completed.raw_usage}
+        try:
+            reply = parse_director(text, candidates)
+            answered["directions"] = [d.model_dump() for d in reply.directions]
+            answered["refused"] = reply.refused
+        finally:
+            # Paid for whether or not it can be read, and the story's cost is
+            # read from the log.
+            self._log("director_response", answered)
         return reply
 
     def mark_event(self, event_id: str, state: EventState) -> None:
@@ -1587,6 +1603,12 @@ _READ_WORDS = {
     "update_scene_after_turn": "the scene",
     "update_chronicle_after_turn": "the clock and facts",
     "update_looks_after_turn": "the looks",
+}
+# What each one's reply is logged as.
+_READ_KINDS = {
+    "update_scene_after_turn": "scene_response",
+    "update_chronicle_after_turn": "chronicle_response",
+    "update_looks_after_turn": "look_response",
 }
 
 

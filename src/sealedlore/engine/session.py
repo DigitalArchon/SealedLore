@@ -1518,7 +1518,26 @@ class StorySession(
             if close:
                 _close(client)
 
-    def _finish_lore_pick(self, pick: _LorePick | None) -> Iterator[SessionNotice]:
+    def _read_and_pick(self) -> Iterator[SessionNotice]:
+        """The reads after a passage, with the lore pick for the next turn
+        out beside them."""
+        pick = self._start_lore_pick()
+        done = False
+        try:
+            yield from self.read_after_turn()
+            done = True
+        finally:
+            if not done and pick is not None and pick.thread is not None:
+                # A Stop ends the reads there and closes this: a pick that has
+                # come back is kept, and one still out goes on record, without
+                # waiting for it. Either is paid for.
+                for _notice in self._finish_lore_pick(pick, wait=False):
+                    pass
+        yield from self._finish_lore_pick(pick)
+
+    def _finish_lore_pick(
+        self, pick: _LorePick | None, *, wait: bool = True
+    ) -> Iterator[SessionNotice]:
         if pick is None:
             return
         if pick.thread is None:
@@ -1527,12 +1546,12 @@ class StorySession(
             # Waited for up to LORE_PICK_WAIT_SECONDS, and no longer than a
             # Stop: it was the whole minute, the worker unable to take its
             # Stop until the wait was over.
-            waited_until = time.monotonic() + LORE_PICK_WAIT_SECONDS
+            waited_until = time.monotonic() + (LORE_PICK_WAIT_SECONDS if wait else 0)
             while pick.thread.is_alive() and time.monotonic() < waited_until:
                 pick.thread.join(STOP_POLL_SECONDS)
                 if self.stop_pressed():
                     break
-            if pick.thread.is_alive() and self.stop_pressed():
+            if pick.thread.is_alive() and (self.stop_pressed() or not wait):
                 if pick.request is not None:
                     self._log(
                         "lore_pick_request",
@@ -2026,9 +2045,7 @@ class StorySession(
         # Only reached when the stream ran to its end: a Stop closes this
         # generator at the yield above, and a stopped passage isn't read.
         yield PassageDone()
-        pick = self._start_lore_pick()
-        yield from self.read_after_turn()
-        yield from self._finish_lore_pick(pick)
+        yield from self._read_and_pick()
         # The own-model round, after the reads so the roster the passage left
         # decides who answers (engine/session_reactions.py).
         yield from self.react_after_turn()
@@ -2664,9 +2681,7 @@ class StorySession(
                 if taken.meta.branch_name or taken.meta.chronicle is not None:
                     self.save()
         yield PassageDone()
-        pick = self._start_lore_pick()
-        yield from self.read_after_turn()
-        yield from self._finish_lore_pick(pick)
+        yield from self._read_and_pick()
         # A fresh take is a fresh passage: its own-model round answers it.
         yield from self.react_after_turn()
         # Off this thread entirely: adopted when archival is next due, and the
@@ -2855,9 +2870,7 @@ class StorySession(
         result = self.last_result
         if result is None or result.node is None or result.unread:
             return
-        pick = self._start_lore_pick()
-        yield from self.read_after_turn()
-        yield from self._finish_lore_pick(pick)
+        yield from self._read_and_pick()
         # A carried-on passage is answered afresh: the earlier round answered
         # less of it (engine/session_reactions.py replaces them).
         yield from self.react_after_turn()
@@ -2993,9 +3006,7 @@ class StorySession(
             return
         if carried or self.last_result is None or self.last_result.unread:
             return
-        pick = self._start_lore_pick()
-        yield from self.read_after_turn()
-        yield from self._finish_lore_pick(pick)
+        yield from self._read_and_pick()
         # A changed passage is answered afresh, as a carried-on one is.
         yield from self.react_after_turn()
         self.prepare_archival()

@@ -38,6 +38,7 @@ from sealedlore.providers.base import (
     ReasoningDelta,
     StreamCompleted,
     TextDelta,
+    both_attempts,
     why_not_whole,
 )
 
@@ -165,6 +166,7 @@ class PlotDraftRuntime:
             f"{kind}_request", {**details, "payload": self.provider.build_payload(request)}
         )
         text, completed = "", StreamCompleted()
+        spent: StreamCompleted | None = None
         for _attempt in range(2):
             chunks: list[str] = []
             written = thought = 0
@@ -190,8 +192,12 @@ class PlotDraftRuntime:
                         else f"{thinking}… about {thought // 6:,} words so far."
                     )
             text = "".join(chunks)
+            if spent is not None:
+                # The first was paid for too, and is most of the cost.
+                completed = both_attempts(spent, completed)
             if text.strip() or completed.finish_reason != "length":
                 break
+            spent = completed
         self._log(
             f"{kind}_response",
             {
