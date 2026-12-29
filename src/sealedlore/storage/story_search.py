@@ -140,7 +140,7 @@ def _texts(folder: Path, story: dict, spoilers: bool) -> Iterator[tuple[str, str
     for entry in _records(folder / "lore.json"):
         if entry.get("plot_hidden") and not spoilers:
             continue
-        for text in (entry.get("title"), entry.get("content"), *entry.get("keywords", [])):
+        for text in (entry.get("title"), entry.get("content"), *_strings(entry.get("keywords"))):
             if isinstance(text, str):
                 yield "Lore", text
     if spoilers:
@@ -203,10 +203,13 @@ def search_stories(
             continue
         try:
             story = read_json(entry / "story.json")
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if not isinstance(story, dict):
             continue
-        hit = _search_one(entry, story, query, spoilers, stop)
+        try:
+            hit = _search_one(entry, story, query, spoilers, stop)
+        except Exception:  # noqa: BLE001 - a damaged story ends its own search, not every other's
+            continue
         if hit is not None:
             yield hit

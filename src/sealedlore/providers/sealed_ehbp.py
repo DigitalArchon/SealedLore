@@ -315,11 +315,15 @@ Verifier = Callable[[str, str], Verified]
 class _Attempt:
     """One attestation, on a thread of its own, given ATTEMPT_SECONDS."""
 
-    def __init__(self, work: Callable[[], Verified]) -> None:
+    def __init__(self, work: Callable[[], Verified], clock: Callable[[], float]) -> None:
         self.deadline = time.monotonic() + ATTEMPT_SECONDS
         self.done = threading.Event()
         self.verified: Verified | None = None
         self.error: BaseException | None = None
+        # When it ended, by the enclave's clock: what it brought is that old,
+        # however much later it is taken.
+        self._clock = clock
+        self.at = 0.0
         # Finished after its deadline: let go of, its result never used.
         self.late = False
         BackgroundThread(target=self._run, args=(work,), name="enclave-attest").start()
@@ -330,6 +334,7 @@ class _Attempt:
         except BaseException as exc:  # noqa: BLE001 - handed to whoever waits
             self.error = exc
         finally:
+            self.at = self._clock()
             self.late = time.monotonic() > self.deadline
             self.done.set()
 
@@ -417,16 +422,20 @@ class Enclave:
         with StreamCancelled (the attestation goes on, for whoever asks next
         within its time)."""
         with self._lock:
-            fresh = self._verified is not None and 0 <= self._clock() - self._at < MAX_AGE_SECONDS
-            if fresh and self._verified.expires_at is not None:
-                fresh = self._wall() < self._verified.expires_at
-            if fresh:
+            if self._holds(self._verified, self._at):
                 return self._verified
             self._verified = None
             attempt = self._attempt
+            if attempt is not None and attempt.done.is_set():
+                # It ended after a Stop had ended the wait for it: taken only
+                # while it holds. Taken whenever the next request came, an
+                # hour-old key was sealed to as new, and an hour-old failure
+                # refused a message without trying.
+                if not self._holds(attempt.verified, attempt.at):
+                    attempt = None
             if attempt is None or attempt.given_up:
                 attempt = self._attempt = _Attempt(
-                    lambda: self._verifier(self.relay, self.cache_secret)
+                    lambda: self._verifier(self.relay, self.cache_secret), self._clock
                 )
         while not attempt.done.wait(STOP_POLL_SECONDS):
             if stopped is not None and stopped():
@@ -437,7 +446,7 @@ class Enclave:
             if self._attempt is attempt and (attempt.done.is_set() or attempt.given_up):
                 self._attempt = None
                 if attempt.verified is not None and not attempt.given_up:
-                    self._verified, self._at = attempt.verified, self._clock()
+                    self._verified, self._at = attempt.verified, attempt.at
         if attempt.given_up:
             from sealedlore.providers.tee import TIMED_OUT
 
@@ -451,6 +460,12 @@ class Enclave:
             raise _not_attested(attempt.error)
         assert attempt.verified is not None
         return attempt.verified
+
+    def _holds(self, verified: Verified | None, at: float) -> bool:
+        """Whether what was attested `at` that time may still be sealed to."""
+        if verified is None or not 0 <= self._clock() - at < MAX_AGE_SECONDS:
+            return False
+        return verified.expires_at is None or self._wall() < verified.expires_at
 
     def invalidate(self, verified: Verified | None = None) -> None:
         """Forget the key (it was rotated): the next request attests again."""

@@ -330,9 +330,14 @@ class StoryListPanel(QWidget):
             try:
                 for hit in search_stories(query, root, spoilers=spoilers, stop=stop):
                     signals.found.emit(search, hit)
-                signals.finished.emit(search)
-            except RuntimeError:
-                pass  # the panel has gone
+            except (OSError, RuntimeError):
+                pass  # the folder can't be read, or the panel has gone
+            finally:
+                # Whatever ended it: "Searching…" stood for good after a fault.
+                try:
+                    signals.finished.emit(search)
+                except RuntimeError:
+                    pass
 
         self._stop = stop
         self._thread = BackgroundThread(target=run, name="story-search")
