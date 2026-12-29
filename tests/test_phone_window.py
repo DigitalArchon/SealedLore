@@ -39,6 +39,7 @@ from sealedlore.phone import api as phone_api  # noqa: E402
 from sealedlore.phone.pairing import token_hash  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
 from sealedlore.storage.repository import StoryBundle, save_story_bundle  # noqa: E402
+from tests.conftest import hold_replies  # noqa: E402
 from tests.test_phone_api import changes_the_story  # noqa: E402
 
 ONION = "a" * 56 + ".onion"
@@ -322,9 +323,9 @@ def test_while_a_passage_is_written_a_phone_turn_waits_or_is_refused(
         story,
         cast,
         ["The door gives.", "{}", "The hall.", "{}"],
-        delay=0.05,
         reads=True,
     )
+    passage, reads = hold_replies(window._provider, "The"), hold_replies(window._provider)
     window.composer.input.setPlainText("I push the door.")
     window.send_turn()
     assert window._busy and not window._background
@@ -333,6 +334,7 @@ def test_while_a_passage_is_written_a_phone_turn_waits_or_is_refused(
     )
     assert (status, answer) == (409, {"error": window_phone.BUSY})
 
+    passage.set()
     wait_for(app, lambda: window._background)
     status, answer = phone.ask(
         "POST", "/api/turn", {"text": "Later.", "speaker": NARRATOR_SPEAKER_ID}
@@ -342,6 +344,7 @@ def test_while_a_passage_is_written_a_phone_turn_waits_or_is_refused(
         "POST", "/api/turn", {"text": "More.", "speaker": NARRATOR_SPEAKER_ID}
     )
     assert (status, answer) == (409, {"error": window_phone.ALREADY_QUEUED})
+    reads.set()
     wait_for(app, lambda: not window._busy and len(user_texts(window)) == 2)
     assert user_texts(window) == ["I push the door.", "Later."]
     window.close()

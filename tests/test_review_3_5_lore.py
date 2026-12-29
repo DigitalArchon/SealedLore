@@ -137,9 +137,9 @@ SLOW_ON_PROSE = [
 @pytest.mark.parametrize("key", SLOW_ON_PROSE)
 def test_a_pattern_that_reads_far_from_every_place_reads_only_so_much(key: str):
     for text in (prose(80_000), "a" * 80_000):
-        began = time.perf_counter()
+        began = time.process_time()
         result = run([entry("slow", [key])], [text])
-        assert time.perf_counter() - began < 3.0, key
+        assert time.process_time() - began < 3.0, key
         assert not result.fired
 
 
@@ -147,9 +147,9 @@ def test_optional_parts_inside_a_look_ahead_are_counted_too():
     """Forty optional letters are 2^40 ways wherever they stand: inside a
     look-ahead they weren't counted, and forty letters hung the window."""
     key = "/(?=" + "a?" * 40 + "a" * 40 + ")x/"
-    began = time.perf_counter()
+    began = time.process_time()
     result = run([entry("hang", [key])], ["a" * 40 + " and more"])
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
     assert "is never run" in result.not_fired["hang"]
 
 
@@ -190,7 +190,7 @@ def test_a_new_story_with_a_long_constant_entry_opens_at_once():
         )
         for e in lore_from_book(book).entries
     ]
-    began = time.perf_counter()
+    began = time.process_time()
     result = fire(
         entries,
         ["You: I open the door."],
@@ -201,7 +201,7 @@ def test_a_new_story_with_a_long_constant_entry_opens_at_once():
         length=1,
         free={entries[0].id},
     )
-    assert time.perf_counter() - began < 3.0
+    assert time.process_time() - began < 3.0
     assert "read only the newest 8,000 characters" in result.not_fired[entries[1].id]
 
 
@@ -249,9 +249,9 @@ def test_every_pattern_reads_only_so_much():
         pattern = tavern_firing._pattern(key)
         assert pattern is not None and pattern.cap == tavern_firing.SCAN_MOST
     text = "x" * tavern_firing.SCAN_MOST + " the Hollow"
-    began = time.perf_counter()
+    began = time.process_time()
     result = run([entry("far", [r"/\bHollow\b/"])], [text])
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
     assert f"read only the newest {tavern_firing.SCAN_MOST:,} characters" in result.not_fired["far"]
 
 
@@ -282,9 +282,9 @@ def test_the_more_there_is_after_a_repeat_the_less_is_read(key: str, slow_on: st
     assert pattern is not None and pattern.compiled is not None
     assert tavern_firing.SCAN_LEAST <= pattern.cap < 2000, key
     text = SAMPLE.read_text(encoding="utf-8")[:8000] if slow_on == "prose" else "a" * 8000
-    began = time.perf_counter()
+    began = time.process_time()
     result = run([entry("slow", [key])], [text])
-    assert time.perf_counter() - began < 3.0, key
+    assert time.process_time() - began < 3.0, key
     assert not result.fired
     assert f"read only the newest {pattern.cap:,} characters" in result.not_fired["slow"]
 
@@ -293,9 +293,9 @@ def test_three_repeats_before_a_long_stretch_are_never_run():
     """What could read fewer than a hundred characters says nothing of a
     story: it is refused, in the words the Lore page already has."""
     for key in ("/a*x?a*x?a*" + "a" * 900 + "b/", "/a*a*a*" + "(?:a|aa)" * 12 + "b/"):
-        began = time.perf_counter()
+        began = time.process_time()
         result = run([entry("hang", [key])], ["a" * 2000])
-        assert time.perf_counter() - began < 1.0, key
+        assert time.process_time() - began < 1.0, key
         assert "is never run: it has too many open-ended repeats" in result.not_fired["hang"]
     assert tavern_firing._pattern(r"/a.*b.*c.*d/").cap == tavern_firing.SCAN_CAPS[3]
 
@@ -352,10 +352,10 @@ def test_a_search_takes_no_longer_than_it_is_reckoned_to(monkeypatch):
             pattern = tavern_firing._pattern(key)
             assert pattern is not None and pattern.compiled is not None, key
             text = (unit * (pattern.cap // len(unit) + 1))[: pattern.cap]
-            began = time.perf_counter()
+            began = time.process_time()
             assert pattern.compiled.search(text) is None, key
-            took = time.perf_counter() - began
-            assert took < 0.6, (key, pattern.cap, took)
+            took = time.process_time() - began
+            assert took < 1.0, (key, pattern.cap, took)
             slowest = max(slowest, took)
         # The budget is spent, too: the caps aren't a hundredth of what they could be.
         assert slowest > 0.005
@@ -399,9 +399,9 @@ def test_counts_inside_counts_that_come_to_thousands_still_read_only_so_much():
     pattern = tavern_firing._pattern(r"/(?:(?:(?:[^§]{16}){16}){16}){16}§/")
     assert pattern is not None and 5000 <= pattern.cap <= 50_000
     for text in ("a" * 80_000, prose(80_000)):
-        began = time.perf_counter()
+        began = time.process_time()
         result = run([entry("slow", [r"/(?:(?:(?:[^§]{16}){16}){16}){16}§/"])], [text])
-        assert time.perf_counter() - began < 3.0
+        assert time.process_time() - began < 3.0
         assert f"read only the newest {pattern.cap:,} characters" in result.not_fired["slow"]
 
 

@@ -35,6 +35,7 @@ from sealedlore.storage.repository import (  # noqa: E402
     save_config,
     save_story_bundle,
 )
+from tests.conftest import hold_replies  # noqa: E402
 
 
 @pytest.fixture
@@ -123,7 +124,8 @@ def test_a_phone_turn_goes_as_sent_and_leaves_the_composer_alone(app, tmp_path: 
 
 
 def test_a_phone_turn_queued_then_stopped_goes_back_to_the_phone(app, tmp_path: Path, story, cast):
-    window = opened(tmp_path, story, cast, ["The door gives.", "{}"], delay=0.05)
+    window = opened(tmp_path, story, cast, ["The door gives.", "{}"])
+    hold_replies(window._provider)
     returned: list[tuple[str, str]] = []
     window.queued_turn_returned.connect(lambda origin, text: returned.append((origin, text)))
     window.composer.input.setPlainText("I push the door.")

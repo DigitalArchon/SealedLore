@@ -214,9 +214,9 @@ def test_a_big_lorebook_is_put_into_a_draft_at_once():
     # One copied but for a word in ten.
     words = [("other" if n % 10 == 0 else word) for n, word in enumerate(texts[200].split())]
     copied = LoreEntry(title="The copy", content=" ".join(words))
-    began = time.perf_counter()
+    began = time.process_time()
     scenario, warnings, _brought = drafted(marta, lore=[*own, copied], cast=("Marta",))
-    assert time.perf_counter() - began < 5
+    assert time.process_time() - began < 5
     assert [e.title for e in scenario.lore if not e.came_from] == [e.title for e in own]
     assert len(warnings) == 1 and "says the same in “Theirs 200”" in warnings[0]
 

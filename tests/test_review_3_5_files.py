@@ -85,9 +85,9 @@ Something happens.
 def test_a_heading_with_runs_of_spaces_is_read_at_once():
     spaces = " " * 3000
     text = PLOT.format(heading=f"{spaces}the{spaces}farmer{spaces}", field="- trigger: now")
-    began = time.perf_counter()
+    began = time.process_time()
     parsed = parse_plot_markdown(text, fallback_title="x")
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
     assert parsed.ok
     assert [c.name for c in parsed.scenario.cast] == [f"John Smith{spaces}the{spaces}farmer"]
 
@@ -102,9 +102,9 @@ def test_a_heading_with_runs_of_spaces_is_read_at_once():
 )
 def test_a_field_with_a_run_of_spaces_is_read_at_once(field):
     text = PLOT.format(heading="", field=field.format(spaces=" " * 20000))
-    began = time.perf_counter()
+    began = time.process_time()
     parse_plot_markdown(text, fallback_title="x")
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
 
 
 _OLD_HEADING = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
@@ -488,9 +488,9 @@ def test_a_png_that_isnt_animated_keeps_no_animation_frames():
 
 def test_a_description_with_no_sentence_end_gives_its_summary_at_once():
     text = "[Elena Ruiz: doctor; keeps the farmhouse; " + "likes tea; " * 3_000 + "]"
-    began = time.perf_counter()
+    began = time.process_time()
     summary = tavern_cards.first_sentence(text)
-    assert time.perf_counter() - began < 0.5
+    assert time.process_time() - began < 0.5
     assert summary.startswith("[Elena Ruiz: doctor;") and summary.endswith("…")
     assert len(summary) <= 241
 
@@ -527,9 +527,9 @@ def _old_split_keys(text: str) -> list[str]:
 def test_keys_on_one_long_line_are_split_at_once():
     """Every slash had the line so far copied to see whether a keyword had
     begun: a megabyte of them took nine seconds."""
-    began = time.perf_counter()
+    began = time.process_time()
     assert tavern_lore.split_keys("farm" + "/" * 600_000) == ["farm" + "/" * 600_000]
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
 
 
 def test_keys_are_split_as_they_were_split_before():

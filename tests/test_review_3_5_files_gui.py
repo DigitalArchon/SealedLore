@@ -238,13 +238,13 @@ HEAVY = {
 @pytest.mark.parametrize("text", HEAVY.values(), ids=HEAVY.keys())
 def test_a_message_markdown_would_take_long_over_is_drawn_at_once(app, text):
     markdown_text.forget()
-    began = time.perf_counter()
+    began = time.process_time()
     label = TextBody()
     label.setWordWrap(True)
     label.set_markdown(text)
     label.heightForWidth(900)
     shown = markdown_text.shown_text(text)
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
     assert label.source == text
     if label.textFormat() == Qt.PlainText:
         assert shown == label.text(), "Find reads what the label holds"

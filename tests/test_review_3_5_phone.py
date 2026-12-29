@@ -40,7 +40,7 @@ from sealedlore.providers.base import ProviderError  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
 from sealedlore.storage.repository import StoryBundle, save_story_bundle  # noqa: E402
 from tests import test_phone_window as desk  # noqa: E402
-from tests.conftest import make_exchange  # noqa: E402
+from tests.conftest import hold_replies, make_exchange  # noqa: E402
 from tests.test_phone_api import ONION, TOKEN, FakeBackend, answer, make  # noqa: E402
 from tests.test_phone_server import CONNECTED, Client, wait_for  # noqa: E402
 
@@ -376,8 +376,8 @@ def test_a_queued_turn_goes_back_to_the_phone_that_queued_it_and_no_other(app, d
     """`queued_returned` carries the turn's text, and went to every phone
     with a stream open: a turn written on one phone was put in the box on
     another."""
-    slow_read = "{" + " " * 600 + "}"  # the background read the turn is queued behind
-    window, phone = desktop(["The door gives.", slow_read], reads=True, delay=0.02)
+    window, phone = desktop(["The door gives.", "{}"], reads=True)
+    hold_replies(window._provider)  # the background read the turn is queued behind
     mine, theirs = two_phones(window, phone)
     window.composer.input.setPlainText("I push the door.")
     window.send_turn()

@@ -24,9 +24,13 @@ CHUNK = b'data: {"choices": [{"delta": {"content": "word "}}]}\n\n'
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
+    # One for every request that has come and will get no answer.
+    stalled = threading.Semaphore(0)
+
     def do_POST(self) -> None:  # noqa: N802 - http.server naming
         self.rfile.read(int(self.headers["Content-Length"]))
         if self.path.startswith("/stall"):
+            self.stalled.release()
             time.sleep(10)  # never answers in time
             return
         self.send_response(200)
@@ -48,6 +52,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server() -> Iterator[str]:
+    _Handler.stalled = threading.Semaphore(0)
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -177,7 +182,8 @@ def test_stop_ends_every_call_made_side_by_side(server: str):
         threads = [threading.Thread(target=call, args=(line,)) for line in lines]
         for thread in threads:
             thread.start()
-        time.sleep(0.5)
+        for _ in lines:  # each is at the server, however busy the machine
+            assert _Handler.stalled.acquire(timeout=20)
         started = time.monotonic()
         provider.cancel()
         for thread in threads:

@@ -74,9 +74,9 @@ def test_a_pattern_that_can_take_minutes_is_never_run(key: str):
     """/(\\w+\\s?)+$/ against a message ending in punctuation took 4.5 s at
     eight words and eight times that a word more, the interpreter held."""
     message = " ".join(["word"] * 40) + "! " + "a" * 60
-    began = time.perf_counter()
+    began = time.process_time()
     result = run([entry("hang", [key])], [message])
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
     assert not result.fired
     assert "is never run" in result.not_fired["hang"]
 
@@ -88,9 +88,9 @@ def test_a_book_can_carry_neither_pattern_nor_text_to_hang_on():
         entry("bait", ["start"], content="a" * 40 + "!"),
         entry("hang", [r"/(a+)+$/"]),
     ]
-    began = time.perf_counter()
+    began = time.process_time()
     result = run(entries, ["start here"])
-    assert time.perf_counter() - began < 1.0
+    assert time.process_time() - began < 1.0
     assert result.ids == ["bait"]
 
 
@@ -158,9 +158,9 @@ def test_a_pattern_with_an_open_repeat_reads_the_newest_and_says_so():
         (r"/a.*b.*c/", "a" * 5_000 + "b" * 5_000),
         (r"/a.*b.*c.*d/", "a" * 500 + "b" * 500 + "c" * 500),
     ):
-        began = time.perf_counter()
+        began = time.process_time()
         run([entry("s", [key])], [text])
-        assert time.perf_counter() - began < 1.5, key
+        assert time.process_time() - began < 1.5, key
 
 
 def test_a_turns_patterns_stop_being_run_once_they_have_taken_too_long(monkeypatch):
@@ -230,9 +230,9 @@ def test_reaching_back_a_message_a_pass_is_quick():
     took 38 s, the text joined and read whole for every entry every pass."""
     words = "the quick brown fox jumps over the lazy dog and runs into the dark wood " * 12
     entries = [entry(str(i), [f"zzkey{i}"], content="x " * 150) for i in range(100)]
-    began = time.perf_counter()
+    began = time.process_time()
     result = run(entries, [words] * 200, settings=TavernSettings(min_activations=1))
-    assert time.perf_counter() - began < 3.0
+    assert time.process_time() - began < 3.0
     assert not result.fired
 
 
@@ -719,9 +719,9 @@ def test_text_with_no_spaces_is_cut_not_left_out():
 def test_a_title_of_brackets_is_cleaned_at_once():
     from sealedlore.storage.tavern_lore import clean_title
 
-    began = time.perf_counter()
+    began = time.process_time()
     clean_title("[" * 20_000)
-    assert time.perf_counter() - began < 0.5
+    assert time.process_time() - began < 0.5
     assert clean_title("═══[World]═══") == "World"
 
 
@@ -863,6 +863,6 @@ def test_a_keyword_is_looked_for_before_it_is_made_a_pattern():
         for i in range(3000)
     ]
     text = "A long turn that names keyword77a and little else. " * 20
-    began = time.perf_counter()
+    began = time.process_time()
     named = [e.title for e in lore if keyword_matches(text, e)]
-    assert named == ["77"] and time.perf_counter() - began < 0.5
+    assert named == ["77"] and time.process_time() - began < 0.5

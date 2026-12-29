@@ -417,9 +417,9 @@ def test_importing_a_photo_says_why_nothing_happened(tmp_path, monkeypatch):
 
 
 def seconds(work) -> float:
-    start = time.perf_counter()
+    start = time.process_time()
     work()
-    return time.perf_counter() - start
+    return time.process_time() - start
 
 
 def test_a_greeting_of_one_unclosed_tag_is_read_in_one_pass():

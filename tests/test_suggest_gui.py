@@ -23,6 +23,7 @@ from sealedlore.gui.suggest_menu import CAPTION, CHAT_CAPTION, SuggestMenu  # no
 from sealedlore.models.story import Story  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
 from sealedlore.storage.repository import StoryBundle, save_story_bundle  # noqa: E402
+from tests.conftest import hold_replies  # noqa: E402
 from tests.test_background_queue import _send, _window, wait_for  # noqa: E402
 
 OPTIONS = [
@@ -77,7 +78,7 @@ def test_the_button_is_under_more_and_follows_who_is_played(app, tmp_path: Path,
 
 def test_it_is_off_while_a_job_runs(app, tmp_path: Path, story, cast):
     window = _window(tmp_path, story, cast, ["The door gives.", "{}"])
-    window._provider.delay = 0.02
+    reads = hold_replies(window._provider)
     button = window.composer.suggest_button
     _send(window, "I put my shoulder to the door.")
     assert not button.isEnabled()
@@ -85,6 +86,7 @@ def test_it_is_off_while_a_job_runs(app, tmp_path: Path, story, cast):
     # The reads still have the story: a turn may be written, nothing asked.
     assert window.composer.send_button.isEnabled() and not button.isEnabled()
     assert button.toolTip() == composer_module.SUGGEST_BUSY_TIP
+    reads.set()
     wait_for(app, lambda: not window._busy)
     assert button.isEnabled()
     window.close()

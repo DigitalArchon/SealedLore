@@ -231,10 +231,10 @@ def test_the_changes_dialog_marks_the_right_words_and_quickly(app):
     words = ["the", "farm", "she", "keeps", "trusts", "John", "winter", "and", "a", "road."]
     text = " ".join(random.choice(words) for _ in range(6000))
     added = text[: len(text) // 2] + " A new sentence about the creek." + text[len(text) // 2 :]
-    started = time.perf_counter()
+    started = time.process_time()
     ours, theirs = marked_both(text, added)
     rewritten = marked_both(text, " ".join(random.choice(words) for _ in range(6000)))
-    assert time.perf_counter() - started < 1.0, "quick at 6,000 words"
+    assert time.process_time() - started < 1.0, "quick at 6,000 words"
     assert "".join(p for p, _c in ours) == text and "".join(p for p, _c in theirs) == added
     assert any("creek" in piece for piece, changed in theirs if changed)
     assert not any(changed for _p, changed in ours[:1]), "the shared start is not marked"

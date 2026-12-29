@@ -30,11 +30,13 @@ AT_ONCE = 2.5
 def lookup(monkeypatch) -> Iterator[threading.Event]:
     """A name whose lookup hangs until the event: then it is this computer's."""
     found = threading.Event()
+    found.asked = threading.Event()  # set once a lookup of it has begun
     real = socket.getaddrinfo
 
     def getaddrinfo(host, *args, **kwargs):
         if host not in ("slow.example", b"slow.example"):
             return real(host, *args, **kwargs)
+        found.asked.set()
         found.wait(STUCK)
         return real("127.0.0.1", *args, **kwargs)
 
@@ -61,8 +63,10 @@ def silent() -> Iterator[str]:
         sock.close()
 
 
-def _stopped(ask, stop, after: float = 0.3) -> tuple[object, float]:
-    """What `ask` raised, and how long after `stop` it did."""
+def _stopped(ask, stop, begun: threading.Event | None = None) -> tuple[object, float]:
+    """What `ask` raised, and how long after `stop` it did: pressed once what
+    is to be stopped has `begun`. Pressed after 0.3 s whatever had, it came
+    before a busy machine had made its client, and nothing was ever stopped."""
     raised: list[object] = []
 
     def run() -> None:
@@ -73,7 +77,10 @@ def _stopped(ask, stop, after: float = 0.3) -> tuple[object, float]:
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
-    time.sleep(after)
+    if begun is not None:
+        assert begun.wait(STUCK), "it never began"
+    else:
+        time.sleep(0.3)
     assert thread.is_alive(), f"it was to be connecting still: {raised}"
     began = time.monotonic()
     stop()
@@ -122,7 +129,7 @@ WAYS = (
 
 @pytest.mark.parametrize("way", WAYS)
 def test_a_stop_doesnt_wait_for_a_name_being_looked_up(way, lookup):
-    raised, took = _stopped(*way("https://slow.example"))
+    raised, took = _stopped(*way("https://slow.example"), begun=lookup.asked)
     assert isinstance(raised, StreamCancelled) and took < AT_ONCE
 
 
@@ -156,9 +163,10 @@ def _listening() -> tuple[socket.socket, int]:
 
 def _taken_and_read(listener: socket.socket):
     """What the one connection made to `listener` sends until it is closed, once it
-    has been; raises what kept it from being. Taken as it comes, on a thread: Windows
-    drops one closed before it is taken, as if it had never been made."""
+    has been; raises what kept it from being. Taken as it comes, on a thread, which
+    sets `read.begun` with the first of it."""
     came: list[object] = []
+    begun = threading.Event()
 
     def take() -> None:
         try:
@@ -168,6 +176,7 @@ def _taken_and_read(listener: socket.socket):
                 sent = b""
                 while piece := taken.recv(65536):
                     sent += piece
+                    begun.set()
             came.append(sent)
         except OSError as exc:
             came.append(exc)
@@ -182,6 +191,7 @@ def _taken_and_read(listener: socket.socket):
             raise came[0]
         return came[0]
 
+    read.begun = begun
     return read
 
 
@@ -190,7 +200,7 @@ def test_a_stop_doesnt_wait_for_tls_that_never_ends_and_its_connection_is_closed
     read = _taken_and_read(listener)
     try:
         ask, stop = _by_the_chats_client(f"https://127.0.0.1:{port}")
-        raised, took = _stopped(ask, stop)
+        raised, took = _stopped(ask, stop, begun=read.begun)
         assert isinstance(raised, StreamCancelled) and took < AT_ONCE
         stopped = time.monotonic()
         assert read()  # its hello, then the end of it
@@ -204,7 +214,7 @@ def test_a_connection_that_opens_after_the_stop_is_closed_with_nothing_sent(look
     read = _taken_and_read(listener)
     try:
         ask, stop = _by_the_chats_client(f"https://slow.example:{port}")
-        _raised, took = _stopped(ask, stop)
+        _raised, took = _stopped(ask, stop, begun=lookup.asked)
         assert took < AT_ONCE
         opened = time.monotonic()
         lookup.set()
@@ -218,7 +228,7 @@ def test_the_request_after_a_stopped_one_is_made(lookup):
     """On the same thread: what stood for the stopped one's connection is not the
     next one's."""
     provider = provider_at("https://slow.example")
-    threading.Timer(0.3, provider.cancel).start()
+    threading.Thread(target=lambda: lookup.asked.wait(STUCK) and provider.cancel()).start()
     with pytest.raises(StreamCancelled):
         list(provider.stream(request()))
     listener, port = _listening()

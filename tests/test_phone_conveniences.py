@@ -33,6 +33,7 @@ from sealedlore.models.config import PhoneDevice  # noqa: E402
 from sealedlore.models.node import NARRATOR_SPEAKER_ID  # noqa: E402
 from sealedlore.phone.pairing import token_hash  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
+from tests.conftest import hold_replies  # noqa: E402
 from tests.test_phone_window import MARKER, open_window, wait_for  # noqa: E402
 
 
@@ -86,11 +87,13 @@ def test_a_note_is_refused_as_any_retake_is(app, tmp_path, sockets, story, cast,
     """With a note or without, the desktop's reasons are the phone's: busy, a
     dialog open there, a passage that is no take of anything, one not in the
     story as it stands."""
-    window, phone = open_window(tmp_path, sockets, story, cast, ["The door gives."], delay=0.05)
+    window, phone = open_window(tmp_path, sockets, story, cast, ["The door gives."])
+    passage = hold_replies(window._provider, "The")
     phone.ask("POST", "/api/turn", {"text": "I push.", "speaker": NARRATOR_SPEAKER_ID})
     assert window._busy
     body = {"node_id": "n-unknown", "note": "She refuses."}
     assert phone.ask("POST", "/api/regenerate", body) == (409, {"error": window_phone.BUSY})
+    passage.set()
     wait_for(app, lambda: not window._busy and window._phone.entries)
     passage = window.session.path()[-1]
     sent = len(window._provider.requests)
@@ -284,7 +287,8 @@ def test_a_change_is_refused_with_the_desktops_reason(
     not attested, a passage that can't be changed, a job that didn't start."""
     from PySide6.QtWidgets import QMessageBox
 
-    window, phone = open_window(tmp_path, sockets, story, cast, ["One.", "Two."], delay=0.05)
+    window, phone = open_window(tmp_path, sockets, story, cast, ["One.", "Two."])
+    passage = hold_replies(window._provider, "One")
 
     def refused(node_id: str) -> str:
         status, answer = phone.ask(
@@ -295,6 +299,7 @@ def test_a_change_is_refused_with_the_desktops_reason(
 
     phone.ask("POST", "/api/turn", {"text": "First.", "speaker": NARRATOR_SPEAKER_ID})
     assert window._busy and refused("n-any") == window_phone.BUSY
+    passage.set()
     wait_for(app, lambda: not window._busy and len(window._phone.entries) == 2)
     play(window, phone, "Second.")
     turn, first, _, latest = window.session.path()
@@ -353,9 +358,9 @@ def test_with_a_turn_waiting_to_go_a_change_is_refused(app, tmp_path, sockets, s
         story,
         cast,
         ["The door gives.", "{}", "The hall.", "{}"],
-        delay=0.05,
         reads=True,
     )
+    reads = hold_replies(window._provider)
     body = {"node_id": "n-any", "change": "It is raining."}
     phone.ask("POST", "/api/turn", {"text": "I push.", "speaker": NARRATOR_SPEAKER_ID})
     wait_for(app, lambda: window._background)
@@ -367,6 +372,7 @@ def test_with_a_turn_waiting_to_go_a_change_is_refused(app, tmp_path, sockets, s
         409,
         {"error": window_phone.ALREADY_QUEUED},
     )
+    reads.set()
     wait_for(app, lambda: not window._busy and len(window.session.path()) == 4)
     window.close()
 
@@ -476,8 +482,9 @@ def test_with_nobody_played_or_no_model_to_ask_suggest_is_refused(
     """Each of the desktop's reasons is the phone's, and none opens a dialog
     there."""
     window, phone = open_window(
-        tmp_path, sockets, story, cast, ["The door gives.", json.dumps(OPTIONS)], delay=0.05
+        tmp_path, sockets, story, cast, ["The door gives.", json.dumps(OPTIONS)]
     )
+    passage = hold_replies(window._provider, "The")
 
     def refused() -> str:
         status, answer = phone.ask("POST", "/api/suggest", {"ask": "ask-1f"})
@@ -486,6 +493,7 @@ def test_with_nobody_played_or_no_model_to_ask_suggest_is_refused(
 
     phone.ask("POST", "/api/turn", {"text": "I push.", "speaker": NARRATOR_SPEAKER_ID})
     assert window._busy and refused() == window_phone.BUSY
+    passage.set()
     wait_for(app, lambda: not window._busy and len(window._phone.entries) == 2)
     sent = len(window._provider.requests)
 
@@ -532,9 +540,9 @@ def test_with_a_turn_waiting_to_go_suggest_is_refused(app, tmp_path, sockets, st
         story,
         cast,
         ["The door gives.", "{}", "The hall.", "{}"],
-        delay=0.05,
         reads=True,
     )
+    reads = hold_replies(window._provider)
     phone.ask("POST", "/api/turn", {"text": "I push.", "speaker": NARRATOR_SPEAKER_ID})
     wait_for(app, lambda: window._background)
     # It needs the story, which the reads after a passage have.
@@ -545,6 +553,7 @@ def test_with_a_turn_waiting_to_go_suggest_is_refused(app, tmp_path, sockets, st
         409,
         {"error": window_phone.ALREADY_QUEUED},
     )
+    reads.set()
     wait_for(app, lambda: not window._busy and len(window.session.path()) == 4)
     window.close()
 
