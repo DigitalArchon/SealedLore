@@ -10,6 +10,7 @@ their seal: left as they are."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -74,6 +75,28 @@ def test_a_tee_chats_chapter_is_checked_logged_and_its_failure_said(tmp_path):
     (said,) = session.take_tee_notices()
     assert f"A reply from {MODEL} failed its TEE check" in said
     assert session.take_tee_notices() == [], "said once"
+
+
+def test_a_replys_bytes_are_kept_no_longer_than_its_check(tmp_path):
+    """A TEE reply's own bytes are its text: kept on the session, a memory-only
+    private scene's last reply stayed there after the scene had ended."""
+    from sealedlore.providers import tee_price
+
+    session, provider, tee = tee_chat(tmp_path, ["A."], ["verified"])
+    kept = tee_price.Carried()
+    kept.update(b"A.")
+    real = provider.stream
+
+    def stream(request):
+        for event in real(request):
+            yield replace(event, carried=kept) if isinstance(event, StreamCompleted) else event
+
+    provider.stream = stream
+    say(session, "One")
+    assert tee.checked[0]["carried"] is kept and session._last_completed is None
+    session._last_completed = StreamCompleted(carried=kept)
+    session._release_private()
+    assert session._last_completed is None
 
 
 def test_a_stop_while_a_receipt_is_waited_for_leaves_the_reply_unchecked_at_once(tmp_path):

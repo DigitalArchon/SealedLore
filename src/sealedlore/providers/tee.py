@@ -120,7 +120,11 @@ REBUILT_STREAMS = frozenset({"tee/gemma-4-31b-it"})
 # A usage is read with the rest of its line, so a reply of long lines full of
 # them costs the two multiplied. An honest one is a few megabytes of that, a
 # usage a line; past this many bytes no price is looked for.
-USAGES_MOST_BYTES = 1024 * 1024 * 1024
+USAGES_MOST_BYTES = 64 * 1024 * 1024
+# And what follows a lone usage is hashed again for each price tried. An honest
+# one stands at the reply's end; with more than this after it no price is looked
+# for either, or the search would run far past its seconds.
+AFTER_USAGE_MOST_BYTES = 64 * 1024
 # Named on the model button (a shortfall): the quote binds the key that signs
 # each reply's record, not the receipt keys around it.
 RECEIPT_KEYS_LOOSE = "receipt keys not in the quote"
@@ -196,17 +200,37 @@ _UPSTREAM_LABELS = {
 REATTEST_SECONDS = 15 * 60
 
 
-def _price_put_back(carried: tee_price.Carried | None, signed: str) -> str:
+def _price_put_back(
+    carried: tee_price.Carried | None, signed: str, stop: threading.Event | None = None
+) -> str:
     """The price which, put back in the reply's bytes, makes their hash the one
     `signed`; or tee_price.MORE, when none does, or tee_price.UNTOLD, when that
-    couldn't be told (`check`)."""
+    couldn't be told (`check`): in the time there is for it, or before `stop`."""
     data = carried.data if carried is not None else None
     if data is None:
         return tee_price.UNTOLD
-    longest = max(map(len, data.split(b"\n")))
-    if data.count(b'"usage":{') * longest > USAGES_MOST_BYTES:
+    usage, usages, read = b'"usage":{', 0, 0
+    at = first = data.find(usage)
+    while at >= 0:
+        end = data.find(b"\n", at)
+        usages += 1
+        read += (len(data) if end < 0 else end) - at
+        if read > USAGES_MOST_BYTES:
+            return tee_price.UNTOLD
+        at = data.find(usage, at + len(usage))
+    if usages == 1 and len(data) - first > AFTER_USAGE_MOST_BYTES:
         return tee_price.UNTOLD
-    return tee_price.restored(carried, signed)
+    began = False
+
+    def clock() -> float:
+        """The search's own, looked at once as it begins and then as it goes: once
+        Stop is pressed, its time is up."""
+        nonlocal began
+        up = began and stop is not None and stop.is_set()
+        began = True
+        return time.monotonic() + (tee_price.SEARCH_SECONDS + 1 if up else 0)
+
+    return tee_price.restored(carried, signed, clock=clock)
 
 
 def _canonical(value: Any) -> bytes:
@@ -1591,10 +1615,10 @@ class TeeClient:
     ) -> ReplyCheck:
         """Was this reply the attested enclave's, as received? "verified":
         signed by the attested key, for these exact bytes, its receipt
-        holding; "signed": the same, the bytes not comparable (a stream
-        nano-gpt rebuilds, or none); "failed". Raises ProviderError when the
-        check couldn't be made, the receipt's part of it included (the reply
-        is then "unchecked").
+        holding; "signed": the same, the bytes not comparable (a model whose
+        streams nano-gpt rebuilds, or a reply that wasn't streamed); "failed".
+        Raises ProviderError when the check couldn't be made, any part of it
+        (the reply is then "unchecked").
 
         nano-gpt's record for a reply (Nov 2026: RedPill's signed receipts,
         looked up by the receipt id its headers name, or the reply's id):
@@ -1610,7 +1634,8 @@ class TeeClient:
           else was changed, whatever nano-gpt says of it. Where none does, the
           reply is "failed". Only where not every price could be tried, and
           nano-gpt says it changed the reply (`altered`), can neither be said:
-          "signed";
+          unchecked, and never "signed", or a gateway could have any change
+          read so by saying it made one and making the prices take too long;
         - the receipt, signed (Ed25519) by a key of the attested keyset
           (`_take_keyset`), naming the same two hashes, and that its upstream
           was verified, as nano-gpt now requires;
@@ -1649,11 +1674,12 @@ class TeeClient:
             return ReplyCheck("failed")
         request_hash, _colon, response_hash = text.partition(":")
         compared = bool(body_hash) and self.model.strip().lower() not in REBUILT_STREAMS
+        untold = False
         if compared and f"sha256:{response_hash.lower()}" != body_hash:
-            price = _price_put_back(carried, response_hash)
-            if price == tee_price.MORE or (price == tee_price.UNTOLD and not altered):
+            price = _price_put_back(carried, response_hash, stop)
+            untold = price == tee_price.UNTOLD
+            if price == tee_price.MORE or (untold and not altered):
                 return ReplyCheck("failed")
-            compared = price != tee_price.UNTOLD
         receipt = body.get("receipt")
         # The signature alone says that the attested key signed this text: not
         # when (a relay can hand back an earlier reply, signed as this one is),
@@ -1670,6 +1696,11 @@ class TeeClient:
             raise ProviderError("the reply's receipt can't be read: no attested key signs receipts")
         if not self._receipt_holds(receipt, request_hash, response_hash, sent_at):
             return ReplyCheck("failed")
+        if untold:
+            raise ProviderError(
+                "nano-gpt says it changed the reply after it was signed, and whether it changed "
+                "more than the price at its end couldn't be told"
+            )
         mark = "verified" if compared else "signed"
         if not name_upstream:
             return ReplyCheck(mark)

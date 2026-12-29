@@ -1357,6 +1357,8 @@ class PrivateRuntime:
         mark, upstream = self._tee_check(
             getattr(self, "_last_completed", None), node.meta.model, name=True
         )
+        # Checked: the reply's bytes, text and all, are kept no longer than that.
+        self._last_completed = None
         mark = mark or "unchecked"
         node.meta.tee = self._with_carried(node, mark)
         node.meta.tee_upstream = self._upstream_carried(node, upstream)
@@ -1597,6 +1599,7 @@ class PrivateRuntime:
         # The scene's last prompt is scene text: nothing after the scene may
         # read it (the inspector, Help → Model trouble's "the story's prompt").
         self.last_prompt = None
+        self._last_completed = None
 
     # --- what reaches the disk ----------------------------------------------------------
 

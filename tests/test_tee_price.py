@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -19,7 +21,7 @@ import pytest
 
 from sealedlore.models.config import ModelPrice, ProviderConfig
 from sealedlore.providers import tee, tee_price
-from sealedlore.providers.base import ChatRequest, StreamCompleted
+from sealedlore.providers.base import ChatRequest, ProviderError, StreamCompleted
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from tests.test_tee import SENT, STREAM, receipt_client
 
@@ -264,13 +266,60 @@ def test_a_reply_changed_in_anything_else_fails(altered):
     assert check(signed, came.replace(b"quoted", b"quotes"), altered=altered) == "failed"
 
 
-def test_one_whose_price_could_not_be_looked_for_is_signed_only_if_said_to_be_changed():
+CHANGED = {
+    "a word": lambda came: came.replace(b"quoted", b"quotes"),
+    "a word, and a second usage": lambda came: came.replace(b"quoted", b"quotes").replace(
+        b"data: [DONE]",
+        b'data: {"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\ndata: [DONE]',
+    ),
+    "a word, and a long comment": lambda came: (
+        came.replace(b"quoted", b"quotes") + b": " + b"x" * 100_000 + b"\n\n"
+    ),
+    "a word, and a cached count": lambda came: (
+        came.replace(b"quoted", b"quotes")
+        .replace(b'"prompt_tokens":19', b'"prompt_tokens":90000000')
+        .replace(b'"cached_tokens":0', b'"cached_tokens":7')
+    ),
+}
+
+
+@pytest.mark.parametrize("change", CHANGED)
+def test_no_change_reads_as_signed_however_it_is_made_or_said(change):
+    """A gateway could have any reply it had changed read "signed": by saying it
+    changed it (its header), and seeing that the prices couldn't all be tried."""
+    signed, came = at_its_end()
+    changed = CHANGED[change](came)
+    assert changed != came
+    try:
+        mark = check(signed, changed, altered=True)
+    except ProviderError as exc:
+        mark = f"unchecked: {exc}"
+    assert mark == "failed" or "couldn't be told" in mark, mark
+    assert check(signed, changed, altered=False) == "failed"
+
+
+def test_one_whose_price_could_not_be_looked_for_is_unchecked_if_said_to_be_changed():
     signed, came = in_each((970, 1310, None))
-    assert check(signed, came, altered=True) == "signed"
+    with pytest.raises(ProviderError, match="couldn't be told"):
+        check(signed, came, altered=True)
     assert check(signed, came, altered=False) == "failed"
     kept = carried(came)
     kept.rates = (970, 1310, None)
     assert check(signed, came, altered=True, kept=kept) == "verified"
+
+
+def test_a_receipt_that_doesnt_hold_fails_whatever_is_said_of_the_reply():
+    signed, came = in_each((970, 1310, None))
+    client = receipt_client(stream=signed, model="TEE/glm-5.3", upstream="failed")
+    mark = client.check_reply(
+        "req_9",
+        sent_at=SENT,
+        receipt_id="rcpt-1",
+        body_hash="sha256:" + hashlib.sha256(came).hexdigest(),
+        carried=carried(came),
+        altered=True,
+    )
+    assert mark == "failed"
 
 
 def test_a_model_whose_streams_are_rebuilt_is_named_however_it_is_written():
@@ -284,9 +333,32 @@ def test_a_line_full_of_usages_is_not_read_over_and_over(monkeypatch):
     of copying, on the thread the reply came on, past any Stop."""
     one = b'"usage":{"prompt_tokens":1,"completion_tokens":1},'
     data = b"data: {" + one * 20_000 + b'"a":1}\n\n'
-    monkeypatch.setattr(tee, "USAGES_MOST_BYTES", 10_000_000)
-    monkeypatch.setattr(tee_price, "restored", lambda *_a: pytest.fail("looked for"))
+    monkeypatch.setattr(tee_price, "restored", lambda *_a, **_k: pytest.fail("looked for"))
     assert tee._price_put_back(carried(data), "0" * 64) == tee_price.UNTOLD
+
+
+def test_a_usage_with_much_after_it_has_no_prices_tried(monkeypatch):
+    """All of it is hashed again for each: with 30 MB after it, looking at the
+    clock every 2,048 prices was an hour between looks."""
+    _signed, came = at_its_end()
+    monkeypatch.setattr(tee_price, "restored", lambda *_a, **_k: pytest.fail("looked for"))
+    after = b": " + b"x" * tee.AFTER_USAGE_MOST_BYTES + b"\n\n"
+    assert tee._price_put_back(carried(came + after), "0" * 64) == tee_price.UNTOLD
+
+
+def test_stop_ends_the_search_for_a_price(monkeypatch):
+    _signed, came = at_its_end(sent=90_000, answered=30_000, cached=1000)
+    monkeypatch.setattr(tee_price, "SEARCH_SECONDS", 60)
+    stop = threading.Event()
+    timer = threading.Timer(0.2, stop.set)
+    timer.start()
+    began = time.monotonic()
+    assert tee._price_put_back(carried(came), "0" * 64, stop) == tee_price.UNTOLD
+    assert stop.is_set() and time.monotonic() - began < 10
+    # Pressed before it began, it is still over at its first look at the clock.
+    began = time.monotonic()
+    assert tee._price_put_back(carried(came), "0" * 64, stop) == tee_price.UNTOLD
+    assert time.monotonic() - began < 10
 
 
 def test_a_tee_models_stream_is_kept_for_its_price_and_no_other_is():

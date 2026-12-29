@@ -1715,12 +1715,9 @@ TEE_MARK_TIPS = {
     ),
     "signed": (
         "TEE signed: the attested enclave's key signed this reply's record, but the "
-        "reply's text can't be compared with it (NanoGPT rebuilds this model's replies, or "
-        "changed this one in a way this app couldn't undo in time to tell what else was "
-        "changed), so a change on the way here wouldn't show. As for a verified reply, its receipt "
-        "was read, and the machine running the model is the gateway's word."
-        + _BEFORE_RECEIPTS
-        + _CLEAR
+        "reply's text can't be compared with it (NanoGPT rebuilds this model's replies), so a "
+        "change on the way here wouldn't show. As for a verified reply, its receipt was "
+        "read, and the machine running the model is the gateway's word." + _BEFORE_RECEIPTS + _CLEAR
     ),
     "failed": (
         "This reply doesn't match its record: not signed by the attested key, not the "
@@ -1732,8 +1729,9 @@ TEE_MARK_TIPS = {
         "Not verified: no signed record of this reply could be read (this model's "
         "provider keeps none, as Chutes doesn't, or the check couldn't be reached), or its "
         "record came with no receipt this app could check, which is what says when a reply "
-        "was served. So nothing shows that the enclave attested for this chat or scene "
-        "answered this request. NanoGPT routes each request, and a model may be served "
+        "was served, or NanoGPT says it changed the reply and this app couldn't tell in a few "
+        "seconds what was changed. So nothing shows that the enclave attested for this chat "
+        "or scene answered this request. NanoGPT routes each request, and a model may be served "
         "elsewhere when its provider is busy." + _CLEAR
     ),
     "encrypted": (

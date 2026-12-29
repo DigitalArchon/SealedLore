@@ -3236,6 +3236,8 @@ class StorySession(
                 # A story whose every model is end-to-end encrypted: its
                 # passage was opened with the attested key, and marked so.
                 self._check_tee(self.last_result.node)
+        if span is None:
+            self._last_completed = None  # read above, and by nothing after
         # A model caught reasoning though asked for nothing: said at once, and
         # kept under the passage, so the slow start reads as the model's.
         written = self.last_result.node if self.last_result is not None else None
