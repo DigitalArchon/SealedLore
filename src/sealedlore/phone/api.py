@@ -487,7 +487,9 @@ class Api:
     def _take(self, request: Request, *, device: str) -> Response:
         body = _object(request)
         step = body.get("step")
-        if step not in (-1, 1) or isinstance(step, bool):
+        # A whole number and nothing that equals one: 1.0 and True are 1 to
+        # `in`, and a float went on to index the takes (a 500).
+        if type(step) is not int or step not in (-1, 1):
             raise HttpError(400, "step is -1 or 1")
         self.backend.switch_take(_node_id(body) or "", step)
         return json_response(200, {"switched": True})

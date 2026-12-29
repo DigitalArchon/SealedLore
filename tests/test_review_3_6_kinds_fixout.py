@@ -293,3 +293,25 @@ def test_every_state_the_page_takes_in_goes_through_the_scene_s_check():
         "takeState(data)" in events[events.index('case "state"') : events.index('case "changed"')]
     )
     assert "takeState(answer.data)" in _function(script, "refreshAll")
+
+
+# --- what a paired phone may send ----------------------------------------------------------
+
+
+def test_a_step_between_takes_is_a_whole_minus_one_or_one():
+    """`{"step": -1.0}` passed the check for -1 or 1 and reached the story as
+    a float: an Internal Server Error for the phone and a traceback on the
+    desktop, where every other wrong value is refused in words."""
+    from tests.test_phone_api import answer, make
+
+    api, backend = make()
+    for step in (1.0, -1.0, True, False, "1", None, [1], {"step": 1}, 2, 0, 10**30, 1e300):
+        status, body = answer(api, "POST", "/api/take", {"node_id": "n1", "step": step})
+        assert (status, body) == (400, {"error": "step is -1 or 1"}), step
+    # As a phone could write it, never as json.dumps would.
+    raw = b'{"node_id": "n1", "step": 1e0, "story": "shared"}'
+    assert answer(api, "POST", "/api/take", raw)[0] == 400
+    assert not [call for call in backend.calls if call[0] == "take"]
+    for step in (1, -1):  # a guard
+        assert answer(api, "POST", "/api/take", {"node_id": "n1", "step": step})[0] == 200
+        assert backend.calls[-1] == ("take", "n1", step) and type(backend.calls[-1][2]) is int
