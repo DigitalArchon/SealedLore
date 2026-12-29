@@ -386,12 +386,14 @@ rebuild: see [Checking the compiled Python](docs/building.md#checking-the-compil
 
 ### Linux: from source
 
-Python 3.11 or newer, git, Python's venv support and, on an X11 desktop, the
+Python 3.11 to 3.14, git, Python's venv support and, on an X11 desktop, the
 X11 libraries Qt needs. Install them first:
 
 - **Debian, Ubuntu, Mint:**
   `sudo apt install git python3-venv libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-xkb1`
-- **Fedora:** `sudo dnf install git xcb-util-cursor`
+- **Fedora:** `sudo dnf install git xcb-util-cursor`; on Fedora 45, whose own
+  Python is 3.15, `sudo dnf install git xcb-util-cursor python3.14`, and
+  `python3.14 -m venv .venv` in place of the second line below
 - **Arch, CachyOS, Manjaro:** `sudo pacman -S git python xcb-util-cursor`
 
 Then:

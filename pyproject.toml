@@ -11,7 +11,9 @@ readme = "README.md"
 # agreement (README, "Licence").
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+# 3.15: PySide6 below 6.12 (see dependencies) and onnxruntime 1.31 have no build
+# for it. Said here, pip names the reason rather than a missing PySide6.
+requires-python = ">=3.11,<3.15"
 authors = [{ name = "Digital Archon" }]
 keywords = ["fiction", "roleplay", "llm", "writing", "qt"]
 classifiers = [
@@ -25,6 +27,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Games/Entertainment :: Role-Playing",
 ]
 dependencies = [

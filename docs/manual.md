@@ -179,7 +179,7 @@ To check a download is what it claims to be, or to build one yourself, see
 
 ### Linux: from source
 
-You need Python 3.11 or newer, git, Python's venv support and, on an X11
+You need Python 3.11 to 3.14, git, Python's venv support and, on an X11
 desktop, the X11 libraries Qt draws its windows with. Install them first
 ([System packages](#system-packages) says what each is for):
 
@@ -189,8 +189,15 @@ desktop, the X11 libraries Qt draws its windows with. Install them first
   sudo apt install git python3-venv libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-xkb1
   ```
 
-- **Fedora:** `sudo dnf install git xcb-util-cursor`
+- **Fedora:** `sudo dnf install git xcb-util-cursor`; on Fedora 45 or later,
+  `sudo dnf install git xcb-util-cursor python3.14`
 - **Arch, CachyOS, Manjaro:** `sudo pacman -S git python xcb-util-cursor`
+
+A system whose own Python is 3.15 or later (`python3 --version` says; Fedora
+45 is one) needs an older one beside it: Qt and ONNX Runtime, at the versions
+SealedLore uses, have no build for 3.15 yet. Fedora has `python3.14` as a
+package; write `python3.14 -m venv .venv` for the second line below, and the
+rest is the same.
 
 Then:
 
