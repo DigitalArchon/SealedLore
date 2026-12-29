@@ -503,12 +503,20 @@ class PrivateWindow:
             if not isinstance(sealed, (SealedEhbpProvider, ChutesE2EEProvider)):
                 return  # a test's stand-in
 
+            # On a client of its own, what it proves shared with the scene's: a
+            # Stop pressed for a turn meanwhile isn't this check's, and was
+            # said as an enclave that couldn't be attested.
+            checking = sealed.detached()
+
             def attest():
                 # Tinfoil's router is the enclave whatever the model, so a
                 # model its service no longer offers would attest: ask its
                 # list first. Chutes attests the model's own instances.
-                sealed.check_offered(settings.model)
-                return sealed.attest(settings.model)
+                try:
+                    checking.check_offered(settings.model)
+                    return checking.attest(settings.model)
+                finally:
+                    checking.close()
         else:
             # A key saved for another place than this address goes nowhere:
             # the attestation refuses, saying why (`ProviderConfig.sendable`).
