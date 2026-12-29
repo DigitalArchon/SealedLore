@@ -1992,19 +1992,20 @@ class StorySession(
             self._attach(user_node, parent=full[-1] if full else None)
             yield from self._private_turn(turn, user_node)
             return
-        pending, self.pending_branch = self.pending_branch, None
-        if pending is not None and pending[0] == (history[-1].id if history else None):
-            user_node.meta.branch_name = pending[1]
-        if self.story.chat and not history:
-            # A chat's first message usually sets it up: kept in full unless
-            # the author says otherwise.
-            user_node.meta.keep_full = True
         # Under the last message the author sees, not the last a model reads:
         # an ended private scene's (its summary deleted) is the story's to
         # read, and attached before it, the turn took the scene off the page.
         # No model is sent it either way (`path()`).
         shown = self.full_path()
-        self._attach(user_node, parent=shown[-1] if shown else None)
+        under = shown[-1] if shown else None
+        pending, self.pending_branch = self.pending_branch, None
+        if pending is not None and pending[0] == (under.id if under else None):
+            user_node.meta.branch_name = pending[1]
+        if self.story.chat and not history:
+            # A chat's first message usually sets it up: kept in full unless
+            # the author says otherwise.
+            user_node.meta.keep_full = True
+        self._attach(user_node, parent=under)
         turn = replace(turn, turn_node_id=user_node.id)
 
         turn = yield from self.direct_turn(turn, user_node, history)

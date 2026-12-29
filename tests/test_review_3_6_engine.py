@@ -202,3 +202,29 @@ def test_the_picture_writer_gets_no_lore_of_a_turn_that_is_no_longer_there(
     else:
         well.enabled = False
     assert "SOMETHING-LIVES-IN-IT" not in asked_for_a_picture(session, provider)
+
+
+# --- after a private scene that left no summary (findings 7 and 8) ---------------------
+
+
+def a_scene_apart(session: StorySession, keep: str) -> None:
+    """A private scene of one turn, ended with nothing carried over but
+    itself: its messages stay on the page, and no other model is sent them."""
+    session.enter_private(keep=keep, provider=MockChatProvider(["Whispers."]), model="m-private")
+    say(session, "I whisper through the gate.")
+    list(session.close_private(""))
+
+
+@pytest.mark.parametrize("keep", ["memory", "disk"])
+def test_a_branch_begun_right_after_a_private_scene_keeps_its_name(tmp_path: Path, keep: str):
+    session, _, _ = gate(tmp_path)
+    say(session, "I wait.")
+    a_scene_apart(session, keep)
+    say(session, "I walk on.")
+    first = session.full_path()[-2]
+    list(session.rewrite_from(first.id, "I turn back.", name="The way back"))
+    assert [branch.name for branch in session.branch_list()] == ["Main", "The way back"]
+
+    session.delete_from(session.full_path()[-2].id, take_back=True)
+    say(session, "I turn back at once.")
+    assert [branch.name for branch in session.branch_list()] == ["Main", "The way back"]
