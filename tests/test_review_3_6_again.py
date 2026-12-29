@@ -26,10 +26,12 @@ from sealedlore.storage.repository import (
     copy_config,
     copy_story,
     delete_story,
+    keep_refilled,
     load_config,
     load_config_or_recover,
     load_story_bundle,
     read_api_log,
+    refill_keys,
     save_config,
     save_story_bundle,
 )
@@ -456,6 +458,90 @@ def test_a_save_whose_job_was_let_go_of_takes_no_key_out_of_the_keychain(
     keychain.forget()
     after = load_config(tmp_path)
     assert {p.name: p.api_key for p in after.providers} == {"a": "kA", "b": "kB"}
+
+
+def edited(config: Config, place: str, key: str) -> Config:
+    """The first endpoint's address and key changed, in Settings."""
+    after = copy_config(config)
+    after.providers[0].base_url, after.providers[0].api_key = f"{place}/v1", key
+    rebind_keys(config, after)
+    return after
+
+
+def test_a_key_the_keychain_took_late_is_never_sent_for_the_one_before_it(
+    tmp_path, monkeypatch, memory_keychain
+):
+    """It didn't answer in time and was given up on, and took the new key all the
+    same; the author then put the old address and key back."""
+    save_config(Config(providers=[endpoint("a", A, "kA")]), tmp_path)
+    keychain.forget()
+    config = edited(load_config(tmp_path), B, "kB")
+    real = keychain._set
+
+    def late(*args) -> None:
+        real(*args)
+        raise keychain.NotAnswering()
+
+    with monkeypatch.context() as slow:
+        slow.setattr(keychain, "_set", late)
+        for _again in range(2):
+            keychain.try_again()
+            save_config(config, tmp_path)
+    keychain.try_again()
+    save_config(edited(config, A, "kA"), tmp_path)
+    keychain.forget()
+    (after,) = load_config(tmp_path).providers
+    assert (after.base_url, after.sendable().api_key) == (f"{A}/v1", "kA")
+
+
+@pytest.mark.parametrize("emptied", [False, True])
+def test_unlocking_never_takes_a_key_typed_meanwhile_for_the_one_it_read(
+    tmp_path, monkeypatch, memory_keychain, emptied: bool
+):
+    save_config(Config(providers=[endpoint("a", A, "kA")]), tmp_path)
+    keychain.forget()
+
+    def locked(*_args) -> None:
+        raise keychain.Locked()
+
+    with monkeypatch.context() as closed:
+        closed.setattr(keychain, "_get", locked)
+        closed.setattr(keychain, "_set", locked)
+        config = load_config(tmp_path)
+        if not emptied:
+            config = edited(config, B, "kB")
+            _full(closed)
+            with pytest.raises(OSError):
+                save_config(config, tmp_path)
+    read, _note = refill_keys(copy_config(config), tmp_path)
+    if emptied:  # typed after the keychain was read, and taken out again
+        assert config.providers[0].api_key == ""
+        config.providers[0].api_key = "typed"
+        keep_refilled(config, read, tmp_path)
+        config.providers[0].api_key = ""
+    else:
+        keep_refilled(config, read, tmp_path)
+    keychain.try_again()
+    save_config(config, tmp_path)
+    keychain.forget()
+    (after,) = load_config(tmp_path).providers
+    wanted = (f"{A}/v1", "") if emptied else (f"{B}/v1", "kB")
+    assert (after.base_url, after.sendable().api_key) == wanted
+
+
+def test_unlocking_brings_back_nothing_the_author_took_out(tmp_path, monkeypatch, memory_keychain):
+    given = ProviderConfig(name="a", base_url="https://farm:hay@a.example.org/v1", api_key="kA")
+    save_config(Config(providers=[given]), tmp_path)
+    keychain.forget()
+    config = load_config(tmp_path)
+    config = edited(config, A, "")
+    with monkeypatch.context() as full:
+        _full(full)
+        with pytest.raises(OSError):
+            save_config(config, tmp_path)
+    read, _note = refill_keys(copy_config(config), tmp_path)
+    assert keep_refilled(config, read, tmp_path) == []
+    assert (config.providers[0].base_url, config.providers[0].api_key) == (f"{A}/v1", "")
 
 
 def test_a_save_that_changes_no_key_asks_the_keychain_and_reads_the_disk_for_nothing(

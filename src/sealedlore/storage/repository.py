@@ -608,7 +608,7 @@ def keep_refilled(config: Config, refilled: Config, root: Path | None) -> list[s
         if not holder.api_key:
             holder.api_key = value
             filled.append(slot)
-        keychain.now_in_use(slot, root, value)
+        keychain.now_in_use(slot, root)
     addresses = dict(keychain.address_slots(refilled))
     for slot, holder in keychain.address_slots(config):
         stored = addresses[slot].base_url if slot in addresses else ""
@@ -617,7 +617,7 @@ def keep_refilled(config: Config, refilled: Config, root: Path | None) -> list[s
         if stored != holder.base_url and without_password(stored) == holder.base_url:
             holder.base_url = stored
             filled.append(slot)
-        keychain.now_in_use(slot, root, stored)
+        keychain.now_in_use(slot, root)
     bind_unbound_keys(config)
     return filled
 
@@ -661,6 +661,8 @@ def _fill_api_keys(config: Config, root: Path | None, *, in_use: bool) -> str | 
     for slot, holder in keychain.slots(config):
         if slot not in config.keychain_slots or holder.api_key:
             continue
+        if not in_use and keychain.known(slot, root):
+            continue  # read already, and emptied by the author since
         value = keychain.read(slot, root, in_use=in_use)
         if value is None:
             missing.append(slot)
@@ -699,6 +701,8 @@ def _fill_addresses(config: Config, root: Path | None, *, in_use: bool) -> str |
             continue
         if address_unread(written):
             continue  # nothing to hold it to: left there, for the address entered again
+        if not in_use and keychain.known(slot, root):
+            continue  # read already, and the password taken out by the author since
         stored = keychain.read(slot, root, in_use=in_use)  # KeychainError: as for a key
         if stored is None:
             lost.append(slot.removeprefix(keychain.ADDRESS))

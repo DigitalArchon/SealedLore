@@ -245,6 +245,8 @@ last_problem: str | None = None
 # when it is known (the author emptied the field), never when it couldn't
 # be read.
 _known: dict[str, str] = {}
+# What was read from it and isn't in the config in use yet (`now_in_use`).
+_only_read: dict[str, str] = {}
 # What this process asked the keychain for and was told it hasn't got.
 _absent: set[str] = set()
 _lock = threading.Lock()
@@ -601,17 +603,21 @@ def read(slot: str, root: Path | None, *, in_use: bool = True) -> str | None:
         if value is None:
             _absent.add(name)
         else:
-            if in_use:
-                _known[name] = value
+            (_known if in_use else _only_read)[name] = value
             _absent.discard(name)
     return value
 
 
-def now_in_use(slot: str, root: Path | None, value: str) -> None:
+def now_in_use(slot: str, root: Path | None) -> None:
     """What was read with `in_use` off is in the config in use now, or was
-    changed there by the author meanwhile."""
+    changed there by the author meanwhile. Nothing for a slot that wasn't read:
+    a key typed before was once taken for what the keychain had, so it was
+    never written there, and the file left it to the old one."""
     with _lock:
-        _known.setdefault(_entry(slot, root), value)
+        name = _entry(slot, root)
+        value = _only_read.pop(name, None)
+        if value is not None:
+            _known.setdefault(name, value)
 
 
 def write(slot: str, root: Path | None, value: str, *, other: bool | None = None) -> None:
@@ -633,6 +639,10 @@ def write(slot: str, root: Path | None, value: str, *, other: bool | None = None
         why = str(exc) or type(exc).__name__
         with _lock:
             _refused[name] = (value, why)
+            # It may be there all the same: a call given up on is still made.
+            # What was known to be there went to the settings' old address,
+            # with the key that had taken its place.
+            _known.pop(name, None)
         if isinstance(exc, KeychainError):
             raise
         raise KeychainError(why) from exc
@@ -640,6 +650,7 @@ def write(slot: str, root: Path | None, value: str, *, other: bool | None = None
         _known[name] = value
         _absent.discard(name)
         _refused.pop(name, None)
+        _only_read.pop(name, None)
 
 
 def remove(slot: str, root: Path | None, *, other: bool | None = None) -> None:
@@ -648,6 +659,7 @@ def remove(slot: str, root: Path | None, *, other: bool | None = None) -> None:
     with _lock:
         _known.pop(name, None)
         _refused.pop(name, None)
+        _only_read.pop(name, None)
     unlock = _users_own.get()
     try:
         _ask(lambda: _delete(name, unlock))
@@ -667,6 +679,7 @@ def forget() -> None:
     _aside.clear()
     with _lock:
         _known.clear()
+        _only_read.clear()
         _absent.clear()
         _refused.clear()
 
