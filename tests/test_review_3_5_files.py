@@ -108,7 +108,8 @@ def test_a_field_with_a_run_of_spaces_is_read_at_once(field):
 
 
 _OLD_HEADING = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
-_OLD_FIELD = re.compile(r"^\s*[-*]\s+([A-Za-z][A-Za-z _-]*?)\s*:\s*(.*)$")
+# (With digits, which a fact's name may have since the review of 3.6.)
+_OLD_FIELD = re.compile(r"^\s*[-*]\s+([A-Za-z][A-Za-z0-9 _-]*?)\s*:\s*(.*)$")
 _OLD_HAPPENED = re.compile(
     r"(.+?)\s+(has not happened|hasn['’]t happened|not happened|has happened|happened)",
     re.IGNORECASE,

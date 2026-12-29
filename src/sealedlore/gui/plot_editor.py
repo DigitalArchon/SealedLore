@@ -93,7 +93,7 @@ from sealedlore.engine.plot_file import (
     read_plot_document,
     render_plot_markdown,
 )
-from sealedlore.engine.plot_md import PLOT_SUFFIX, start_overview
+from sealedlore.engine.plot_md import PLOT_FILE_MOST, PLOT_SUFFIX, start_overview
 from sealedlore.engine.story_plot import PictureReader, document_from_story
 from sealedlore.gui import file_dialogs, theme, user_files
 from sealedlore.gui.guides import (
@@ -1286,7 +1286,8 @@ class PlotEditorWindow(QMainWindow):
     def open_path(self, path: Path) -> bool:
         try:
             # Off this thread when it is on a network share (gui/user_files.py).
-            text = user_files.read_bytes(path, parent=self).decode("utf-8")
+            data = user_files.read_bytes(path, limit=PLOT_FILE_MOST, parent=self)
+            text = data.decode("utf-8")
         except user_files.Cancelled:
             return False
         except (OSError, UnicodeDecodeError) as exc:

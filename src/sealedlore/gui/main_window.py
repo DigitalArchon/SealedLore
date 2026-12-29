@@ -45,7 +45,12 @@ from sealedlore.engine.chronicle import format_clock
 from sealedlore.engine.export import markdown_user_name, render_markdown
 from sealedlore.engine.model_tuning import sent_differently
 from sealedlore.engine.model_tuning import summary as tuning_summary
-from sealedlore.engine.plot_md import PLOT_SUFFIX, ParsedPlotFile, parse_plot_markdown
+from sealedlore.engine.plot_md import (
+    PLOT_FILE_MOST,
+    PLOT_SUFFIX,
+    ParsedPlotFile,
+    parse_plot_markdown,
+)
 from sealedlore.engine.prompt import TurnRequest, as_shown
 from sealedlore.engine.prompt_edits import texts_in_force
 from sealedlore.engine.reasoning import config_params, config_reasoning
@@ -1822,7 +1827,8 @@ class MainWindow(
         """
         try:
             # Off the window's thread when it is on a network share.
-            text = user_files.read_bytes(path, parent=self).decode("utf-8")
+            data = user_files.read_bytes(path, limit=PLOT_FILE_MOST, parent=self)
+            text = data.decode("utf-8")
         except user_files.Cancelled:
             return None
         except (OSError, UnicodeDecodeError) as exc:

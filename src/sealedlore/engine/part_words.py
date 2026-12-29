@@ -447,7 +447,10 @@ def _role(word: str, after: str, gender: str) -> str:
 
 
 def _inside_braces(text: str, start: int) -> bool:
-    return text.rfind("{", 0, start) > text.rfind("}", 0, start)
+    """Whether a brace opened before `start`, within what a placeholder may
+    hold, is still open."""
+    before = max(0, start - 120)
+    return text.rfind("{", before, start) > text.rfind("}", before, start)
 
 
 def mark(
@@ -468,20 +471,22 @@ def mark(
     shared = words_of_names(others)
     shared |= {name.strip().casefold() for o in others for name in (o.name, *o.aliases)}
     keys = [key for key in keys_of(card) if key == whole or key.casefold() not in shared]
-    taken = [
-        found.span()
-        for other in others
-        if any(re.search(rf"(?<!\w){re.escape(key)}(?!\w)", other.name) for key in keys)
-        and other.name.strip() != whole
-        for found in re.finditer(rf"(?<!\w){re.escape(other.name.strip())}(?!\w)", text)
-    ]
+    # Which letters are marked, or another's.
+    taken = bytearray(len(text))
+    for other in others:
+        name = other.name.strip()
+        if name != whole and any(
+            key in name and re.search(rf"(?<!\w){re.escape(key)}(?!\w)", name) for key in keys
+        ):
+            for found in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+                taken[found.start() : found.end()] = b"\1" * (found.end() - found.start())
     for key in keys:
         pattern = re.compile(rf"(?<![\w{{]){re.escape(key)}(?![\w}}])")
         for found in pattern.finditer(text):
             start, end = found.span()
-            if _inside_braces(text, start) or any(a < end and start < b for a, b in taken):
+            if any(taken[start:end]) or _inside_braces(text, start):
                 continue
-            taken.append((start, end))
+            taken[start:end] = b"\1" * (end - start)
             marks.append(Mark(start, end, found.group(0), "{" + key + "}", True))
     if gender in WORDS:
         short = (_name_parts(whole) or [whole])[0]
@@ -685,20 +690,29 @@ def convert(
     return made
 
 
-def placeholder_problems(text: str, characters: Sequence[Character]) -> list[str]:
-    """What is wrong with the placeholders in `text`, in words: one naming
-    nobody among `characters` or two of them, or a pronoun role that isn't
-    one."""
-    if not text or ("{" not in text and "}" not in text):
-        return []
-    keys: dict[str, list[str]] = {}
+def part_keys(characters: Sequence[Character]) -> dict[str, list[Character]]:
+    """Whose each name a placeholder may hold is (casefolded): two of them,
+    for one they share."""
+    keys: dict[str, list[Character]] = {}
     for card in characters:
         for key in {key.casefold() for key in keys_of(card)}:
-            keys.setdefault(key, []).append(card.name.strip())
+            keys.setdefault(key, []).append(card)
+    return keys
+
+
+def placeholder_problems(
+    text: str, characters: Sequence[Character] | dict[str, list[Character]]
+) -> list[str]:
+    """What is wrong with the placeholders in `text`, in words: one naming
+    nobody among `characters` (or their `part_keys`) or two of them, or a
+    pronoun role that isn't one."""
+    if not text or ("{" not in text and "}" not in text):
+        return []
+    keys = characters if isinstance(characters, dict) else part_keys(characters)
     problems = []
     for found in PLACEHOLDER.finditer(text):
         key, role = found.group(1).strip(), found.group(2)
-        names = keys.get(key.casefold(), [])
+        names = [card.name.strip() for card in keys.get(key.casefold(), [])]
         if not names:
             problems.append(f"{found.group(0)} names nobody in the plot")
         elif len(names) > 1 and key.casefold() not in {name.casefold() for name in names}:
@@ -716,18 +730,29 @@ def placeholder_problems(text: str, characters: Sequence[Character]) -> list[str
     return problems
 
 
-def left_plain(text: str, characters: Sequence[Character]) -> list[str]:
+def parts_held(text: str, keys: dict[str, list[Character]]) -> list[Character]:
+    """Whose name `text` has a placeholder for, by their `part_keys`."""
+    found: dict[str, Character] = {}
+    for match in PLACEHOLDER.finditer(text) if "{" in text else ():
+        key = match.group(1).strip().casefold()
+        if match.group(2) is None and (cards := keys.get(key)):
+            # A whole name is decisive; else as `by_key` has it, the last.
+            whole = [card for card in cards if card.name.strip().casefold() == key]
+            card = (whole or cards)[-1]
+            found[card.id] = card
+    return list(found.values())
+
+
+def left_plain(text: str, named: Sequence[Character], characters: Sequence[Character]) -> list[str]:
     """Names written plainly in a text that has a placeholder for that same
-    person's name, in words: a swap leaves them (`parts_named`)."""
-    if "{" not in text:
-        return []
-    named = parts_named(text, [Player(card, card.name, None) for card in characters])
+    person's name (`named`, by `parts_held`), in words: a swap leaves them
+    (`parts_named`)."""
     return [
         f"“{plain[0].old}” is also written plainly in this text, which has a placeholder for "
         "their name: when someone else plays the part, only the placeholders change. Make it "
         "one too if it means them"
-        for card in characters
-        if card.id in named and (plain := mark(text, card, None, characters))
+        for card in named
+        if (plain := mark(text, card, None, characters))
     ]
 
 

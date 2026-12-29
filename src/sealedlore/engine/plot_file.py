@@ -27,6 +27,7 @@ from sealedlore.engine.plot_md import (
     _SECTIONS,
     _VARIANT_FIELDS,
     PICTURE_LABELS,
+    PLOT_FILE_MOST,
     PlotProblem,
     _Block,
     _comments,
@@ -393,6 +394,10 @@ class _Reader:
             comment.strip() for comment in _comments(text.replace("\r\n", "\n"))
         )
         self.document = PlotDocument(notes=self.notes)
+        # Who, where and what a condition may name, once each is read.
+        self.people: dict[str, str] | None = None
+        self.places: dict[str, str] = {}
+        self.titles: dict[str, tuple[int, str]] = {}
         self.lines = self.parser.text.split("\n")
 
     def problem(self, line: int, message: str) -> None:
@@ -498,36 +503,33 @@ class _Reader:
         return facts
 
     def _condition(self, clause: str) -> ConditionDoc:
-        document = self.document
-        names = [c.name for c in document.characters if c.name.strip()]
-        names += [alias for c in document.characters for alias in c.aliases]
-        found = read_clause(clause, names)
+        if self.people is None:
+            self.people = {}
+            for character in self.document.characters:
+                for name in (character.name, *character.aliases):
+                    if name.strip():
+                        self.people.setdefault(_norm(name), character.name)
+            for place in self.document.places:
+                self.places.setdefault(_norm(place.name), place.name)
+            for index, event in enumerate(self.document.events):
+                for key in (_norm(event.title), f"\n{_slug(event.title)}"):
+                    self.titles.setdefault(key, (index, event.title))
+        found = read_clause(clause, self.people)
         if found is None:
             return ConditionDoc(kind="text", text=clause)
         if found.kind in ("at", "visited"):
-            place = next(
-                (p.name for p in document.places if _norm(p.name) == _norm(found.reference)),
-                found.reference,
-            )
-            who = next(
-                (
-                    c.name
-                    for c in document.characters
-                    if found.who and _norm(found.who) in (_norm(c.name), *map(_norm, c.aliases))
-                ),
-                found.who,
-            )
+            place = self.places.get(_norm(found.reference), found.reference)
+            who = self.people.get(found.who, found.who)
             return ConditionDoc(kind=found.kind, negated=found.negated, place=place, who=who)
         if found.kind == "happened":
-            title = next(
+            title = min(
                 (
-                    e.title
-                    for e in document.events
-                    if _norm(e.title) == _norm(found.reference)
-                    or _slug(e.title) == _slug(found.reference)
+                    self.titles[key]
+                    for key in (_norm(found.reference), f"\n{_slug(found.reference)}")
+                    if key in self.titles
                 ),
-                found.reference,
-            )
+                default=(0, found.reference),
+            )[1]
             return ConditionDoc(kind="happened", negated=found.negated, event=title)
         return ConditionDoc(
             kind="fact", negated=found.negated, fact=found.reference, value=found.value
@@ -632,7 +634,7 @@ class _Reader:
                     + "; it was left out, with everything under it.",
                 )
                 continue
-            sections[name] = block
+            sections[name] = parser.held(name, block)
 
         if "world" in sections:
             document.world = sections["world"].text()
@@ -785,6 +787,15 @@ def check_plot_document(document: PlotDocument) -> tuple[RenderedPlot, list[DocP
     problems = _document_problems(document)
     parsed = parse_plot_markdown(rendered.text, fallback_title=document.title or "Untitled")
     rendered.scenario = parsed.scenario
+    size = len(rendered.text.encode("utf-8", "replace"))
+    if size > PLOT_FILE_MOST:
+        problems.append(
+            DocProblem(
+                None,
+                f"As a file this is {size / 2**20:.1f} MB, and SealedLore opens plot files up to "
+                f"{PLOT_FILE_MOST // 2**20} MB.",
+            )
+        )
     for problem in parsed.problems:
         problems.append(DocProblem(rendered.owner(problem.line), problem.message, problem.error))
     errors = [p for p in problems if p.error]

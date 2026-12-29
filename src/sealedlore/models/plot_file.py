@@ -43,7 +43,7 @@ ReferenceKind = Literal["fact", "place", "event", "character"]
 # An Opening's `location: one of A, B or C`: the player chooses where the
 # story begins, of those places (engine/plot_md.py reads it).
 _ONE_OF = re.compile(r"^\s*one\s+of\b\s*:?\s*(.*)$", re.IGNORECASE | re.DOTALL)
-_CHOICE_BREAK = re.compile(r"\s*,\s*(?:or\s+)?|\s+or\s+", re.IGNORECASE)
+_CHOICE_BREAK = re.compile(r",|(?<=[\s,])or(?=\s)", re.IGNORECASE)
 
 
 def start_choice(location: str) -> list[str] | None:

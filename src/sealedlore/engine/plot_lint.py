@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 from sealedlore.engine.chronicle import introduced
 from sealedlore.engine.director import direction_text
-from sealedlore.engine.validators import TITLES, mentions
+from sealedlore.engine.validators import TITLES, mentions, name_forms, name_pattern
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.plot import Condition, EventDef, Plot
@@ -226,22 +226,59 @@ _GENDERED = re.compile(r"\b(?:she|her|hers|herself|he|him|his|himself)\b", re.IG
 _SENTENCE_END = re.compile(r"(?<=[.!?…])[\"”’)]*\s+")
 
 
+class NamedIn:
+    """Which of some people a text names, as `mentions` says of each, found by
+    the text's own words: with a big world and many characters, looking for
+    each of them in every sentence took a second at every pause in typing in
+    the plot editor. `looks` counts what was looked at."""
+
+    def __init__(self, people: Sequence[Character]) -> None:
+        self.people = people
+        self.looks = 0
+        # Each form by its first word: whose, and its pattern (None for a
+        # form that is that one word), made when it is first looked for.
+        self.forms: dict[str, list[tuple[int, str | None]]] = {}
+        self.patterns: dict[str, re.Pattern[str]] = {}
+        for index, person in enumerate(people):
+            for form in name_forms(person):
+                word = re.search(r"\w+", form)
+                if word is not None:
+                    pattern = None if word.group(0) == form else name_pattern(form)
+                    self.forms.setdefault(word.group(0).lower(), []).append((index, pattern))
+
+    def named(self, text: str) -> list[Character]:
+        found: set[int] = set()
+        for word in {word.lower() for word in re.findall(r"\w+", text)} & self.forms.keys():
+            for index, pattern in self.forms[word]:
+                self.looks += 1
+                if index in found:
+                    continue
+                if pattern is not None and pattern not in self.patterns:
+                    self.patterns[pattern] = re.compile(pattern, re.IGNORECASE)
+                if pattern is None or self.patterns[pattern].search(text):
+                    found.add(index)
+        return [self.people[index] for index in sorted(found)]
+
+
 def gendered_near(
-    text: str, people: Sequence[Character], others: Sequence[Character] = ()
+    text: str, people: NamedIn, others: NamedIn, most: int = 1_000_000
 ) -> list[tuple[str, str, str]]:
     """Each sentence of `text` with a he or she in it that names one of
     `people` (the parts a player may swap), or follows a sentence that does:
     (their names, "John or Jane", the word, the sentence). Where either sentence also names
     one of `others` (the characters nobody swaps), the word is most likely
-    theirs, and nothing is found. What is found is said as a "may"."""
+    theirs, and nothing is found. What is found is said as a "may". No more is
+    looked at once `most` names have been."""
     found = []
     before = ""
     for sentence in _SENTENCE_END.split(text):
         word = _GENDERED.search(sentence)
+        if people.looks + others.looks > most:
+            break
         if word is not None:
             near = f"{before} {sentence}"
-            named = [p.name for p in people if mentions(near, p)]
-            if named and not any(mentions(near, other) for other in others):
+            named = [person.name for person in people.named(near)]
+            if named and not others.named(near):
                 found.append((" or ".join(named), word.group(0), " ".join(sentence.split())))
         before = sentence
     return found

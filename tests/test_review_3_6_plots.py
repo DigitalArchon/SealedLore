@@ -799,3 +799,135 @@ def test_a_line_among_the_facts_that_is_none_is_said_on_import():
     noted = [p for p in parse_plot_markdown(text).problems if "Not a fact" in p.message]
     lines = text.split("\n")
     assert [lines[p.line - 1] for p in noted] == ["- 2nd door: open", "  and shut at night"]
+
+
+# --- a file made to be slow ---------------------------------------------------------
+
+
+def named(count: int) -> list[str]:
+    """Names of letters alone, each its own."""
+    letters = "abcdefghij"
+    return ["K" + "".join(letters[int(digit)] for digit in str(index)) for index in range(count)]
+
+
+SPACES = " " * 200_000
+SLOW = {
+    "a fact's spaces": f"# Facts\n- door: open{SPACES}x\n",
+    "a fact's brackets": "# Facts\n- door: " + "(" * 200_000 + "\n",
+    "a location's spaces": f"# Opening\n- location: one of the farm{SPACES}x\n",
+    "a location's words": "# Opening\n- location: "
+    + "b " * 100_000
+    + "\n\n# Places\n"
+    + "".join(f"## B {name}\nx\n" for name in named(1000))
+    + "# Events\n## E\nx\n",
+    "a setting of many lines": "# Characters\n## C\n- voice: a\n" + "  b\n" * 400_000,
+    "blank lines among settings": "# Characters\n## C\n- voice: a\n"
+    + "\n" * 20_000
+    + "- role: player\n",
+    "characters": "# Characters\n"
+    + "".join(f"## {name}\n- swap: yes\nShe waits.\n" for name in named(900))
+    + f"\n# Lore\n## Bells\n{'She waits. ' * 2000}\n",
+    "characters of one family": "# Characters\n"
+    + "".join(f"## {name} Reed\nx\n" for name in named(900)),
+    "hidden characters beside notes": "# Storyteller's notes\n"
+    + "word " * 40_000
+    + "\n\n# Characters\n"
+    + "".join(f"## {name}\n- hidden: yes\nx\n" for name in named(900)),
+}
+
+
+@pytest.mark.parametrize("made", SLOW)
+def test_a_file_made_to_be_slow_is_read_at_once(made):
+    import time
+
+    from sealedlore.engine.plot_file import check_plot_document, read_plot_document
+
+    text = "# World\nThe valley.\n\n" + SLOW[made]
+    for reads in (
+        parse_plot_markdown,
+        read_plot_document,
+        lambda text: check_plot_document(read_plot_document(text).document),
+    ):
+        began = time.perf_counter()
+        reads(text)
+        assert time.perf_counter() - began < 2.0
+
+
+def test_a_day_of_too_many_digits_is_an_error_and_not_a_crash():
+    nines = "9" * 5000
+    for old, new in (("day 1", f"day {nines}"), ("day 1", f"day 1-{nines}")):
+        text = KNOCK.replace(f"- when: {old}", f"- when: {new}")
+        assert text != KNOCK
+        assert not parse_plot_markdown(text).ok
+    assert not parse_plot_markdown(f"---\nstart: day {nines}, 08:00\n---\n{KNOCK}").ok
+
+
+def test_more_of_something_than_a_plot_file_holds_is_an_error():
+    def first(text: str) -> str:
+        parsed = parse_plot_markdown("# World\nx\n\n" + text)
+        return next(p.message for p in parsed.problems if p.error)
+
+    people = "# Characters\n" + "".join(f"## {name}\nx\n" for name in named(1001))
+    assert first(people) == "“# Characters” has 1,001 items: a plot file holds 1,000 at most."
+    facts = "# Facts\n" + "".join(f"- {name}: no\n" for name in named(1001))
+    assert first(facts) == "“# Facts” has 1,001 items: a plot file holds 1,000 at most."
+    ways = "# Events\n## E\n" + "".join(f"### {name}\nx\n" for name in named(51))
+    assert first(ways) == "“E” has 51 ways to go: an event has 50 at most."
+    aliases = "# Characters\n## C\n- aliases: " + ", ".join(named(201)) + "\nx\n"
+    assert first(aliases) == "`aliases` has more than 200 on one line."
+
+
+def test_notes_past_what_can_be_read_are_counted_out_and_errors_are_not():
+    lines = "".join(f"- {{Nobody}} {name}\n" for name in named(3000))
+    people = "# Characters\n## Elena Ruiz\nx\n## C\n- role: nobody\nx\n"
+    parsed = parse_plot_markdown(f"# World\n{lines}\n{people}")
+    assert len(parsed.problems) <= 2001
+    assert any(p.message == "There are more notes than are listed here." for p in parsed.problems)
+    assert any(p.error for p in parsed.problems)
+
+
+def test_fact_lines_and_starts_read_as_the_patterns_before_read_them():
+    import random
+    import re
+
+    from sealedlore.engine.plot_md import _norm, fact_parts
+    from sealedlore.models.plot_file import start_choice
+
+    def fact_as_before(rest):
+        watched = bool(re.search(r"\s*\[watch(?:ed)?\]\s*", rest, re.IGNORECASE))
+        rest = re.sub(r"\s*\[watch(?:ed)?\]\s*", " ", rest, flags=re.IGNORECASE).strip()
+        parts = re.split(r"\s+(?:—|–|--|-)\s+|—|–", rest, maxsplit=1)
+        head, meaning = parts[0].strip(), parts[1].strip() if len(parts) > 1 else ""
+        values = []
+        if listed := re.search(r"\(([^)]*)\)\s*$", head):
+            values = [v for v in map(_norm, re.split(r"[|,]", listed.group(1))) if v]
+            head = head[: listed.start()].strip()
+        return _norm(head), values, watched, " ".join(meaning.split())
+
+    def start_as_before(location):
+        names = re.split(r"\s*,\s*(?:or\s+)?|\s+or\s+", location, flags=re.IGNORECASE)
+        return [name.strip() for name in names if name.strip()]
+
+    rng = random.Random(3)
+    pieces = [
+        "no", " ", "  ", "\t", "(", ")", ",", "|", "[watch]", "[WATCHED]", "—", "–", "-", "--",
+        " — ", "a", "open", "shut",
+    ]  # fmt: skip
+    for _ in range(20_000):
+        line = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 10)))
+        initial, values, watched, meaning = fact_parts(line)
+        read = (initial, values, watched, " ".join(meaning.split()))
+        assert read == fact_as_before(line), repr(line)
+    for _ in range(5_000):
+        names = rng.choices(["the farm", "The Orchard", "Oriel", "a floor", "the harbour"], k=3)
+        made = names[0] + "".join(rng.choice([", ", " or ", ", or ", " , "]) + n for n in names[1:])
+        assert start_choice(f"one of {made}") == start_as_before(made) == names
+
+
+def test_the_editor_says_a_plot_is_too_large_to_be_opened_as_a_file():
+    from sealedlore.engine.plot_file import check_plot_document
+    from sealedlore.models.plot_file import PlotDocument
+
+    document = PlotDocument(title="Long", world="The valley is wide. " * 110_000)
+    said = [p.message for p in check_plot_document(document)[1]]
+    assert said[0] == "As a file this is 2.1 MB, and SealedLore opens plot files up to 2 MB."

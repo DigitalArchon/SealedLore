@@ -10,15 +10,26 @@ problem with its line number, and an error stops the import.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from sealedlore.engine.chronicle import time_of_day_minutes
-from sealedlore.engine.part_words import has_placeholders, left_plain, placeholder_problems
+from sealedlore.engine.part_words import (
+    has_placeholders,
+    left_plain,
+    part_keys,
+    parts_held,
+    placeholder_problems,
+)
 from sealedlore.engine.picture_styles import read_style
-from sealedlore.engine.plot_lint import gendered_near, hidden_named
-from sealedlore.engine.start_reach import StartReport, start_reports, starts_named
+from sealedlore.engine.plot_lint import NamedIn, gendered_near, hidden_named
+from sealedlore.engine.start_reach import (
+    StartReport,
+    TooTangled,
+    start_reports,
+    starts_named,
+)
 from sealedlore.engine.validators import name_forms
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
@@ -132,8 +143,42 @@ _HEADING_START = re.compile(r"(#{1,3})\s+")
 # setting's name has a digit, but a fact's may (`_FACT_NAME`).
 _FIELD = re.compile(r"^\s*[-*]\s+([A-Za-z][A-Za-z0-9_-]*(?: +[A-Za-z0-9_-]+)*)\s*:\s*(.*)$")
 _FACT_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
-_MEANING_SEPARATOR = re.compile(r"\s+(?:—|–|--|-)\s+|—|–")
-_WATCH = re.compile(r"\s*\[watch(?:ed)?\]\s*", re.IGNORECASE)
+_MEANING_SEPARATOR = re.compile(r"—|–|(?<=\s)--?(?=\s)")
+_WATCH = re.compile(r"\[watch(?:ed)?\]", re.IGNORECASE)
+
+# The most a plot file may hold, far past any an author writes: a file made
+# to be slow froze the window as it was read, and the story made of it is
+# listed whole on its pages.
+PLOT_FILE_MOST = 2 * 1024 * 1024
+_ITEMS_MOST = {
+    "characters": 1000,
+    "places": 5000,
+    "lore": 5000,
+    "facts": 1000,
+    "timeline": 1000,
+    "events": 1000,
+}
+_VARIANTS_MOST = 50
+_STARTS_MOST = 50
+_PICTURES_MOST = 10_000
+# Names or conditions on one line.
+_LIST_MOST = 200
+# How many problems are listed, and how much is looked through for what is
+# only worth a note: names in sentences, characters beside a placeholder,
+# letters for hidden names.
+_PROBLEMS_MOST = 2000
+_LOOKS_MOST = 500_000
+_PLAIN_MOST = 500_000
+_LETTERS_MOST = 50_000_000
+# Words of a location read for the place it names, and letters of a condition
+# for the character.
+_LOCATION_WORDS = 200
+_NAME_LETTERS = 500
+
+
+def _number(digits: str) -> int | None:
+    """A day as a number; None for more digits than any story has days."""
+    return int(digits) if len(digits) <= 9 else None
 
 
 def _heading(line: str) -> tuple[int, str] | None:
@@ -187,30 +232,29 @@ def starting_place(location: str | None, places: Sequence[tuple[str, Sequence[st
     in so many words, so the plot never knew anyone was there.
     """
     clauses = [c for c in re.split(r"[,;:(]|\s[—–-]\s", location or "") if c.strip()]
-    forms = [
-        (name, [w for w in _plain_words(form) if w not in _ARTICLES])
-        for name, others in places
-        for form in (name, *others)
-    ]
-    best: tuple[int, int, str] | None = None
-    for words in [_plain_words(clauses[0])] if clauses else []:
-        for name, own in forms:
-            for at in range(len(words) - len(own) + 1) if own else ():
-                if words[at : at + len(own)] != own:
-                    continue
-                before = [w for w in words[:at] if w not in _ARTICLES]
-                last = before[-1] if before else ""
-                if last in _NOT_AT or (last == "of" and before[-2:-1] and before[-2] in _AWAY_OF):
-                    continue
-                found = (at, -len(own), name)
-                best = found if best is None or found < best else best
-    if best is None:
-        for clause in clauses[1:]:
-            words = [w for w in _plain_words(clause) if w not in _ARTICLES]
-            for name, own in forms:
-                if own and words == own:
-                    return name
-    return best[2] if best else None
+    # The places by their words, as a clause says them.
+    named: dict[tuple[str, ...], list[str]] = {}
+    for name, others in places:
+        for form in (name, *others):
+            own = tuple(w for w in _plain_words(form) if w not in _ARTICLES)
+            if own:
+                named.setdefault(own, []).append(name)
+    words = tuple(_plain_words(clauses[0])[:_LOCATION_WORDS]) if clauses else ()
+    lengths = sorted({len(own) for own in named if len(own) <= len(words)}, reverse=True)
+    # The first in the clause, the longest of those there.
+    for at in range(len(words)):
+        before = [w for w in words[:at] if w not in _ARTICLES]
+        last = before[-1] if before else ""
+        if last in _NOT_AT or (last == "of" and before[-2:-1] and before[-2] in _AWAY_OF):
+            continue
+        for length in lengths:
+            if at + length <= len(words) and (found := named.get(words[at : at + length])):
+                return min(found)
+    for clause in clauses[1:]:
+        own = tuple(w for w in _plain_words(clause) if w not in _ARTICLES)
+        if own in named:
+            return named[own][0]
+    return None
 
 
 @dataclass(frozen=True)
@@ -432,17 +476,21 @@ def _prose(lines: list[tuple[int, str]]) -> str:
 
 
 def fact_parts(rest: str) -> tuple[str, list[str], bool, str]:
-    """The pieces of a fact line after its name: `initial (values) [watch] — meaning`."""
-    watched = bool(_WATCH.search(rest))
-    rest = _WATCH.sub(" ", rest).strip()
-    parts = _MEANING_SEPARATOR.split(rest, maxsplit=1)
+    """The pieces of a fact line after its name: `initial (values) [watch] — meaning`.
+    Read in one pass each: with the spaces round a mark in its pattern, and
+    the values found from every bracket, a line of 39 KB took ten seconds."""
+    pieces = [piece.strip() for piece in _WATCH.split(rest)]
+    watched = len(pieces) > 1
+    parts = _MEANING_SEPARATOR.split(" ".join(pieces).strip(), maxsplit=1)
     head, meaning = parts[0].strip(), (parts[1].strip() if len(parts) > 1 else "")
     values: list[str] = []
-    listed = re.search(r"\(([^)]*)\)\s*$", head)
-    if listed:
-        values = [_norm(value) for value in re.split(r"[|,]", listed.group(1))]
-        values = [value for value in values if value]
-        head = head[: listed.start()].strip()
+    if head.endswith(")"):
+        # The brackets at its end: from the first "(" after any other ")".
+        start = head.find("(", head.rfind(")", 0, len(head) - 1) + 1)
+        if start >= 0:
+            values = [_norm(value) for value in re.split(r"[|,]", head[start + 1 : -1])]
+            values = [value for value in values if value]
+            head = head[:start].strip()
     return _norm(head), values, watched, meaning
 
 
@@ -461,8 +509,11 @@ class Clause:
     who: str = ""
 
 
+# (From the first of a run of spaces: looked for from each, a long run was
+# read again and again.)
 _WHO_SUFFIX = re.compile(
-    r"\s+(?:(?:is\s+)?(?:not\s+|never\s+)?(?:at|has\s+visited|visited))\b", re.IGNORECASE
+    r"(?<!\s)\s+(?:(?:is\s+)?(?:not\s+|never\s+)?(?:at|has\s+visited|visited))\b",
+    re.IGNORECASE,
 )
 _AT = re.compile(r"at\s*(!=|=|\bis not\b|\bisn't\b|\bis\b)\s*(.+)", re.IGNORECASE)
 # A fact that happens to be called `visited` ("visited = yes") is a fact.
@@ -519,14 +570,16 @@ def _comparison(clause: str) -> tuple[str, str, str] | None:
     return None
 
 
-def read_clause(clause: str, names: list[str]) -> Clause | None:
+def read_clause(clause: str, names: Collection[str]) -> Clause | None:
     """Read one condition. `names` are the characters a place test can be about,
-    as they may be written (a name or an alias): `John at = The Beacon`."""
+    as they may be written (a name or an alias, `_norm`alised): `John at = The
+    Beacon`."""
     who = ""
-    for name in sorted(names, key=len, reverse=True):
-        rest = clause[len(name) :]
-        if _norm(clause[: len(name)]) == _norm(name) and _WHO_SUFFIX.match(rest):
-            who, clause = name, re.sub(r"^\s+(?:is\s+)?", "", rest)
+    for found in reversed(list(_WHO_SUFFIX.finditer(clause, 0, _NAME_LETTERS)) if names else []):
+        name = _norm(clause[: found.start()])
+        if name in names:
+            who = name
+            clause = re.sub(r"^\s+(?:is\s+)?", "", clause[found.start() :])
             break
     if at := _AT.fullmatch(clause):
         negated = at.group(1).strip().lower() not in ("=", "is")
@@ -585,11 +638,47 @@ def _strip_comments(text: str) -> str:
     return "".join(parts)
 
 
+def _in_circles(needs: dict[str, set[str]]) -> dict[str, str]:
+    """Each event's circle: the events it needs, in however many steps, that
+    need it too (itself alone when there are none), by one of theirs. In one
+    pass each way over what needs what."""
+    order: list[str] = []
+    seen: set[str] = set()
+    for start in needs:
+        if start in seen:
+            continue
+        seen.add(start)
+        walk = [(start, iter(needs[start]))]
+        while walk:
+            at, rest = walk[-1]
+            following = next((n for n in rest if n in needs and n not in seen), None)
+            if following is None:
+                order.append(at)
+                walk.pop()
+            else:
+                seen.add(following)
+                walk.append((following, iter(needs[following])))
+    needed_by: dict[str, list[str]] = {event_id: [] for event_id in needs}
+    for event_id, others in needs.items():
+        for other in others & needs.keys():
+            needed_by[other].append(event_id)
+    circle: dict[str, str] = {}
+    for root in reversed(order):
+        todo = [root] if root not in circle else []
+        while todo:
+            at = todo.pop()
+            if at not in circle:
+                circle[at] = root
+                todo += needed_by[at]
+    return {event_id: circle[event_id] for event_id in needs}
+
+
 class _Parser:
     def __init__(self, text: str, fallback_title: str) -> None:
         self.text = _strip_comments(text.replace("\r\n", "\n"))
         self.fallback_title = fallback_title
         self.problems: list[PlotProblem] = []
+        self.notes = self.errors = 0
         # Filled as the sections are read, for conditions and `brings`.
         self.people: dict[str, str] = {}
         self.place_entries: dict[str, LoreEntry] = {}
@@ -602,10 +691,50 @@ class _Parser:
         self.event_lines: dict[str, int] = {}
 
     def note(self, line: int, message: str) -> None:
-        self.problems.append(PlotProblem(line, message))
+        self.notes += 1
+        if self.notes == _PROBLEMS_MOST:
+            line, message = 0, "There are more notes than are listed here."
+        if self.notes <= _PROBLEMS_MOST:
+            self.problems.append(PlotProblem(line, message))
 
     def error(self, line: int, message: str) -> None:
-        self.problems.append(PlotProblem(line, message, error=True))
+        self.errors += 1
+        if self.errors <= _PROBLEMS_MOST:
+            self.problems.append(PlotProblem(line, message, error=True))
+
+    def held(self, name: str, block: _Block) -> _Block:
+        """A section with no more items than a plot file may hold: an error
+        says so, and the rest is left."""
+        most = _ITEMS_MOST.get(name)
+        if most is None:
+            return block
+        items = [line for line, text in block.lines if text.strip()] if name == "facts" else []
+        items = items or [child.line for child in block.children]
+        if len(items) > most:
+            self.error(
+                items[most],
+                f"“# {block.title}” has {len(items):,} items: a plot file holds {most:,} at most.",
+            )
+            if name == "facts":
+                block.lines = [(line, text) for line, text in block.lines if line < items[most]]
+            block.children = block.children[:most]
+        for child in block.children:
+            if name in ("timeline", "events") and len(child.children) > _VARIANTS_MOST:
+                self.error(
+                    child.line,
+                    f"“{child.title}” has {len(child.children):,} ways to go: an event has "
+                    f"{_VARIANTS_MOST} at most.",
+                )
+                child.children = child.children[:_VARIANTS_MOST]
+        return block
+
+    def listed(self, line: int, text: str, what: str, breaks: str = ",") -> list[str]:
+        """The names on a line, no more than a line may have."""
+        names = [name.strip() for name in re.split(breaks, text, maxsplit=_LIST_MOST)]
+        if len(names) > _LIST_MOST:
+            self.error(line, f"{what} has more than {_LIST_MOST} on one line.")
+            del names[_LIST_MOST:]
+        return [name for name in names if name]
 
     # --- structure -------------------------------------------------------------
 
@@ -669,24 +798,26 @@ class _Parser:
         else in the format is pointed out, since it is almost certainly a
         field in the wrong place.
         """
-        values: dict[str, tuple[int, str]] = {}
-        pictures: list[tuple[int, str]] = []
-        repeated: dict[str, list[tuple[int, str]]] = {PICTURE: pictures}
+        # Each value as its lines, joined once at the end.
+        values: dict[str, tuple[int, list[str]]] = {}
+        repeated: dict[str, list[tuple[int, list[str]]]] = {PICTURE: []}
         lines = block.lines
         index = 0
         current: str | None = None
+        held: list[str] = []
         while index < len(lines):
             number, line = lines[index]
             match = _FIELD.match(line)
             if match and _key(match.group(1)) in known:
                 current = _key(match.group(1))
+                held = [match.group(2).strip()]
                 if current in REPEATED:
-                    repeated.setdefault(current, []).append((number, match.group(2).strip()))
+                    repeated.setdefault(current, []).append((number, held))
                     index += 1
                     continue
                 if current in values:
                     self.note(number, f"`{current}` is given twice; the later one is used.")
-                values[current] = (number, match.group(2).strip())
+                values[current] = (number, held)
             elif match and _key(match.group(1)) in _ALL_FIELDS:
                 self.note(
                     number,
@@ -696,23 +827,28 @@ class _Parser:
                 break
             elif current is not None and line.startswith(("  ", "\t")) and line.strip():
                 # An indented line continues the field above it.
-                held = repeated.get(current) if current in REPEATED else None
-                line_number, value = held[-1] if held is not None else values[current]
-                joined = (line_number, f"{value} {line.strip()}".strip())
-                if held is not None:
-                    held[-1] = joined
-                else:
-                    values[current] = joined
+                held.append(line.strip())
             elif not line.strip():
                 # Blank lines inside the run are fine; the run ends at prose.
-                following = next((text for _, text in lines[index + 1 :] if text.strip()), "")
-                next_match = _FIELD.match(following)
+                while index < len(lines) and not lines[index][1].strip():
+                    index += 1
+                next_match = _FIELD.match(lines[index][1]) if index < len(lines) else None
                 if not (next_match and _key(next_match.group(1)) in known):
                     break
+                continue
             else:
                 break
             index += 1
-        return _Fields(values, _prose(lines[index:]), pictures, repeated)
+        said = {
+            key: [(number, " ".join(value).strip()) for number, value in found]
+            for key, found in repeated.items()
+        }
+        return _Fields(
+            {key: (number, " ".join(value).strip()) for key, (number, value) in values.items()},
+            _prose(lines[index:]),
+            said[PICTURE],
+            said,
+        )
 
     def body(self, block: _Block, known: set[str]) -> _Fields:
         """`fields`, with any sub-headings under the item kept in its prose.
@@ -731,6 +867,9 @@ class _Parser:
     def keep_pictures(self, found: _Fields, kind: str, owner_id: str, name: str) -> None:
         """Note an item's picture lines for whoever imports the file."""
         for line, value in found.pictures:
+            if len(self.pictures) >= _PICTURES_MOST:
+                self.error(line, f"A plot file has {_PICTURES_MOST:,} pictures at most.")
+                return
             read = picture_line(value)
             problem = picture_problem(read.source)
             if problem:
@@ -781,11 +920,11 @@ class _Parser:
         if not day_match and not time_match:
             self.error(line, f"Can't read the time “{value}”; write e.g. “day 1, 16:00”.")
             return None
-        day = int(day_match.group(1)) if day_match else 1
+        day = _number(day_match.group(1)) if day_match else 1
         hours, minutes = (
             (int(time_match.group(1)), int(time_match.group(2))) if time_match else (0, 0)
         )
-        if day < 1 or hours > 23 or minutes > 59:
+        if day is None or day < 1 or hours > 23 or minutes > 59:
             self.error(line, f"“{value}” isn't a time on the story's clock.")
             return None
         return (day - 1) * MINUTES_PER_DAY + hours * 60 + minutes
@@ -794,13 +933,13 @@ class _Parser:
         text = _norm(value)
         match = re.fullmatch(r"days?\s*(\d+)\s*(?:-|–|—|to)\s*(?:day\s*)?(\d+)", text)
         if match:
-            first, last = int(match.group(1)), int(match.group(2))
+            first, last = _number(match.group(1)), _number(match.group(2))
         elif single := re.fullmatch(r"days?\s*(\d+)", text):
-            first = last = int(single.group(1))
+            first = last = _number(single.group(1))
         else:
             self.error(line, f"Can't read the days “{value}”; write e.g. “day 30–50”.")
             return None
-        if first < 1 or last < first:
+        if first is None or last is None or first < 1 or last < first:
             self.error(line, f"“{value}” isn't a range of days.")
             return None
         return first, last
@@ -860,10 +999,14 @@ class _Parser:
         return facts
 
     def conditions(
-        self, line: int, text: str, facts: list[FactDef], events: dict[str, str]
+        self, line: int, text: str, facts: dict[str, FactDef], events: dict[str, str]
     ) -> list[Condition]:
         conditions: list[Condition] = []
-        for clause in split_clauses(text):
+        clauses = split_clauses(text)
+        if len(clauses) > _LIST_MOST:
+            self.error(line, f"`requires` has more than {_LIST_MOST} conditions on one line.")
+            return []
+        for clause in clauses:
             condition = self.condition(line, clause, facts, events)
             if condition is not None:
                 conditions.append(condition)
@@ -877,9 +1020,9 @@ class _Parser:
         return entry.title
 
     def condition(
-        self, line: int, clause: str, facts: list[FactDef], events: dict[str, str]
+        self, line: int, clause: str, facts: dict[str, FactDef], events: dict[str, str]
     ) -> Condition | None:
-        found = read_clause(clause, list(self.people))
+        found = read_clause(clause, self.people)
         if found is None:
             self.error(line, f"Can't read the condition “{clause}”; write `fact = value`.")
             return None
@@ -898,7 +1041,7 @@ class _Parser:
                 return None
             return Condition(event_id=event_id, happened=not found.negated)
         name, value = found.reference, found.value
-        fact = next((fact for fact in facts if fact.name == name), None)
+        fact = facts.get(name)
         if fact is None:
             self.error(line, f"No fact called `{name}` (the Facts section defines them).")
             return None
@@ -909,18 +1052,15 @@ class _Parser:
             return None
         return Condition(fact=name, op=op, value=value)
 
-    def assignments(self, line: int, text: str, facts: list[FactDef]) -> list[Assignment]:
+    def assignments(self, line: int, text: str, facts: dict[str, FactDef]) -> list[Assignment]:
         assignments: list[Assignment] = []
-        for clause in re.split(r",|;", text):
-            clause = clause.strip()
-            if not clause:
-                continue
+        for clause in self.listed(line, text, "`sets`", ",|;"):
             name, equals, value = clause.partition("=")
             name, value = _key(name), _norm(value)
             if not equals or not value:
                 self.error(line, f"Can't read “{clause}”; `sets` takes `fact = value`.")
                 continue
-            fact = next((fact for fact in facts if fact.name == name), None)
+            fact = facts.get(name)
             if fact is None:
                 self.error(line, f"No fact called `{name}` (the Facts section defines them).")
                 continue
@@ -938,9 +1078,7 @@ class _Parser:
         reveals: list[str] = []
         if "brings" in values:
             line, text = values["brings"]
-            for name in (part.strip() for part in text.split(",")):
-                if not name:
-                    continue
+            for name in self.listed(line, text, "`brings`"):
                 character_id = self.people.get(_norm(name))
                 if character_id is None:
                     self.error(line, f"`brings` names “{name}”, who isn't in the Characters.")
@@ -948,9 +1086,7 @@ class _Parser:
                     brings.append(character_id)
         if "reveals" in values:
             line, text = values["reveals"]
-            for name in (part.strip() for part in text.split(",")):
-                if not name:
-                    continue
+            for name in self.listed(line, text, "`reveals`"):
                 entry = self.lore_entries.get(_norm(name))
                 if entry is None:
                     self.error(
@@ -961,7 +1097,7 @@ class _Parser:
         return brings, reveals
 
     def events(
-        self, block: _Block | None, kind: EventKind, facts: list[FactDef], ids: dict[str, str]
+        self, block: _Block | None, kind: EventKind, facts: dict[str, FactDef], ids: dict[str, str]
     ) -> list[EventDef]:
         if block is None:
             return []
@@ -976,7 +1112,7 @@ class _Parser:
         return events
 
     def event(
-        self, block: _Block, kind: EventKind, facts: list[FactDef], ids: dict[str, str]
+        self, block: _Block, kind: EventKind, facts: dict[str, FactDef], ids: dict[str, str]
     ) -> EventDef | None:
         found = self.fields(block, _EVENT_FIELDS)
         values = found.values
@@ -1043,7 +1179,7 @@ class _Parser:
         )
 
     def variant(
-        self, title: str, found: _Fields, line: int, facts: list[FactDef], ids: dict[str, str]
+        self, title: str, found: _Fields, line: int, facts: dict[str, FactDef], ids: dict[str, str]
     ) -> EventVariant:
         values = found.values
 
@@ -1109,11 +1245,7 @@ class _Parser:
             summary = values.get("summary", (0, ""))[1] or _first_sentence(prose)
             character = Character(
                 name=child.title,
-                aliases=[
-                    alias.strip()
-                    for alias in values.get("aliases", (0, ""))[1].split(",")
-                    if alias.strip()
-                ],
+                aliases=self.listed(*values.get("aliases", (0, "")), "`aliases`"),
                 summary=summary or None,
                 full_description=prose or None,
                 voice_notes=values.get("voice", (0, ""))[1] or None,
@@ -1204,8 +1336,16 @@ class _Parser:
             for character in characters
         }
         names = list(forms)
+        # Who answers to each form, so only those who share one are compared.
+        answering: dict[str, list[int]] = {}
+        for index, name in enumerate(names):
+            for form in forms[name]:
+                answering.setdefault(form, []).append(index)
         for index, first in enumerate(names):
-            for second in names[index + 1 :]:
+            others = {other for form in forms[first] for other in answering[form] if other > index}
+            for second in (names[other] for other in sorted(others)):
+                if self.notes > _PROBLEMS_MOST:
+                    return
                 shared = forms[first] & forms[second]
                 if shared:
                     self.note(
@@ -1250,10 +1390,9 @@ class _Parser:
             found = self.body(child, _PLACE_FIELDS)
             if not found.prose:
                 self.note(child.line, f"“{child.title}” has no description.")
-            keywords = [child.title] + [
-                keyword.strip()
-                for keyword in found.values.get("keywords", (0, ""))[1].split(",")
-                if keyword.strip()
+            keywords = [
+                child.title,
+                *self.listed(*found.values.get("keywords", (0, "")), "`keywords`"),
             ]
             always = (
                 self.flag(*found.values["always"], "always") if "always" in found.values else False
@@ -1283,6 +1422,9 @@ class _Parser:
             return []
         line, names = self.start_names
         found: list[str] = []
+        if len(names) > _STARTS_MOST:
+            self.error(line, f"`location: one of` names {_STARTS_MOST} places at most.")
+            return []
         for name in names:
             entry = self.place_entries.get(_norm(name))
             if entry is None:
@@ -1344,12 +1486,16 @@ class _Parser:
         people += [c for c in supporting if c.swaps(supporting=True)]
         if not people:
             return
-        others = [c for c in (*cast, *supporting) if c not in people]
+        swapped = {c.id for c in people}
+        parts = NamedIn(people)
+        others = NamedIn([c for c in (*cast, *supporting) if c.id not in swapped])
         for name, block in sections.items():
             if name == "characters":
                 continue
             for line, paragraph in _paragraphs(block):
-                for name, word, sentence in gendered_near(paragraph, people, others):
+                if self.notes > _PROBLEMS_MOST:
+                    return
+                for name, word, sentence in gendered_near(paragraph, parts, others, _LOOKS_MOST):
                     self.note(
                         line,
                         f"“{_clip(sentence)}” says “{word}” beside {name}, a part a player may "
@@ -1387,16 +1533,22 @@ class _Parser:
                     setting = _FIELD.match(text)
                     if setting is not None and _key(setting.group(1)) in ("aliases", PICTURE):
                         unfilled(line, f"`{_key(setting.group(1))}`", setting.group(2))
+        keys = part_keys(people)
+        looks = 0
         for name, block in sections.items():
             paragraphs = _paragraphs(block)
             for line, paragraph in paragraphs:
-                for problem in placeholder_problems(paragraph, people):
+                for problem in placeholder_problems(paragraph, keys):
                     self.note(line, f"A placeholder: {problem}.")
             if name in ("world", "storyteller"):
                 # One text, however many paragraphs.
                 paragraphs = [(block.line, "\n\n".join(text for _line, text in paragraphs))]
             for line, text in paragraphs:
-                for problem in left_plain(text, people):
+                named = parts_held(text, keys)
+                looks += len(named) * len(people)
+                if looks > _PLAIN_MOST or self.notes > _PROBLEMS_MOST:
+                    break
+                for problem in left_plain(text, named, people):
                     self.note(line, f"A placeholder: {problem}.")
 
     def storyteller_notes(
@@ -1414,6 +1566,11 @@ class _Parser:
         if block is None:
             return ""
         notes = block.text()
+        names = sum(1 + len(c.aliases) for c in people if c.plot_hidden)
+        names += sum(1 + len(e.keywords) for e in lore if e.plot_hidden)
+        if names * (len(notes) + len(told)) > _LETTERS_MOST:
+            self.note(block.line, "Too much is hidden to look for it all in these notes.")
+            return notes
         for name, entry in hidden_named(notes, people, lore, told):
             self.note(
                 block.line,
@@ -1456,28 +1613,13 @@ class _Parser:
             for event in events
         }
 
-        def reaches(start: str) -> set[str]:
-            seen: set[str] = set()
-            todo = list(needs.get(start, ()))
-            while todo:
-                found = todo.pop()
-                if found not in seen:
-                    seen.add(found)
-                    todo.extend(needs.get(found, ()))
-            return seen
-
-        reach = {event.id: reaches(event.id) for event in events}
         titles = {event.id: event.title for event in events}
-        done: set[str] = set()
-        for event in events:
-            if event.id in done or event.id not in reach[event.id]:
+        loops: dict[str, list[str]] = {}
+        for event_id, group in _in_circles(needs).items():
+            loops.setdefault(group, []).append(event_id)
+        for loop in loops.values():
+            if len(loop) == 1 and loop[0] not in needs[loop[0]]:
                 continue
-            loop = [
-                other.id
-                for other in events
-                if other.id in reach[event.id] and event.id in reach[other.id]
-            ]
-            done.update(loop)
             names = ", ".join(f"“{titles[event_id]}”" for event_id in loop)
             if len(loop) == 1:
                 message = f"{names} requires itself to have happened first: it can never happen."
@@ -1485,7 +1627,7 @@ class _Parser:
                 message = (
                     f"{names} each require another of them first: none of them can ever happen."
                 )
-            self.error(self.event_lines.get(event.id, 0), message)
+            self.error(self.event_lines.get(loop[0], 0), message)
 
     def parse(self) -> ParsedPlotFile:
         lines = self.text.split("\n")
@@ -1499,7 +1641,7 @@ class _Parser:
             if name in sections:
                 self.error(block.line, f"There are two “{block.title}” sections.")
                 continue
-            sections[name] = block
+            sections[name] = self.held(name, block)
 
         title = front.get("title", (0, ""))[1] or self.fallback_title
         scene = SceneState()
@@ -1532,10 +1674,11 @@ class _Parser:
         )
 
         facts = self.facts(sections.get("facts"))
+        defined = {fact.name: fact for fact in facts}
         ids = self.event_ids([sections.get("timeline"), sections.get("events")])
         events = [
-            *self.events(sections.get("timeline"), "timed", facts, ids),
-            *self.events(sections.get("events"), "optional", facts, ids),
+            *self.events(sections.get("timeline"), "timed", defined, ids),
+            *self.events(sections.get("events"), "optional", defined, ids),
         ]
         self.requirement_loops(events)
         # A file that names no start begins at the hour its starting scene
@@ -1677,8 +1820,12 @@ def start_overview(scenario: Scenario) -> StartOverview:
         return StartOverview([], [])
     hidden = {c.id: c.name for c in (*scenario.cast, *scenario.supporting) if c.plot_hidden}
     hidden |= {e.id: e.title for e in scenario.lore if e.plot_hidden}
-    reports = [r for r in start_reports(scenario.plot, starts, hidden) if r.items]
     named = []
+    try:
+        reports = [r for r in start_reports(scenario.plot, starts, hidden) if r.items]
+    except TooTangled:
+        reports = []
+        named.append("This plot is too long to say what each starting place leaves out.")
     said = ((scenario.opening_text, "The opening"), (scenario.world_bible, "The world"))
     for text, where in said:
         found = starts_named(text or "", [title for _id, title in starts])

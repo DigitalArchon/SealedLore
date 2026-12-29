@@ -75,16 +75,37 @@ def _every_way(reasons: list[str]) -> str:
     return "; it ".join(unique)
 
 
+class TooTangled(Exception):
+    """A plot whose events wait on one another in too long a chain to follow
+    for a note."""
+
+
+# How many events are looked at to say what every start leaves out: far past
+# any plot an author writes, and under a second.
+STEPS_MOST = 500_000
+
+
+class _Steps:
+    def __init__(self, most: int) -> None:
+        self.left = most
+
+    def take(self, steps: int) -> None:
+        self.left -= steps
+        if self.left < 0:
+            raise TooTangled
+
+
 def reach(
     plot: Plot,
     excluded: set[str],
     *,
     facts: bool = False,
     hidden: Mapping[str, str] | None = None,
+    steps: _Steps | None = None,
 ) -> Reach:
     """What can't happen once the places named `excluded` (plot place names)
     are out of the story. `hidden`: the hidden people and places by id, for
-    `never_brought`."""
+    `never_brought`. `steps`: how long to look, TooTangled past it."""
     result = Reach()
     if not excluded:
         return result
@@ -110,6 +131,8 @@ def reach(
         changed = True
         while changed:
             changed = False
+            if steps is not None:
+                steps.take(len(plot.events))
             for event in plot.events:
                 if event.id in out or any(missing_fact(c, values) for c in event.requires):
                     continue
@@ -263,15 +286,17 @@ def start_reports(
 ) -> list[StartReport]:
     """For each start (lore id, title), what beginning there loses: events
     and ways that can't happen, and hidden people and places never brought
-    in. `hidden`: hidden people's and places' names by id."""
+    in. `hidden`: hidden people's and places' names by id. TooTangled for a
+    plot too long to follow."""
     if plot is None or len(starts) < 2:
         return []
     by_lore = {place.lore_id: place.name for place in plot.places if place.lore_id}
     reports = []
+    steps = _Steps(STEPS_MOST)
     for chosen, title in starts:
         aside = {lore_id for lore_id, _title in starts if lore_id != chosen}
         excluded = {by_lore[i] for i in aside if i in by_lore}
-        found = reach(plot, excluded, facts=True, hidden=hidden)
+        found = reach(plot, excluded, facts=True, hidden=hidden, steps=steps)
         items = [
             ReportItem(item.title, f" can't happen: it {item.why}.", item.event_id)
             for item in found.events

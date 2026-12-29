@@ -50,6 +50,9 @@ import would check it.
 - An indented line continues the setting above it. Use this for long `tell:`
   text.
 - `<!-- comments -->` are ignored.
+- A file is 2 MB at most, with up to 1,000 characters, facts, timeline events and
+  optional events each, 5,000 places and as many lore entries, 50 variants an
+  event and 200 names on one line.
 
 ## Settings at the top
 
