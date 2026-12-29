@@ -35,6 +35,7 @@ from sealedlore.engine.part_words import (
     PLACEHOLDER,
     TOKEN,
     Player,
+    as_named_now,
     fill,
     forms_of,
     found_mark,
@@ -395,9 +396,7 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
     settle_templates(bundle)
     story = bundle.story
     others = [card for card in _cards(bundle) if card.id != original.id]
-    record = Swap(
-        original=first.model_copy(deep=True), renamed=name_pairs(original, newcomer, others)
-    )
+    record = Swap(original=first.model_copy(deep=True), renamed=name_pairs(first, newcomer, others))
     swapped = {r.original.id for r in story.swaps}
     # Whose names each text says, settled before anyone's change.
     templates = _as_templates(bundle, story_texts(bundle, swapped))
@@ -423,7 +422,7 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
         # Kept while it says anyone's name, or a word that is the
         # newcomer's by chance, which a later swap would take for theirs.
         if TOKEN.search(template) or (new_names and new_names.search(template)):
-            story.part_templates[key] = template
+            story.part_templates[key] = as_named_now(template, who)
         else:
             story.part_templates.pop(key, None)
     if cards is supporting:

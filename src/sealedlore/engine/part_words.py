@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from urllib.parse import quote
 
 from sealedlore.engine.validators import TITLES, name_forms
@@ -62,7 +63,8 @@ _EPITHET = frozenset("the of".split())
 _SUFFIX = re.compile(r"(?i:jr|sr|esq|ph\.?d|m\.?d)\.?|[IVX]{2,}")
 
 
-def _name_parts(name: str) -> list[str]:
+@lru_cache(maxsize=4096)
+def _name_parts(name: str) -> tuple[str, ...]:
     """The words of a name that are names: its titles, initials and suffixes
     left out ("Investigator Teodor Vance", "Thomas A. Reed Jr."), and an
     epithet after "the" or "of" too ("Calix the Unbound" is Calix, "Elena of
@@ -74,7 +76,7 @@ def _name_parts(name: str) -> list[str]:
         # "THE PLAYER'S PARTNER") has no given or family name: only the whole
         # is theirs. Split, swapping someone in renamed every "The" and
         # "Your" in the story ("The cities fell" → "Mara cities fell").
-        return []
+        return ()
     kept: list[str] = []
     for word in words:
         folded = word.strip(".,").casefold()
@@ -88,7 +90,7 @@ def _name_parts(name: str) -> list[str]:
     while len(kept) > 1 and _SUFFIX.fullmatch(kept[-1]):
         del kept[-1]
     parts = [word for word in kept if _is_name(word)]
-    return [word for word in parts if not _INITIAL.fullmatch(word)] or parts[:1]
+    return tuple(word for word in parts if not _INITIAL.fullmatch(word)) or tuple(parts[:1])
 
 
 # How a text says a name: whole, as a given or a family name, or by an alias.
@@ -220,7 +222,13 @@ class Player:
     aliases: Sequence[str] = ()
 
     def says(self, form: str, how: str) -> str:
-        return said_for(Character(name=self.name, aliases=list(self.aliases)), form, how)
+        """What the story's words say of them where they said `form`."""
+        return _says(self.name, tuple(self.aliases), form, how)
+
+
+@lru_cache(maxsize=4096)
+def _says(name: str, aliases: tuple[str, ...], form: str, how: str) -> str:
+    return said_for(Character(name=name, aliases=list(aliases)), form, how)
 
 
 @dataclass(frozen=True)
@@ -319,6 +327,23 @@ def fill(text: str, players: Sequence[Player], *, others_later: bool = False) ->
         return player.says(key, forms.get(key.casefold(), WHOLE))
 
     return TOKEN.sub(one, text)
+
+
+def as_named_now(template: str, players: Sequence[Player]) -> str:
+    """`template` with each name a swap found in it kept as it is said of
+    whoever has the part now: it fills the same, and holds no name of anyone
+    who had the part before and has gone."""
+
+    by_id = {quote(player.original.id, safe=""): player for player in players}
+
+    def one(match: re.Match) -> str:
+        found, how, form, _key, _role = match.groups()
+        if found not in by_id:
+            return match.group(0)
+        now = by_id[found].says(form, how)
+        return match.group(0) if set(now) & set("{}\n") else f"{{@{found}:{how}:{now}}}"
+
+    return TOKEN.sub(one, template)
 
 
 _HE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)

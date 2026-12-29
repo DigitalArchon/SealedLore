@@ -1290,7 +1290,9 @@ simple chat has none.
 A **scenario** is that setup, plus the cast and supporting characters, lore,
 style, plot, outcome mode, world activity, picture style and reference
 pictures, in one file with no playthrough in it:
-- **Story → Export → Scenario…** writes the current story's setup to a file;
+- **Story → Export → Scenario…** writes the current story's setup to a file,
+  its characters as the story has them (a model that plays one of them, and the
+  tie to their card in Your characters, stay on your computer);
 - **File → Import…** starts a new story from one, opening Setup first so you
   can change anything (the style above all) before its opening is written;
   Start follows once you save, and Cancel keeps it unbegun;

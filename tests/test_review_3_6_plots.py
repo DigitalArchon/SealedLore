@@ -12,7 +12,13 @@ from sealedlore.engine.part_words import Player, fill, keys_of, name_pairs
 from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.engine.swap import renamer, settle_templates, story_texts, swap_in
 from sealedlore.models.character import Character
-from sealedlore.storage.scenario import bundle_from_scenario, fresh_playthrough
+from sealedlore.storage.scenario import (
+    bundle_from_scenario,
+    fresh_playthrough,
+    read_scenario,
+    scenario_bytes,
+    scenario_from_bundle,
+)
 
 ELENA = Character(id="e", name="Elena Ruiz", aliases=["Ellie"], gender="female")
 
@@ -372,3 +378,48 @@ def test_opening_a_story_again_keeps_the_template_it_was_filled_from():
     # "{Nobody}" is left as written, and the text still holds a brace.
     assert not settle_templates(bundle)
     assert bundle.story.part_templates == kept and "{Elena Ruiz}" in kept["world"]
+
+
+# --- what a shared scenario holds of swapped parts --------------------------------
+
+
+def test_a_shared_scenario_holds_no_own_model_and_nobody_swapped_out_again(tmp_path):
+    from sealedlore.engine.card_link import story_copy
+    from sealedlore.models.swap import Swap
+
+    bundle = story(THREE)
+    john = card(bundle, "John")
+    john.own_model, john.own_notes = "My home server::finetune", "notes for my model"
+    # A new playthrough keeps the model; the swap keeps the card it had.
+    bundle = fresh_playthrough(bundle, "Again")
+    merrin = Character(name="Merrin Vale", full_description="In this story: a private backstory.")
+    swap(bundle, "John", merrin)
+    bundle.story.setup.opening_text = "Merrin Vale wakes. Vale is tired."
+    again = fresh_playthrough(bundle, "Once more")
+    kept = Character(name="Dax", full_description="The card's own words, private.")
+    swap(again, "Merrin Vale", story_copy(kept, [kept], None))
+    dax = card(again, "Dax")
+    dax.summary, dax.full_description = "A scout.", "The story's words."
+    # As a story saved before kept it: a record of each swap of the part.
+    again.story.swaps.append(Swap(original=merrin.model_copy(update={"id": dax.id})))
+    raw = scenario_bytes(scenario_from_bundle(again))
+    text = raw.decode("utf-8")
+    for private in ("finetune", "notes for my model", "backstory", "Merrin", "Vale", "own words"):
+        assert private not in text, private
+    # What a new playthrough of it needs is there.
+    shared = read_scenario(tmp_path / "x.sealedlore-scenario.json", raw)
+    assert [record.original.name for record in shared.swaps] == ["John"]
+    fresh = bundle_from_scenario(shared)
+    swap(fresh, "Dax", Character(name="Orin Vale"))
+    assert fresh.story.world_bible.startswith("Orin and Jane keep the farm.")
+    assert fresh.story.setup.opening_text == "Orin Vale wakes. Vale is tired."
+
+
+def test_a_scenario_read_from_someone_else_brings_no_model_for_a_part(tmp_path):
+    bundle = story(THREE)
+    swap(bundle, "John", Character(name="Dax"))
+    bundle.story.swaps[0].original.own_model = "Theirs::model"
+    raw = scenario_from_bundle(bundle).model_dump_json().encode("utf-8")
+    assert b"Theirs::model" in raw
+    read = read_scenario(tmp_path / "x.sealedlore-scenario.json", raw)
+    assert read.swaps[0].original.own_model is None

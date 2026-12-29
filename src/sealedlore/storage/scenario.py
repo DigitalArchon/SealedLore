@@ -8,15 +8,17 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from sealedlore.models.character import Character
 from sealedlore.models.scenario import SCENARIO_FORMAT, SCENARIO_VERSION, Scenario
 from sealedlore.models.scene import SceneState
 from sealedlore.models.story import Story, StorySetup
 from sealedlore.models.supporting import SupportingCast
+from sealedlore.models.swap import Swap
 from sealedlore.storage.atomic import (
     NumberTooLong,
     atomic_write_bytes,
@@ -245,6 +247,23 @@ def fresh_playthrough(
     return bundle
 
 
+def _cards(scenario: Scenario) -> list[Character]:
+    """Every card in a scenario, the parts' own that someone else now plays
+    included."""
+    return [*scenario.cast, *scenario.supporting, *(swap.original for swap in scenario.swaps)]
+
+
+def _first_swaps(swaps: Sequence[Swap]) -> list[Swap]:
+    """Each swapped part as the story was written with it, and no more: a
+    story from before 3.6.0rc3 also kept each of the player's own characters
+    a later swap took out of the part, whole and shown nowhere, with their
+    name among the names changed."""
+    first: dict[str, Swap] = {}
+    for swap in swaps:
+        first.setdefault(swap.original.id, Swap(original=swap.original))
+    return list(first.values())
+
+
 def write_scenario(path: Path, scenario: Scenario) -> None:
     """A scenario is made to be shared: every picture goes with its hidden
     data removed, and one that can't have it removed stops the export.
@@ -265,11 +284,16 @@ def scenario_bytes(scenario: Scenario) -> bytes:
                 "so nothing was written. Replace it with another copy of the picture."
             ) from exc
         files[relative] = base64.b64encode(clean).decode("ascii")
-    # A scenario carries no models (they are a computer's own): nor the one
-    # that plays a character (`Character.forget_own_model`).
     shared = scenario.model_copy(deep=True)
-    for character in (*shared.cast, *shared.supporting):
+    shared.swaps = _first_swaps(shared.swaps)
+    for character in _cards(shared):
+        # A scenario carries no models (they are a computer's own): nor the
+        # one that plays a character (`Character.forget_own_model`).
         character.forget_own_model()
+        # Nor the author's own card it was brought in from, held beside the
+        # story's copy as it last was: words taken out of the story's copy
+        # before it was shared went along in it.
+        character.linked = None
     data = shared.model_dump()
     data["reference_files"] = files
     return utf8(json.dumps(data, indent=2, ensure_ascii=False))
@@ -318,8 +342,9 @@ def read_scenario(path: Path, raw: bytes | None = None) -> Scenario:
     try:
         scenario = Scenario.model_validate(data)
         # Whoever made the file, the models are this computer's to choose.
-        for character in (*scenario.cast, *scenario.supporting):
+        for character in _cards(scenario):
             character.forget_own_model()
+        scenario.swaps = _first_swaps(scenario.swaps)
         return scenario
     except ValidationError as exc:
         problems = "; ".join(
