@@ -4326,6 +4326,13 @@ class StorySession(
             for notice in self.read_after_turn():
                 # Not a wait a Stop skips: the turn's passage is still to come.
                 yield replace(notice, waiting_since=None)
+        except Exception as exc:  # noqa: BLE001 - never costs the turn its passage
+            why = self._side_failure("read before a turn", exc)
+            yield self._failed_notice(
+                f"The scene and the plot weren't read again before this turn ({why}).",
+                exc,
+                node=last,
+            )
         finally:
             self.last_result = before
 

@@ -607,13 +607,23 @@ def test_a_take_the_story_steps_back_to_stands_where_the_one_before_it_did(
     assert stands(session) == ("happened", True, True, 9)
 
 
+@pytest.mark.parametrize("how", ["unreadable", "a fault"])
 def test_a_read_that_fails_before_a_turn_costs_neither_the_turn_nor_where_the_story_stood(
-    tmp_path: Path,
+    tmp_path: Path, how: str
 ):
     session, provider, script = told_and_a_turn_on(tmp_path)
     passage = session.path()[-3]
     list(session.rewrite_from(passage.id, f"{COMES} and yawns."))
     deaf(provider)
+    if how == "a fault":
+        reads, faults = provider.reply, [RuntimeError("odd")]
+
+        def reply(request: ChatRequest) -> str:
+            if request.model == "m-scene" and faults:
+                raise faults.pop()
+            return reads(request)
+
+        provider.reply = reply
     say(session, "I nod to him.")
     assert session.path()[-1].content.startswith("Passage ")
     assert stands(session) == ("happened", True, True, 9)
