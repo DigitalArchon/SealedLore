@@ -456,13 +456,26 @@ def mark(
     """Where `text` names this part (sure), and where a he or she of their
     gender in a sentence naming them, or after one that does, may mean them
     (sure only when the two sentences name nobody among `others` who could
-    be meant: anyone of the same gender or of none said). Nothing already
-    a placeholder is marked again."""
+    be meant: anyone of the same gender or of none said). A part of their
+    name that is in the name of one of `others` too is nobody's to mark ("the
+    Ruiz place", with an Elena and a Marcus Ruiz), nor is one within another's
+    whole name. Nothing already a placeholder is marked again."""
     if not text:
         return []
     marks: list[Mark] = []
-    taken: list[tuple[int, int]] = []
-    for key in keys_of(card):
+    others = [other for other in others if other.id != card.id]
+    whole = card.name.strip()
+    shared = words_of_names(others)
+    shared |= {name.strip().casefold() for o in others for name in (o.name, *o.aliases)}
+    keys = [key for key in keys_of(card) if key == whole or key.casefold() not in shared]
+    taken = [
+        found.span()
+        for other in others
+        if any(re.search(rf"(?<!\w){re.escape(key)}(?!\w)", other.name) for key in keys)
+        and other.name.strip() != whole
+        for found in re.finditer(rf"(?<!\w){re.escape(other.name.strip())}(?!\w)", text)
+    ]
+    for key in keys:
         pattern = re.compile(rf"(?<![\w{{]){re.escape(key)}(?![\w}}])")
         for found in pattern.finditer(text):
             start, end = found.span()
@@ -471,11 +484,10 @@ def mark(
             taken.append((start, end))
             marks.append(Mark(start, end, found.group(0), "{" + key + "}", True))
     if gender in WORDS:
-        short = (_name_parts(card.name) or [card.name])[0]
+        short = (_name_parts(whole) or [whole])[0]
+        short = short if short in keys else whole
         words = set(WORDS[gender])
-        rivals = [
-            o for o in others if o.id != card.id and getattr(o, "gender", None) in (None, gender)
-        ]
+        rivals = [o for o in others if getattr(o, "gender", None) in (None, gender)]
         position, before = 0, ""
         for sentence in _SENTENCE_END.split(text):
             start_at = text.find(sentence, position)
@@ -675,15 +687,24 @@ def convert(
 
 def placeholder_problems(text: str, characters: Sequence[Character]) -> list[str]:
     """What is wrong with the placeholders in `text`, in words: one naming
-    nobody among `characters`, or a pronoun role that isn't one."""
+    nobody among `characters` or two of them, or a pronoun role that isn't
+    one."""
     if not text or ("{" not in text and "}" not in text):
         return []
-    keys = {key.casefold() for card in characters for key in keys_of(card)}
+    keys: dict[str, list[str]] = {}
+    for card in characters:
+        for key in {key.casefold() for key in keys_of(card)}:
+            keys.setdefault(key, []).append(card.name.strip())
     problems = []
     for found in PLACEHOLDER.finditer(text):
         key, role = found.group(1).strip(), found.group(2)
-        if key.casefold() not in keys:
+        names = keys.get(key.casefold(), [])
+        if not names:
             problems.append(f"{found.group(0)} names nobody in the plot")
+        elif len(names) > 1 and key.casefold() not in {name.casefold() for name in names}:
+            problems.append(
+                f"{found.group(0)} could be {' or '.join(names)}: write the whole name in it"
+            )
         elif role is not None and role.casefold() not in ROLES:
             problems.append(
                 f"{found.group(0)}: a pronoun is they, them, their, theirs or themselves"
@@ -706,7 +727,7 @@ def left_plain(text: str, characters: Sequence[Character]) -> list[str]:
         "their name: when someone else plays the part, only the placeholders change. Make it "
         "one too if it means them"
         for card in characters
-        if card.id in named and (plain := mark(text, card, None))
+        if card.id in named and (plain := mark(text, card, None, characters))
     ]
 
 

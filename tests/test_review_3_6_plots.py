@@ -733,3 +733,48 @@ def test_a_plots_writer_is_shown_the_story_as_it_reads():
     bundle = story(KNOCK)
     for shown in (document_from_story(bundle), document_from_story(bundle, for_model=True)):
         assert "{Elena" not in shown.model_dump_json()
+
+
+# --- names turned into placeholders ---------------------------------------------------
+
+
+def test_a_name_two_share_is_not_made_one_of_thems_placeholder():
+    from sealedlore.engine.part_words import apply, mark
+
+    marcus = Character(id="m", name="Marcus Ruiz", gender="male")
+    text = "Marcus Ruiz guards the door. Dr. Ruiz sleeps. Elena Ruiz wakes, and Elena is late."
+    for others in ([marcus], [marcus, ELENA]):
+        made = mark(text, ELENA, "female", others)
+        assert apply(text, made) == (
+            "Marcus Ruiz guards the door. Dr. Ruiz sleeps. {Elena Ruiz} wakes, and {Elena} is late."
+        )
+        assert all(item.sure for item in made)
+
+
+def test_a_first_name_within_someone_elses_whole_name_is_theirs():
+    from sealedlore.engine.part_words import apply, mark
+
+    ruiz = Character(id="r", name="Ruiz")
+    text = "Elena Ruiz knocks. Ruiz sleeps. She waits."
+    assert (
+        apply(text, mark(text, ruiz, None, [ELENA]))
+        == "Elena Ruiz knocks. {Ruiz} sleeps. She waits."
+    )
+
+
+def test_a_pronoun_of_one_of_two_with_a_first_name_says_the_whole_name():
+    from sealedlore.engine.part_words import apply, mark
+
+    other = Character(id="x", name="Elena Voss", gender="female")
+    text = "Elena Ruiz sleeps. She snores."
+    assert apply(text, mark(text, ELENA, "female", [other])) == (
+        "{Elena Ruiz} sleeps. {Elena Ruiz:They} snores."
+    )
+
+
+def test_a_placeholder_that_could_be_two_is_noted_on_import():
+    text = PLACEHOLDERS.replace("# Characters", "# Characters\n## Sam Ruiz\nA guard.\n")
+    noted = [p.message for p in parse_plot_markdown(text).problems if "could be" in p.message]
+    assert noted == [
+        "A placeholder: {Ruiz} could be Sam Ruiz or Elena Ruiz: write the whole name in it."
+    ]
