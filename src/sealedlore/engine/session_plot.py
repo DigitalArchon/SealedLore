@@ -917,8 +917,14 @@ class PlotRuntime:
             deep=True,
         )
         begun = self._begun_by_introductions(node, after, plot)
-        settled = settle_unconfirmed(plot, after, [event.id for event in begun], node_id=node.id)
-        released = release_unconfirmed(plot, after)
+        settled, released = [], []
+        if corrected is None:
+            settled = settle_unconfirmed(
+                plot, after, [event.id for event in begun], node_id=node.id
+            )
+            released = release_unconfirmed(plot, after)
+        # A corrected passage was counted when it was first read: each take of
+        # it counted again, and after five the event was taken as told.
         if corrected is None and after.events == before.events and not begun:
             return
         node.meta.chronicle = after

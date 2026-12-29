@@ -3,25 +3,40 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
 
 from sealedlore import cli
 from sealedlore.engine.attestation_check import check_attestation
-from sealedlore.models.config import ProviderConfig
-from sealedlore.providers.base import ProviderError
+from sealedlore.engine.plot_md import parse_plot_markdown
+from sealedlore.engine.prompt import TurnRequest
+from sealedlore.engine.session import StorySession
+from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.models.authoring import SettingsChange
+from sealedlore.models.character import Character
+from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.node import Node, Usage
+from sealedlore.models.scene import SceneState
+from sealedlore.models.story import Story
+from sealedlore.providers.base import ProviderError, StreamCompleted, TextDelta
+from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.private_mode import PrivateModeProvider
 from sealedlore.providers.tee import OUT_OF_REACH, TeeClient, TeeRefused
-from sealedlore.storage.repository import load_config
+from sealedlore.storage.repository import (
+    StoryBundle,
+    load_config,
+    read_api_log,
+    save_story_bundle,
+)
+from sealedlore.storage.scenario import bundle_from_scenario, fresh_playthrough
 
 # --- the network -------------------------------------------------------------------------
 
 
 def test_the_session_never_sends_on_another_models_attestation(tmp_path, story, cast):
-    from sealedlore.engine.session import StorySession
-    from sealedlore.models.config import Config
-    from sealedlore.providers.mock import MockChatProvider
-    from sealedlore.storage.repository import StoryBundle
-
     story.mode = "chat"
     story.defaults.main_model = "TEE/second"
     session = StorySession(
@@ -69,3 +84,339 @@ def test_a_private_models_check_that_never_ran_is_no_refusal(monkeypatch):
     )
     check = check_attestation(endpoint)
     assert check.outcome == "error" and "Refused" not in check.headline
+
+
+# --- playing a story ---------------------------------------------------------------------
+
+
+class Teller(MockChatProvider):
+    """The passage, and the scene read's answer, as they are set."""
+
+    def __init__(self) -> None:
+        super().__init__(["x"])
+        self.sent: list[str] = []
+        self.text = "A passage."
+        self.scene: dict = {}
+        self.answer: Callable[[str], str | None] = lambda _body: None
+
+    def fetch_model_prices(self):
+        return {}
+
+    def fetch_reasoning_defaults(self):
+        return {}
+
+    def stream(self, request):
+        body = "\n".join(part.text for message in request.messages for part in message.parts)
+        self.sent.append(body)
+        text = self.answer(body)
+        if text is None:
+            read = "THE CARD, before the latest passage" in body
+            text = json.dumps(self.scene) if read else self.text
+        yield TextDelta(text=text)
+        yield StreamCompleted(
+            usage=Usage(prompt_tokens=10, completion_tokens=5),
+            finish_reason="stop",
+            raw_usage={"prompt_tokens": 10},
+        )
+
+
+def play_on(tmp_path: Path, bundle: StoryBundle, **settings) -> tuple[StorySession, Teller]:
+    bundle.story.defaults.main_model = "m"
+    bundle.story.defaults.models_settled = True
+    save_story_bundle(bundle, root=tmp_path)
+    teller = Teller()
+    config = Config(
+        providers=[
+            ProviderConfig(name="n", base_url="https://e.invalid/v1", model="m", api_key="k")
+        ],
+        active_provider_name="n",
+        scene_model="reader",
+        private_provider=ProviderConfig(
+            name="private", base_url="http://localhost:1/v1", model="near"
+        ),
+        **settings,
+    )
+    session = StorySession(
+        bundle,
+        config,
+        teller,
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+        learn_corrections=False,
+    )
+    session._save_config = lambda: None
+    return session, teller
+
+
+def a_story(tmp_path: Path, **settings) -> tuple[StorySession, Teller]:
+    orla = Character(name="Orla Finch", summary="A smith.", is_player_available=True)
+    story = Story(title="The forge", held_character_id=orla.id)
+    return play_on(tmp_path, StoryBundle(story=story, cast=[orla]), **settings)
+
+
+def says(session: StorySession, text: str) -> None:
+    held = session.story.held_character_id
+    list(session.send(TurnRequest(speaker_id=held, user_text=text, controlled_character_id=held)))
+
+
+def scene_told(teller: Teller, since: int = 0) -> str:
+    """The scene card in the first request to the storyteller after `since`."""
+    body = next(b for b in teller.sent[since:] if "# TURN DIRECTIVES" in b)
+    return body[body.index("# THIS SCENE") : body.index("# TURN DIRECTIVES")]
+
+
+def passages(session: StorySession) -> list[Node]:
+    return [n for n in session.full_path() if n.kind == "assistant"]
+
+
+@pytest.mark.parametrize("how", ["regenerate", "change", "edit", "other take"])
+def test_a_scenes_condensed_part_goes_when_a_message_of_it_reads_otherwise(tmp_path, how):
+    session, _teller = a_story(tmp_path, private_budget=2_600, scene_reads="manual")
+    says(session, "Before the scene.")
+    near = Teller()
+    filler = "The rain went on against the shutters and nobody closed them. " * 12
+    said = iter(range(1, 100))
+
+    def answer(body: str) -> str:
+        if "THE SUMMARY SO FAR" in body or "condense" in body[:400].lower():
+            return "In short: " + " ".join(sorted({w for w in body.split() if w[:4] == "fact"}))
+        return f"fact{next(said)}x happens. {filler}"
+
+    near.answer = answer
+    session.enter_private(keep="disk", provider=near, model="near")
+    span = session.open_span
+    for turn in range(8):
+        says(session, f"Turn {turn}.")
+    history = session.private_history(span)
+    first = next(n for n in history if n.kind == "assistant" and n.meta.private_span)
+    covered = session._condensed_ids(span, history)
+    assert first.id in covered and first.id != span.scene_summary_through
+    gone = first.content.split()[0]
+    assert gone in span.scene_summary
+    if how == "edit":
+        session.edit_node(first.id, "Nothing at all happens here. " + filler)
+    elif how == "change":
+        list(session.revise_passage(first.id, "gentler"))
+    else:
+        list(session.regenerate(first.id))
+    if how == "other take":
+        # Condensed again from the new take; then the first one put back.
+        says(session, "On we go.")
+        gone = next(
+            n
+            for n in session.private_history(span)
+            if n.meta.private_span and n.kind == "assistant"
+        ).content.split()[0]
+        assert gone in span.scene_summary
+        list(session.switch_take(next(iter(passages(session)[1:])).id, -1) or ())
+    assert gone not in " ".join(node.content for node in session.full_path())
+    before = len(near.sent)
+    says(session, "Later.")
+    session.summarise_private()
+    assert not any(gone in body for body in near.sent[before:])
+
+
+def test_undo_on_an_opening_puts_the_starting_scene_back(tmp_path):
+    session, teller = a_story(tmp_path)
+    story, orla = session.story, session.cast[0]
+    story.setup.opening_mode = "as_written"
+    story.setup.opening_text = "Tobin Ash waits by the well as Orla comes up the lane."
+    story.setup.starting_scene = SceneState(location="The village green", situation="Market day.")
+    teller.scene = {"location": "The bottom of the well", "situation": "Orla is drowning."}
+    list(session.begin(orla.id))
+    assert story.scene.location == "The bottom of the well"
+    assert session.undo_scene_update()
+    assert (story.scene.location, story.scene.situation) == ("The village green", "Market day.")
+    assert story.scene.present_character_ids == [orla.id] and not session.scene_changed_here()
+    # Kept there: what is sent again from the start begins in it.
+    says(session, "I wave.")
+    teller.scene = {"location": "The mill, three days on", "situation": "It burns."}
+    says(session, "I run.")
+    teller.scene, sent = {}, len(teller.sent)
+    list(session.regenerate(passages(session)[1].id))
+    assert "Location: The village green" in scene_told(teller, sent)
+    first = next(n for n in session.path() if n.kind == "user")
+    session.delete_from(first.id, take_back=True)
+    assert story.scene.location == "The village green"
+    # The opening itself taken out, however its read left it.
+    session.delete_from(session.path()[0].id)
+    assert story.scene.location == "The village green"
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("move", ["demote", "promote"])
+def test_who_is_moved_keeps_their_place_where_the_story_begins(tmp_path, move, restarted):
+    session, teller = a_story(tmp_path)
+    story, orla = session.story, session.cast[0]
+    wenna = Character(name="Wenna Holt", summary="A miller.")
+    story.setup.opening_text = "It is dawn at the mill."
+    start = story.setup.starting_scene
+    start.location, start.present_character_ids = "The mill", [orla.id]
+    if move == "demote":
+        session.cast.append(wenna)
+        start.present_character_ids.append(wenna.id)
+    else:
+        session.supporting.append(wenna)
+        start.present_others = [wenna.name]
+    session.sync_unstarted_scene()
+    if restarted:
+        list(session.begin(orla.id))
+    getattr(session, move)(wenna.id)
+    if restarted:
+        bundle = fresh_playthrough(session.bundle, "Again")
+        session, teller = play_on(tmp_path, bundle)
+    list(session.begin(session.cast[0].id))
+    told = scene_told(teller)
+    here = told[told.index("IN THE SCENE") :].split("\n\n")[0]
+    assert "Wenna Holt" in here, told
+    present = session.story.scene
+    assert len(present.present_character_ids) + len(present.present_others) == 2
+
+
+@pytest.mark.parametrize("again", ["take back", "regenerate", "branch"])
+def test_a_story_that_opens_with_a_private_scene_steps_back_to_its_start(tmp_path, again):
+    session, teller = a_story(tmp_path)
+    session.set_scene(SceneState(location="The forge", present_character_ids=[session.cast[0].id]))
+    session.enter_private(keep="disk", provider=Teller(), model="near")
+    says(session, "Between us.")
+    list(session.close_private(""))
+    teller.scene = {"location": "The cellar", "situation": "They hide from the raid."}
+    says(session, "I go down.")
+    assert session.story.scene.location == "The cellar"
+    first = next(n for n in session.path() if n.kind == "user")
+    teller.scene, sent = {}, len(teller.sent)
+    if again == "take back":
+        session.delete_from(first.id, take_back=True)
+        assert session.story.scene.location == "The forge"
+        says(session, "I stay.")
+    elif again == "regenerate":
+        list(session.regenerate())
+    else:
+        list(session.rewrite_from(first.id, "I stay up here."))
+    assert "Location: The forge" in scene_told(teller, sent)
+
+
+def test_undo_review_leaves_a_scene_card_changed_since(tmp_path):
+    session, teller = a_story(tmp_path)
+    elena = Character(name="Elena Ruiz", summary="A doctor.")
+    session.supporting.append(elena)
+    orla = session.cast[0]
+    session.set_scene(
+        SceneState(
+            location="The forge",
+            present_character_ids=[orla.id],
+            present_others=["Elena Ruiz"],
+            tracked=True,
+        )
+    )
+    says(session, "I wait.")
+
+    def review(**change) -> None:
+        said = SettingsChange(reason="x", current="", id="c", **change)
+        assert session.apply_review([said]) == {"c": None}
+
+    # Corrected by hand since: the correction stays, by the names put back.
+    review(kind="character", target="Elena Ruiz", field="name", value="Ida Voss")
+    card = session.story.scene.model_copy(deep=True)
+    assert card.present_others == ["Ida Voss"]
+    card.location = "The cellar under the forge"
+    session.set_scene(card)
+    assert session.undo_review()
+    assert session.story.scene.location == "The cellar under the forge"
+    assert session.story.scene.present_others == ["Elena Ruiz"]
+    # Read from a passage since: whoever was moved is there as before.
+    review(kind="character_move", target="Elena Ruiz", value="cast")
+    assert elena.id in session.story.scene.present_character_ids
+    teller.scene = {"situation": "They argue."}
+    says(session, "I ask her.")
+    assert session.undo_review()
+    scene = session.story.scene
+    assert scene.situation == "They argue." and scene.present_others == ["Elena Ruiz"]
+    assert scene.present_character_ids == [orla.id]
+    # A guard: with nothing changed since, everything is as it was.
+    before = [
+        scene.model_copy(deep=True),
+        *(n.model_copy(deep=True).meta.scene for n in session.nodes),
+    ]
+    review(kind="character_move", target="Elena Ruiz", value="cast")
+    assert session.undo_review()
+    assert [session.story.scene, *(n.meta.scene for n in session.nodes)] == before
+
+
+def test_undo_review_puts_the_picture_style_back(tmp_path):
+    session, _teller = a_story(tmp_path)
+    session.story.image_style = "charcoal on brown paper"
+    change = SettingsChange(
+        kind="story", field="picture_style", value="anime", reason="x", current="", id="c"
+    )
+    assert session.apply_review([change]) == {"c": None}
+    assert session.story.picture_style and session.undo_review()
+    assert not session.story.picture_style
+    assert session.story.image_style == "charcoal on brown paper"
+
+
+BELL = """---
+title: The bell
+start: Day 1, 08:00
+---
+# World
+A quiet valley.
+# Characters
+## Orla Finch
+- role: player
+
+A smith.
+# Timeline
+## The bell rings
+- when: day 1
+- pacing: any
+- must happen: yes
+
+The bell in the tower rings and rings.
+"""
+
+
+def test_a_retake_of_a_corrected_passage_is_no_further_passage(tmp_path):
+    bundle = bundle_from_scenario(parse_plot_markdown(BELL).scenario)
+    bundle.story.held_character_id = bundle.cast[0].id
+    session, teller = play_on(tmp_path, bundle, plot_model="plot")
+    teller.answer = lambda body: "Orla sweeps." if "# TURN DIRECTIVES" in body else "{}"
+    event = session.story.plot.events[0].id
+    says(session, "I sweep.")
+    session.set_clock(session.chronicle.minutes + 60)
+    for _ in range(6):
+        list(session.regenerate())
+    status = session.chronicle.events[event]
+    assert (status.state, status.unconfirmed_passages) == ("directed", 1)
+    # A guard: passages after it count as ever.
+    says(session, "I sweep on.")
+    assert session.chronicle.events[event].unconfirmed_passages == 2
+
+
+def test_a_ledger_paid_for_is_on_the_log_without_its_chapter(tmp_path):
+    session, _teller = a_story(
+        tmp_path, story_ledger=True, archive_chunk_turns=2, auto_archive=False
+    )
+
+    class Cut(Teller):
+        def sibling(self):
+            return side
+
+        def stream(self, request):
+            if request.model == "summariser":
+                yield TextDelta(text="Half a chap")
+                yield StreamCompleted(usage=Usage(), finish_reason="length", raw_usage={})
+                return
+            yield from super().stream(request)
+
+    side = Teller()
+    side.text = "## BONDS\n- Orla owes the miller."
+    for turn in range(4):
+        says(session, f"On, {turn}.")
+    session.story.defaults.summarization_model = "summariser"
+    session.provider = Cut()
+    with pytest.raises(ProviderError, match="cut off"):
+        session.archive(session.next_chunk(allow_partial=True))
+    kinds = [entry["kind"] for entry in read_api_log(session.story.id, root=tmp_path)]
+    assert kinds.count("ledger_request") == kinds.count("ledger_response") == 1
+    assert not session.summaries

@@ -25,6 +25,7 @@ TEE model is private throughout and has none.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -85,6 +86,7 @@ from sealedlore.providers.privacy import (
 )
 from sealedlore.providers.tinfoil_v3 import X25519
 from sealedlore.threads import BackgroundThread
+from sealedlore.tree import path_to
 
 # Fewer than this many recent messages left in a private prompt, and the
 # story is too big for the private model: offer the handoff. Live, a 16k
@@ -983,17 +985,24 @@ class PrivateRuntime:
 
     @staticmethod
     def _condensed_ids(span: PrivateSpan, history: Sequence[Node]) -> list[str]:
-        """The scene's messages `span.scene_summary` stands in for, in order."""
+        """The scene's messages `span.scene_summary` stands in for, in order:
+        none once they aren't the ones it was written from."""
         if not span.scene_summary or not span.scene_summary_through:
             return []
-        ids: list[str] = []
+        covered: list[Node] = []
         for node in history:
             if node.meta.private_span == span.id:
-                ids.append(node.id)
+                covered.append(node)
             if node.id == span.scene_summary_through:
-                return ids
-        # The covered messages aren't on this path (taken back, or a retake
-        # among them): the summary describes messages that are gone.
+                # Another take of one, or one edited since: the summary went
+                # on saying what the author had taken out, to the private
+                # model and in what it wrote for the story (the review, Dec
+                # 29 2026). They are condensed again from what they say now.
+                if _as_condensed(covered) != span.scene_summary_of:
+                    return []
+                return [node.id for node in covered]
+        # The covered messages aren't on this path (taken back): the summary
+        # describes messages that are gone.
         return []
 
     def _condense_if_needed(self, turn, history: Sequence[Node], span: PrivateSpan) -> Iterator:
@@ -1083,6 +1092,13 @@ class PrivateRuntime:
             return False
         span.scene_summary = text
         span.scene_summary_through = chunk[-1].id
+        span.scene_summary_of = _as_condensed(
+            [
+                node
+                for node in path_to(self.nodes, chunk[-1].id)
+                if node.meta.private_span == span.id
+            ]
+        )
         self.save()
         yield SessionNotice(
             f"The private scene outgrew the private model's context: its oldest "
@@ -1454,10 +1470,10 @@ class PrivateRuntime:
             chunk = self._oldest_exchanges(rest, max(len(rest) // 2, 1) * 400, span.model)
             if not chunk:
                 return text
-            through = span.scene_summary_through
+            before = span.scene_summary_of
             for _event in self._condense(span, chunk, previous):
                 pass
-            if span.scene_summary_through == through:
+            if span.scene_summary_of == before:
                 return text  # not kept: the summary reads the scene as it is
         return text
 
@@ -1645,10 +1661,20 @@ class PrivateRuntime:
         aren't written moves to the nearest one above them that is."""
         update: dict[str, Any] = {}
         if span.id in memory and (span.scene_summary or span.scene_summary_through):
-            update.update(scene_summary=None, scene_summary_through=None)
+            update.update(scene_summary=None, scene_summary_through=None, scene_summary_of=None)
         if span.start_parent_id in doomed:
             update["start_parent_id"] = kept_above(span.start_parent_id)
         return update
+
+
+def _as_condensed(nodes: Sequence[Node]) -> str:
+    """A scene's messages as a summary of them was written: which, and what
+    each says."""
+    said = hashlib.sha256()
+    for node in nodes:
+        words = hashlib.sha256(f"{node.id}\0{node.content}\0{node.ooc or ''}".encode())
+        said.update(words.digest())
+    return said.hexdigest()
 
 
 def _reply_record(completed: Any) -> dict[str, Any]:

@@ -445,6 +445,10 @@ class ReviewSnapshot:
     # A move or a supporting rename rewrites the scene on every node, and a
     # model change becomes the provider's default: both come back too.
     scenes: dict[str, tuple[SceneState | None, SceneByHand | None]] = field(default_factory=dict)
+    # The scene cards as applying the review left them, the starting scene's
+    # and the live one's under their own names: one that reads otherwise by
+    # the time of the Undo has been changed since, by hand or by a read.
+    applied: dict[str, Any] = field(default_factory=dict)
     provider_model: str | None = None
 
 
@@ -2572,11 +2576,11 @@ class StorySession(
             # The rewritten turn goes out as a turn sent there would, with the
             # settings the original was sent with.
             self.story.active_leaf_id = parent.id if parent else None
-            if parent is None:
+            if self.path():
+                self._sync_scene()
+            else:
                 start = original.meta.scene or self.story.setup.starting_scene
                 self.story.scene = start.model_copy(deep=True)
-            else:
-                self._sync_scene()
             self.pending_branch = (parent.id if parent else None, name)
             meta = original.meta
             yield from self.send(
@@ -3645,7 +3649,14 @@ class StorySession(
             ledger_on(previous),
             earlier="" if ledger_on(previous) else "\n\n".join(s.content for s in previous),
         )
-        text, completed = self._summarise(chunk, previous[-1] if previous else None)
+        try:
+            text, completed = self._summarise(chunk, previous[-1] if previous else None)
+        except BaseException:
+            if ledger is not None and ledger.thread is not None:
+                # Already sent: on the log and in the cost, though the chapter
+                # it was for isn't kept.
+                self._finish_ledger(ledger)
+            raise
         summary = Summary(
             covered_node_ids=[node.id for node in chunk],
             content=text,
@@ -3983,12 +3994,16 @@ class StorySession(
                 )
         self.story.updated_at = utc_now_iso()
         self.last_result = None
-        if node.parent_id is None and node.meta.scene is not None and not self.path():
-            # The story's first message taken out: back to the scene it began
-            # in, stamped on it when it was attached. With nothing left on the
+        if node.meta.scene is not None and not self.path():
+            # The story's first message taken out (its first after a private
+            # scene it opened with, too): back to the scene it began in,
+            # stamped on it when it was attached. With nothing left on the
             # path the live scene was whatever stood last (the review, Oct 20
-            # 2026: a take back of the first turn kept the end's scene).
-            self.story.scene = node.meta.scene.model_copy(deep=True)
+            # 2026: a take back of the first turn kept the end's scene). An
+            # opening used as written holds what its read made of it by now.
+            read = node.meta.scene.source == "story"
+            stamped = self._scene_at_start(node) if read else node.meta.scene
+            self.story.scene = stamped.model_copy(deep=True)
         # Scene state lives on the nodes, so stepping back steps the roster back.
         self._sync_scene()
         self.sync_unstarted_scene()
@@ -4687,7 +4702,16 @@ class StorySession(
             return False
         leaf = self.path()[-1]
         kept, leaf.meta.scene_by_hand = leaf.meta.scene_by_hand, None
-        leaf.meta.scene = kept.card if kept is not None else None
+        if kept is not None:
+            leaf.meta.scene = kept.card
+        elif snapshot_index(self.path()[:-1]) is None:
+            # The story's first message, its opening used as written: nothing
+            # above it says where the story began. Left with none, the card
+            # stayed as the read had it, and whatever was sent again from the
+            # start was told the scene the story had reached since.
+            leaf.meta.scene = self._scene_at_start(leaf)
+        else:
+            leaf.meta.scene = None
         logged = kept.ended if kept is not None else ()
         self.story.scene_log = [
             entry
@@ -4697,6 +4721,16 @@ class StorySession(
         self._sync_scene()
         self.save()
         return True
+
+    def _scene_at_start(self, first: Node) -> SceneState:
+        """The scene the story began in, as `begin` had it when `first` was
+        its first message: Setup's, with whoever is played in it."""
+        scene = self.story.setup.starting_scene.model_copy(deep=True)
+        scene.source, scene.changes, scene.set_at_node_id = "author", [], None
+        held = self._character(first.meta.controlled_character_id)
+        if held is not None and held.id not in scene.present_character_ids:
+            scene.present_character_ids.append(held.id)
+        return scene
 
     def scene_log_on_path(self) -> list[SceneLogEntry]:
         return log_on_path(self.story.scene_log, self.path())
@@ -4956,7 +4990,11 @@ class StorySession(
         return card
 
     def _all_scenes(self) -> Iterator[SceneState]:
+        """Every scene card the story keeps, for what changes them all alike:
+        the live one, the one it begins in (`sync_unstarted_scene` puts it over
+        the live one at Start, and a Restart goes back to it), each message's."""
         yield self.story.scene
+        yield self.story.setup.starting_scene
         for node in self.nodes:
             yield from node.meta.scene_cards()
 
@@ -5551,6 +5589,12 @@ class StorySession(
             if sent_director_turn:
                 record.applied_ids.append("director")
             record.undone = False
+        applied: dict[str, Any] = {
+            node.id: deepcopy((node.meta.scene, node.meta.scene_by_hand)) for node in self.nodes
+        }
+        applied["live"] = deepcopy(self.story.scene)
+        applied["start"] = deepcopy(self.story.setup.starting_scene)
+        self.review_undo = replace(self.review_undo, applied=applied)
         self.story.updated_at = utc_now_iso()
         self.save()
         return results
@@ -5567,7 +5611,10 @@ class StorySession(
         self.review_undo = None
 
     def undo_review(self) -> bool:
-        """Put the settings back as they were before the last applied review."""
+        """Put the settings back as they were before the last applied review.
+        A scene card changed since it was applied (corrected by hand, or read
+        from a passage written after it) stays, with whoever the review
+        renamed or moved named there as they are again."""
         snapshot = self.review_undo
         if snapshot is None:
             return False
@@ -5576,17 +5623,32 @@ class StorySession(
         # Everything a change can touch; the playthrough (leaf, scene log,
         # held character) stays as it is now.
         live.title = restored.title
+        live.picture_style = restored.picture_style
+        live.image_style = restored.image_style
         live.world_bible = restored.world_bible
+        applied = snapshot.applied
+        if live.scene == applied.get("live"):
+            live.scene = restored.scene
+        else:
+            self._as_before_review(live.scene, snapshot)
+        if live.setup.starting_scene != applied.get("start"):
+            # Set on the Scene page since, before the story began.
+            kept, pinned = live.setup.starting_scene, live.setup.absent_at_start
+            self._as_before_review(kept, snapshot)
+            restored.setup.starting_scene, restored.setup.absent_at_start = kept, pinned
         live.setup = restored.setup
         live.defaults = restored.defaults
         live.style = restored.style
         live.prompt_edits = restored.prompt_edits
+        for node in self.nodes:
+            if (node.meta.scene, node.meta.scene_by_hand) == applied.get(node.id):
+                node.meta.scene, node.meta.scene_by_hand = snapshot.scenes[node.id]
+                continue
+            for scene in node.meta.scene_cards():
+                self._as_before_review(scene, snapshot)
         self.bundle.cast[:] = snapshot.cast
         self.bundle.supporting.characters[:] = snapshot.supporting
         self.bundle.lore[:] = snapshot.lore
-        for node in self.nodes:
-            if node.id in snapshot.scenes:
-                node.meta.scene, node.meta.scene_by_hand = snapshot.scenes[node.id]
         provider = self.config.active_provider()
         if (
             provider is not None
@@ -5604,6 +5666,25 @@ class StorySession(
         self.story.updated_at = utc_now_iso()
         self.save()
         return True
+
+    def _as_before_review(self, scene: SceneState, snapshot: ReviewSnapshot) -> None:
+        """Everyone on `scene`, a card kept through an Undo, as the cards
+        being put back have them: by id for the cast, else by name. Called
+        while the review's own cards still stand."""
+        cast = {card.id: card for card in snapshot.cast}
+        supporting = {card.id: card for card in snapshot.supporting}
+        for card in self.cast:
+            if card.id not in cast:
+                # Moved to the cast by the review, or added by it: someone the
+                # card says is there still is, by the name they have again.
+                move_out_of_cast(scene, supporting.get(card.id, card))
+        names = {card.name.strip().casefold() for card in (*self.cast, *self.supporting)}
+        for card in self.supporting:
+            if card.id in cast:
+                move_into_cast(scene, card)
+            elif card.id in supporting and supporting[card.id].name != card.name:
+                others = names - {card.name.strip().casefold()}
+                rename_in_scene(scene, card, supporting[card.id].name, keep=others)
 
     def rename_on_rosters(self, character: Character, old_name: str) -> None:
         """A card renamed by hand keeps its place on every roster it was on by
@@ -5623,7 +5704,7 @@ class StorySession(
         if new_name.casefold() in others:
             return
         before = Character(id=character.id, name=old_name, aliases=list(character.aliases))
-        for scene in (*self._all_scenes(), self.story.setup.starting_scene):
+        for scene in self._all_scenes():
             rename_in_scene(scene, before, character.name, keep=others)
         self.save()
 
@@ -5831,9 +5912,17 @@ class StorySession(
         ]
 
     def _attach(self, node: Node, *, parent: Node | None) -> None:
-        if parent is None and node.meta.scene is None:
+        if node.meta.scene is None and (
+            parent is None
+            or (
+                node.meta.private_span is None
+                and all(n.meta.private_span for n in path_to(self.nodes, parent.id))
+            )
+        ):
             # Every path starts from a scene, so no branch ever falls back
-            # to another branch's. Set at no message of this path.
+            # to another branch's; so does what the models read of one that
+            # opens with a private scene, whose messages they never see. Set
+            # at no message of this path.
             start = {"set_at_node_id": None}
             node.meta.scene = self.story.scene.model_copy(deep=True, update=start)
         if parent is not None:

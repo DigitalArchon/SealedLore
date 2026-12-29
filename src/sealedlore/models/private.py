@@ -130,11 +130,14 @@ class PrivateSpan(BaseModel):
     # passages ("encrypted" on a private/ model).
     summary_tee: str | None = None
     # A scene that outgrows the private model's context is condensed by the
-    # private model itself: a rolling summary of its oldest messages, and the
-    # last message it covers. Scene text, so a memory-only span never writes
-    # it to disk (`bundle_to_save` blanks it).
+    # private model itself: a rolling summary of its oldest messages, the last
+    # message it covers, and a sha256 of all it covers as they read when it
+    # was written: one of them retaken, changed or edited since, the summary
+    # is of words that are gone, and isn't used. Scene text, so a memory-only
+    # span never writes it to disk (`bundle_to_save` blanks it).
     scene_summary: str | None = None
     scene_summary_through: str | None = None
+    scene_summary_of: str | None = None
 
 
 class PrivatePrompt(BaseModel):

@@ -233,6 +233,11 @@ class FollowUpRuntime:
         self.bundle.cast[:] = undo.cast
         self.bundle.supporting.characters[:] = undo.supporting
         self.bundle.lore[:] = undo.lore
+        # The cards and texts above, as whoever plays each part had filled them:
+        # a plot written again takes the old one's templates away, and put
+        # back without them its words no longer followed a part's player.
+        live.swaps = kept.swaps
+        live.part_templates = kept.part_templates
         undo.turn.undone = True
         self.forget_review_undo()
         self._sync_scene()
