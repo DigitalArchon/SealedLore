@@ -29,9 +29,10 @@ the author's own, its checkpoints listed as models, nothing charged.
 from __future__ import annotations
 
 import base64
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
 
@@ -53,8 +54,10 @@ from sealedlore.providers.local_images import (
     is_local,
     list_models,
 )
-from sealedlore.providers.media_http import MediaHttp, MediaTimedOut
+from sealedlore.providers.media_http import ConnectionDropped, MediaHttp, MediaTimedOut
 from sealedlore.providers.privacy import MEDIA_WAY_OUT, plain_refusal
+
+_T = TypeVar("_T")
 
 # How long a picture is waited for. NanoGPT's endpoint is synchronous and
 # sends nothing until the picture is done: Seedream 5.0 Pro took 109-150 s
@@ -64,6 +67,12 @@ from sealedlore.providers.privacy import MEDIA_WAY_OUT, plain_refusal
 IMAGE_TIMEOUT_SECONDS = 1200.0
 # How often a WaveSpeed picture is asked after.
 POLL_SECONDS = 2.0
+# A picture already made is paid for whether or not it comes, so a download
+# or a status question that drops is asked again, this often, for so long.
+AGAIN_SECONDS = 5.0
+PATIENCE_SECONDS = 120.0
+# One status question's whole answer, at most.
+STATUS_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -91,10 +100,25 @@ class ImageModelInfo:
 
 
 @dataclass(frozen=True)
+class Uncollected:
+    """Pictures asked for (and paid for) that haven't come: what asks for them
+    again without asking for others. Their links, good for a while, or
+    WaveSpeed's own id of the request until it says it is done."""
+
+    links: tuple[str, ...] = ()
+    prediction: str = ""
+
+
+@dataclass(frozen=True)
 class ImageReply:
     images: list[bytes]
     raw: dict[str, Any]
     cost: float | None
+    # Pictures the endpoint made that aren't in `images`, why, and what asks
+    # for them again (None: nothing can, their links are gone).
+    missing: int = 0
+    problem: str = ""
+    uncollected: Uncollected | None = None
 
 
 def parse_image_models(body: Any) -> list[ImageModelInfo]:
@@ -341,20 +365,47 @@ class ImageClient:
 
     def generate(self, payload: dict[str, Any]) -> ImageReply:
         """The picture made, kept in the run's call log (call_log.py)."""
+
+        def ask() -> ImageReply:
+            if self.api in LOCAL_IMAGE_APIS:
+                return self._own_server(payload)
+            if self.api == "wavespeed":
+                return self._wavespeed(payload)
+            return self._made(payload)
+
+        return self._called(str(payload.get("model") or ""), ask)
+
+    def collect(self, uncollected: Uncollected, model: str) -> ImageReply:
+        """Pictures an earlier request made, fetched now: nothing is asked
+        for that would be paid for. What still doesn't come is in the reply,
+        as it was."""
+
+        def ask() -> ImageReply:
+            if not uncollected.prediction:
+                return self._gathered(list(uncollected.links), {}, None)
+            if self.api != "wavespeed":
+                return ImageReply(
+                    [],
+                    {},
+                    None,
+                    problem="only WaveSpeed can be asked for it, and Settings → Images has "
+                    "another picture endpoint now",
+                    uncollected=uncollected,
+                )
+            return self._predicted(wavespeed.Prediction(id=uncollected.prediction, status=""))
+
+        return self._called(model, ask)
+
+    def _called(self, model: str, ask: Callable[[], ImageReply]) -> ImageReply:
         call = CALLS.start(
             PICTURE,
-            str(payload.get("model") or ""),
+            model,
             endpoint=MEDIA_SERVICES.get(self.api, self.api),
             address=self.base_url,
             protection=plain_protection(self.base_url),
         )
         try:
-            if self.api in LOCAL_IMAGE_APIS:
-                reply = self._own_server(payload)
-            elif self.api == "wavespeed":
-                reply = self._wavespeed(payload)
-            else:
-                reply = self._made(payload)
+            reply = ask()
         except StreamCancelled:
             CALLS.finish(call, "stopped")
             raise
@@ -362,8 +413,12 @@ class ImageClient:
             CALLS.finish(call, "failed", detail=str(exc).splitlines()[0] if str(exc) else "")
             raise
         count = len(reply.images)
+        stopped = reply.problem and self.http.cancelled
         CALLS.finish(
-            call, "done", detail=f"{count} picture{'s' if count != 1 else ''}", cost=reply.cost
+            call,
+            "stopped" if stopped else "failed" if reply.problem else "done",
+            detail=reply.problem or f"{count} picture{'s' if count != 1 else ''}",
+            cost=reply.cost,
         )
         return reply
 
@@ -375,16 +430,20 @@ class ImageClient:
             raise ProviderError(f"{self.endpoint} returned a non-JSON body") from exc
         if not isinstance(body, dict):
             raise ProviderError(f"{self.endpoint} returned {type(body).__name__}")
-        images = [self._image(item) for item in body.get("data") or [] if isinstance(item, dict)]
-        images = [image for image in images if image]
-        if not images:
-            raise ProviderError("the image reply held no pictures", body=response.text[:2000])
+        # What was charged, read before anything is fetched: it stands whether
+        # or not the pictures come.
         cost = stated_cost(body.get("cost"))
         usage = body.get("usage")
         if cost is None and isinstance(usage, dict):
             cost = stated_cost(usage.get("cost"))
         raw = {key: value for key, value in body.items() if key != "data"}
-        return ImageReply(images=images, raw=raw, cost=cost)
+        came: list[bytes | str] = []
+        for item in stated_list(body.get("data")):
+            if isinstance(item, dict) and (found := _picture_or_link(item)):
+                came.append(found)
+        if not came and cost is None:
+            raise ProviderError("the image reply held no pictures", body=response.text[:2000])
+        return self._gathered(came, raw, cost)
 
     def _own_server(self, payload: dict[str, Any]) -> ImageReply:
         """ComfyUI or AUTOMATIC1111 / Forge: nothing charged on this computer
@@ -401,24 +460,98 @@ class ImageClient:
         refs = body.get("images")
         if refs:
             body["images"] = [self._uploaded(url, i) for i, url in enumerate(refs, start=1)]
-        prediction = wavespeed.submit(self.http, model, body)
-        waited = 0.0
+        return self._predicted(wavespeed.submit(self.http, model, body))
+
+    def _predicted(self, prediction: wavespeed.Prediction) -> ImageReply:
+        """A request WaveSpeed has taken, followed until its pictures come.
+        Its id is what they can be asked for by, so an answer that doesn't
+        come, or a wait that runs out, never loses it."""
+        asked = prediction.id
+        started = time.monotonic()
         while prediction.status != wavespeed.DONE:
             if prediction.status in wavespeed.FAILED:
                 raise ProviderError(
                     f"WaveSpeed: the picture {prediction.status}"
                     + (f": {prediction.error}" if prediction.error else "")
                 )
-            if waited > self.http.timeout_seconds:
-                raise MediaTimedOut("WaveSpeed: no picture after the time allowed")
-            self.http.wait(POLL_SECONDS)
-            waited += POLL_SECONDS
-            prediction = wavespeed.result(self.http, prediction.id)
-        images = [self._fetch(url) for url in prediction.outputs]
-        images = [image for image in images if image]
-        if not images:
+            late = time.monotonic() - started > self.http.timeout_seconds
+            problem = "WaveSpeed: no picture after the time allowed" if late else ""
+            if not problem:
+                self.http.wait(POLL_SECONDS)
+                try:
+                    prediction = self._again(
+                        lambda: wavespeed.result(self.http, asked, seconds=STATUS_SECONDS)
+                    )
+                except StreamCancelled:
+                    raise
+                except ProviderError as exc:
+                    if exc.status_code in (404, 410):
+                        raise  # WaveSpeed has no such request (any more)
+                    problem = str(exc)
+            if problem:
+                return ImageReply(
+                    [],
+                    {"id": asked},
+                    None,
+                    problem=problem,
+                    uncollected=Uncollected(prediction=asked),
+                )
+        if not prediction.outputs:
             raise ProviderError("the image reply held no pictures")
-        return ImageReply(images=images, raw={"id": prediction.id}, cost=None)
+        return self._gathered(list(prediction.outputs), {"id": asked}, None)
+
+    def _again(self, ask: Callable[[], _T], ends: float | None = None) -> _T:
+        """What `ask` answers, about a picture already paid for: asked again
+        when its connection drops or the service falters, until it answers or
+        PATIENCE_SECONDS (`ends`) are over. A Stop ends it at once."""
+        ends = time.monotonic() + PATIENCE_SECONDS if ends is None else ends
+        while True:
+            try:
+                return ask()
+            except StreamCancelled:
+                raise
+            except ProviderError as exc:
+                if not _may_come_yet(exc) or time.monotonic() >= ends:
+                    raise
+            self.http.wait(AGAIN_SECONDS)
+
+    def _gathered(
+        self, came: Sequence[bytes | str], raw: dict[str, Any], cost: float | None
+    ) -> ImageReply:
+        """The pictures of a reply, those that are links fetched. One that
+        can't be fetched costs neither the others nor what was charged."""
+        images: list[bytes] = []
+        left: list[str] = []
+        missing = 0
+        problem = ""
+        ends = time.monotonic() + PATIENCE_SECONDS
+        for one in came:
+            if isinstance(one, bytes):
+                images.append(one)
+                continue
+            try:
+                # Once stopped, nothing more is asked for (MediaHttp refuses).
+                images.append(self._again(lambda link=one: self._fetch(link), ends))
+            except ProviderError as exc:
+                missing += 1
+                stopped = isinstance(exc, StreamCancelled)
+                problem = (
+                    "stopped before it was fetched"
+                    if stopped
+                    else f"couldn't fetch the picture: {exc}"
+                )
+                if stopped or _may_come_yet(exc):
+                    left.append(one)
+        if not images and not problem:
+            problem = "the image reply held no pictures"
+        return ImageReply(
+            images=images,
+            raw=raw,
+            cost=cost,
+            missing=missing,
+            problem=problem,
+            uncollected=Uncollected(links=tuple(left)) if left else None,
+        )
 
     def _uploaded(self, url: str, index: int) -> str:
         if not url.startswith("data:"):
@@ -430,30 +563,34 @@ class ImageClient:
             self.http, base64.b64decode(encoded), f"reference-{index}.{ext}", media_type
         )
 
-    def _image(self, item: dict[str, Any]) -> bytes | None:
-        encoded = item.get("b64_json")
-        if isinstance(encoded, str) and encoded:
-            if encoded.startswith("data:"):
-                encoded = encoded.partition(",")[2]
-            try:
-                return base64.b64decode(encoded)
-            except ValueError:
-                return None
-        url = item.get("url")
-        if isinstance(url, str):
-            return self._fetch(url)
-        return None
+    def _fetch(self, url: str) -> bytes:
+        """A picture at a short-lived https link: fetched at once, and never
+        handed the key (it is someone's storage)."""
+        whole = self.http.timeout_seconds
+        return self.http.request("GET", url, authorised=False, seconds=whole).content
 
-    def _fetch(self, url: str) -> bytes | None:
-        """A picture at a short-lived https link: fetched at once, never
-        stored, and never handed the key (it is someone's storage)."""
-        if not url.startswith("https://"):
-            return None
+
+def _picture_or_link(item: dict[str, Any]) -> bytes | str | None:
+    """One picture of a reply: its bytes, or the https link it is at."""
+    encoded = item.get("b64_json")
+    if isinstance(encoded, str) and encoded:
+        if encoded.startswith("data:"):
+            encoded = encoded.partition(",")[2]
         try:
-            reply = self.http.request("GET", url, authorised=False)
-        except ProviderError as exc:
-            raise ProviderError(f"couldn't fetch the picture: {exc}") from exc
-        return reply.content
+            return base64.b64decode(encoded)
+        except ValueError:
+            return None
+    url = item.get("url")
+    return url if isinstance(url, str) and url.startswith("https://") else None
+
+
+def _may_come_yet(error: ProviderError) -> bool:
+    """Whether what wasn't fetched may be there still: the connection dropped,
+    or the service faltered, not that it said it has no such thing."""
+    if isinstance(error, (ConnectionDropped, MediaTimedOut)):
+        return True
+    code = error.status_code or 0
+    return code >= 500 or code in (408, 425, 429)
 
 
 def list_image_models(

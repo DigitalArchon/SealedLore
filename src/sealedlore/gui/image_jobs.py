@@ -18,7 +18,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from sealedlore.engine.images import ImageRequest, run_image_request
+from sealedlore.engine.images import ImageRequest, PicturesMissing, run_image_request
 from sealedlore.gui.workers import Fetching, run_detached
 from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.config import Config, without_password
@@ -185,6 +185,9 @@ class ImageJob:
     store: PictureStore
     thread: BackgroundThread | None = None
     records: list[GeneratedImage] = field(default_factory=list)
+    # What to send for the pictures that didn't come (engine/images.py
+    # `PicturesMissing`), when some were made.
+    left: ImageRequest | None = None
     error: str | None = None
     timed_out: bool = False
     stopped: bool = False
@@ -194,14 +197,19 @@ class ImageJob:
 class FailedPicture:
     """A picture that didn't come back, kept until the author retries,
     edits or dismisses it (for this run of the app only: the API log keeps
-    the error). Stopping isn't failing: a stopped job keeps nothing."""
+    the error). Stopping isn't failing: a stopped job keeps nothing, but for
+    a picture that had been made already."""
 
     job_id: str
+    # What Retry sends. With its `made`, the picture was made and is paid
+    # for: Retry fetches it, and draws nothing.
     request: ImageRequest
     store: PictureStore
     message: str
     # Nothing came back in time: the service may still make it and charge.
     timed_out: bool = False
+    # Others of the same request came.
+    partly: bool = False
 
 
 class ImageJobs(QObject):
@@ -230,6 +238,8 @@ class ImageJobs(QObject):
                 job.records = run_image_request(job.client, job.request, store=job.store)
             except StreamCancelled:
                 job.stopped = True
+            except PicturesMissing as exc:
+                job.records, job.left, job.error = exc.records, exc.request, str(exc)
             except MediaTimedOut as exc:
                 job.error, job.timed_out = str(exc), True
             except Exception as exc:  # shown to the author, never lost
@@ -290,16 +300,24 @@ class ImageJobs(QObject):
         if job is None:
             return
         story_id = job.request.story_id
+        message = ""
+        if job.stopped and job.request.made is None:
+            pass  # nothing kept but what came
+        elif job.left is not None or not job.records:
+            # Before `finished`, whose rebuild then shows both.
+            message = job.error or ("stopped" if job.stopped else "no picture came back")
+            self.failures[job.id] = FailedPicture(
+                job.id,
+                job.left or job.request,
+                job.store,
+                message,
+                timed_out=job.timed_out,
+                partly=bool(job.records),
+            )
         if job.records:
             # Kept even when stopped: the service finished it and charged for it.
             self.finished.emit(job.id, story_id, job.records, job.store)
-        elif job.stopped:
-            self.failed.emit(job.id, story_id, "")
-        else:
-            message = job.error or "no picture came back"
-            self.failures[job.id] = FailedPicture(
-                job.id, job.request, job.store, message, timed_out=job.timed_out
-            )
+        if message or not job.records:
             self.failed.emit(job.id, story_id, message)
         job.thread = None
         self.changed.emit()

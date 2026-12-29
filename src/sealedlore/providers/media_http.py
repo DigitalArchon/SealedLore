@@ -26,8 +26,10 @@ pointed, never taken for a reply with nothing in it (DA Media Browser's
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import threading
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlparse
 
@@ -35,7 +37,7 @@ import httpx
 
 from sealedlore.models.config import _same_host, shown
 from sealedlore.providers.base import ProviderError, StreamCancelled, checked_key
-from sealedlore.providers.http import make_client, reply_json, traced_socket
+from sealedlore.providers.http import make_client, reply_json, traced_socket, within
 from sealedlore.providers.privacy import MEDIA_WAY_OUT, plain_refusal
 from sealedlore.providers.streaming import (
     RETRY_ATTEMPTS,
@@ -55,10 +57,23 @@ MEDIA_MAX_BYTES = 256 * 1024 * 1024
 # Headers about the bytes as they came, which no longer describe them once
 # read and decoded.
 _REREAD_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
+# What a connection that failed raises, and not a request refused here (a
+# redirect that isn't followed, a body that can't be decoded).
+_DROPPED = (
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+    httpx.ProxyError,
+    httpx.ConnectTimeout,
+    OSError,
+)
 
 
 class SpendingCapReached(ProviderError):
     """The key's spending limit is reached; waiting a few seconds won't help."""
+
+
+class ConnectionDropped(ProviderError):
+    """The connection failed, or never opened: nothing was answered."""
 
 
 class MediaTimedOut(ProviderError):
@@ -185,6 +200,7 @@ class MediaHttp:
         *,
         makes: bool = False,
         authorised: bool = True,
+        seconds: float | None = None,
         **kwargs: Any,
     ) -> httpx.Response:
         """Send and return a successful response; ProviderError otherwise.
@@ -192,10 +208,12 @@ class MediaHttp:
         `makes`: the request creates something that is paid for, so it is
         retried only after a 429 (see the module docstring). `authorised`:
         False for a download from a storage host, which must never be handed
-        the key."""
+        the key. `seconds`: how long the whole answer may take, where that is
+        known; `timeout_seconds` is for each read of it, so a reply sent a
+        little at a time has no end otherwise."""
         for attempt in range(RETRY_ATTEMPTS + 1):
             try:
-                return self._once(method, url, authorised=authorised, **kwargs)
+                return self._once(method, url, authorised=authorised, seconds=seconds, **kwargs)
             except ProviderError as exc:
                 if spending_cap(exc):
                     raise SpendingCapReached(
@@ -209,7 +227,25 @@ class MediaHttp:
             self.wait(delay)
         raise AssertionError("unreachable")
 
-    def _once(self, method: str, url: str, *, authorised: bool, **kwargs: Any) -> httpx.Response:
+    @contextlib.contextmanager
+    def _held(self, seconds: float | None) -> Iterator[dict[str, Any]]:
+        """A request's extensions: the socket `cancel` shuts, and with
+        `seconds` the whole answer held to them."""
+        if seconds is None:
+            yield {"trace": self._trace}
+            return
+        with within(seconds, lambda: self._cancelled, trace=self._trace) as extensions:
+            yield extensions
+
+    def _once(
+        self,
+        method: str,
+        url: str,
+        *,
+        authorised: bool,
+        seconds: float | None = None,
+        **kwargs: Any,
+    ) -> httpx.Response:
         if self._cancelled:
             raise StreamCancelled()
         # Never to an end-to-end encrypted endpoint, nor one of Chutes' TEE
@@ -233,14 +269,17 @@ class MediaHttp:
             )
         follow = follows_redirects(headers, kwargs)
         try:
-            with self._get_client().stream(
-                method,
-                url,
-                headers=headers,
-                extensions={"trace": self._trace},
-                follow_redirects=follow,
-                **kwargs,
-            ) as streamed:
+            with (
+                self._held(seconds) as extensions,
+                self._get_client().stream(
+                    method,
+                    url,
+                    headers=headers,
+                    extensions=extensions,
+                    follow_redirects=follow,
+                    **kwargs,
+                ) as streamed,
+            ):
                 # Read a piece at a time, and only so far: read whole, a reply
                 # (or a refusal) could be as large as the other end liked.
                 failed = streamed.status_code >= 400
@@ -268,9 +307,13 @@ class MediaHttp:
                 exc, httpx.ConnectTimeout
             ):
                 raise MediaTimedOut(
-                    f"{_where(url)} sent no reply within {_minutes(self.timeout_seconds)}"
+                    f"{_where(url)} sent no reply within "
+                    f"{_minutes(seconds or self.timeout_seconds)}"
                 ) from exc
-            raise ProviderError(f"{_where(url)} failed: {exc or type(exc).__name__}") from exc
+            dropped = isinstance(exc, _DROPPED)
+            raise (ConnectionDropped if dropped else ProviderError)(
+                f"{_where(url)} failed: {exc or type(exc).__name__}"
+            ) from exc
         if self._cancelled:
             raise StreamCancelled()
         if 300 <= response.status_code < 400:

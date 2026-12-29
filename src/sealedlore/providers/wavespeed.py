@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sealedlore.providers.base import ProviderError, stated_cost, stated_list
+from sealedlore.providers.http import LISTING_SECONDS
 from sealedlore.providers.media_http import MediaHttp
 
 DONE = "completed"
@@ -41,14 +42,14 @@ def _data(body: Any, what: str) -> dict:
 def submit(http: MediaHttp, model: str, body: dict[str, Any]) -> Prediction:
     url = f"{http.base_url.rstrip('/')}/{model.strip('/')}"
     data = _data(http.json("POST", url, json=body, makes=True), "submit")
-    if not isinstance(data.get("id"), str):
+    if not (isinstance(data.get("id"), str) and data["id"]):
         raise ProviderError("WaveSpeed accepted the request but gave no id", body=str(data)[:2000])
     return _prediction(data)
 
 
-def result(http: MediaHttp, prediction_id: str) -> Prediction:
+def result(http: MediaHttp, prediction_id: str, *, seconds: float | None = None) -> Prediction:
     url = f"{http.base_url.rstrip('/')}/predictions/{prediction_id}/result"
-    return _prediction(_data(http.json("GET", url), "result"))
+    return _prediction(_data(http.json("GET", url, seconds=seconds), "result"))
 
 
 def _prediction(data: dict) -> Prediction:
@@ -85,7 +86,8 @@ def price(http: MediaHttp, model: str, inputs: dict[str, Any]) -> float | None:
 
 
 def models(http: MediaHttp) -> list[dict]:
-    body = http.json("GET", f"{http.base_url.rstrip('/')}/models")
+    url = f"{http.base_url.rstrip('/')}/models"
+    body = http.json("GET", url, seconds=LISTING_SECONDS)
     items = body.get("data") if isinstance(body, dict) else None
     return [item for item in stated_list(items) if isinstance(item, dict)]
 

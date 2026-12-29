@@ -4,6 +4,7 @@ server is a stand-in on this computer, or a transport made here."""
 
 from __future__ import annotations
 
+import base64
 import http.server
 import json
 import socket
@@ -18,6 +19,8 @@ import pytest
 from sealedlore import threads
 from sealedlore.engine import session as session_module
 from sealedlore.engine import session_reasoning
+from sealedlore.engine import usage as usage_module
+from sealedlore.engine.images import ImageRequest, PicturesMissing, run_image_request
 from sealedlore.engine.prompt import ContentPart, PromptMessage
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
@@ -31,6 +34,7 @@ from sealedlore.providers import images as images_module
 from sealedlore.providers import streaming as streaming_module
 from sealedlore.providers import tee as tee_module
 from sealedlore.providers import videos as videos_module
+from sealedlore.providers import wavespeed as wavespeed_module
 from sealedlore.providers.anthropic import AnthropicProvider
 from sealedlore.providers.base import ChatRequest, ProviderError, StreamCancelled
 from sealedlore.providers.chutes_catalog import fetch_chutes_models
@@ -51,6 +55,7 @@ from sealedlore.providers.tee import (
     unreached,
 )
 from sealedlore.providers.tinfoil_direct import Listing
+from sealedlore.storage.picture_store import MemoryPictures
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
 from tests import test_chutes_provider as chutes_tests
 from tests import test_private_mode as private_tests
@@ -1199,3 +1204,188 @@ def test_a_sealed_reply_is_held_to_it_too(monkeypatch):
     monkeypatch.setattr(streaming_module, "REPLY_MAX_CHARS", 1_000, raising=False)
     with pytest.raises(ProviderError, match="in one reply"):
         chutes_tests.provider(chutes).complete(chutes_tests.ask())
+
+
+# --- N7: a picture made and paid for is fetched, or can be ------------------------------
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+LINKS = "https://pictures.example/"
+
+
+class Service:
+    """A picture service: what it answers a request with, and its links, each
+    of which fails as often as `drops` says, then answers with `status`."""
+
+    def __init__(self, answer: dict, *, drops: dict[str, int] | int = 0, status: int = 200) -> None:
+        self.answer = answer
+        self.drops = drops
+        self.status = status
+        self.paid = 0
+        self.asked: list[str] = []
+
+    def client(self, base_url: str = "https://nano-gpt.com/api/v1") -> images_module.ImageClient:
+        transport = httpx.MockTransport(self.handle)
+        return images_module.ImageClient(base_url, "k", client=httpx.Client(transport=transport))
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            self.paid += 1
+            return httpx.Response(200, json=self.answer)
+        url = str(request.url)
+        self.asked.append(url)
+        left = self.drops if isinstance(self.drops, int) else self.drops.get(url, 0)
+        if left:
+            if not isinstance(self.drops, int):
+                self.drops[url] = left - 1
+            raise httpx.ReadError("connection reset")
+        if "/predictions/" in url:
+            done = {"id": "p1", "status": "completed", "outputs": [LINKS + "1.png"]}
+            return httpx.Response(self.status, json={"data": done})
+        return httpx.Response(self.status, content=PNG)
+
+
+@pytest.fixture
+def pictures(tmp_path: Path, monkeypatch) -> MemoryPictures:
+    monkeypatch.setattr(images_module, "POLL_SECONDS", 0.0)
+    monkeypatch.setattr(images_module, "AGAIN_SECONDS", 0.0, raising=False)
+    monkeypatch.setattr(images_module, "PATIENCE_SECONDS", 0.05, raising=False)
+    logged: list[dict] = []
+
+    def log(kind: str, body: dict) -> str:
+        logged.append({"id": str(len(logged)), "kind": kind, **body})
+        return logged[-1]["id"]
+
+    store = MemoryPictures(log)
+    store.logged = logged
+    return store
+
+
+def drawing(n: int = 1, **changes) -> ImageRequest:
+    return ImageRequest(
+        **{
+            "story_id": "s1",
+            "model": "m",
+            "prompt": "A mill.",
+            "size": "1024x1024",
+            "n": n,
+            "references": (),
+            "anchor_node_id": None,
+            "listed_price": 0.05,
+            **changes,
+        }
+    )
+
+
+def charged(store) -> float:
+    """What the story's pictures cost, as its total counts them."""
+    entries = [e for e in store.logged if e["kind"] in usage_module.KIND_LABELS]
+    return round(sum(e["usage"].get("cost") or 0.0 for e in entries), 4)
+
+
+def test_a_dropped_download_is_tried_again(pictures):
+    service = Service(
+        {"cost": 0.04, "data": [{"url": LINKS + "a.png"}]}, drops={LINKS + "a.png": 1}
+    )
+    (record,) = run_image_request(service.client(), drawing(), store=pictures)
+    assert pictures.read(record.file) and record.cost == 0.04
+    assert service.paid == 1 and len(service.asked) == 2
+
+
+def test_a_picture_that_cant_be_fetched_costs_neither_the_others_nor_its_charge(pictures):
+    """One of two came as a link whose download failed: the other was thrown
+    away with it, the charge wasn't counted, and Retry paid for both again."""
+    service = Service(
+        {
+            "cost": 0.08,
+            "data": [{"url": LINKS + "a.png"}, {"b64_json": base64.b64encode(PNG).decode()}],
+        },
+        drops=10_000,
+    )
+    with pytest.raises(PicturesMissing, match="couldn't fetch the picture") as missing:
+        run_image_request(service.client(), drawing(n=2), store=pictures)
+    (record,) = missing.value.records
+    assert pictures.read(record.file) and record.cost == 0.04
+    assert charged(pictures) == 0.08
+    assert LINKS + "a.png" in str(pictures.logged[-1]["uncollected"])
+    # Asked again: the one that is left is fetched, nothing drawn or charged.
+    service.drops = 0
+    (other,) = run_image_request(service.client(), missing.value.request, store=pictures)
+    assert pictures.read(other.file) and other.cost == 0.04
+    assert other.request_log_ref == record.request_log_ref
+    assert service.paid == 1 and charged(pictures) == 0.08
+
+
+def test_a_link_that_is_gone_isnt_asked_for_again(pictures):
+    service = Service({"cost": 0.04, "data": [{"url": LINKS + "a.png"}]}, status=403)
+    with pytest.raises(PicturesMissing, match="HTTP 403") as missing:
+        run_image_request(service.client(), drawing(), store=pictures)
+    assert len(service.asked) == 1 and charged(pictures) == 0.04
+    assert missing.value.request.made is None, "only another picture can be asked for"
+
+
+def test_a_charge_with_no_picture_is_counted(pictures):
+    service = Service({"cost": 0.04, "data": []})
+    with pytest.raises(ProviderError, match="held no pictures"):
+        run_image_request(service.client(), drawing(), store=pictures)
+    assert charged(pictures) == 0.04
+    nothing = Service({"data": []})
+    with pytest.raises(ProviderError, match="held no pictures"):
+        run_image_request(nothing.client(), drawing(), store=pictures)
+    assert charged(pictures) == 0.04
+
+
+WAVESPEED = "https://api.wavespeed.ai/api/v3"
+STATUS = WAVESPEED + "/predictions/p1/result"
+
+
+def test_a_dropped_status_question_is_asked_again(pictures):
+    service = Service({"data": {"id": "p1", "status": "created"}}, drops={STATUS: 1})
+    (record,) = run_image_request(service.client(WAVESPEED), drawing(), store=pictures)
+    assert pictures.read(record.file) and service.paid == 1
+    assert service.asked == [STATUS, STATUS, LINKS + "1.png"]
+
+
+def test_wavespeeds_id_is_kept_with_a_failure_and_asked_for_again(pictures):
+    service = Service({"data": {"id": "p1", "status": "created"}}, drops=10_000)
+    with pytest.raises(PicturesMissing, match="connection reset") as missing:
+        run_image_request(service.client(WAVESPEED), drawing(), store=pictures)
+    assert charged(pictures) == 0, "nothing said it was made yet"
+    assert "p1" in str(pictures.logged[-1]["uncollected"])
+    # Another service can't be asked for it: it is kept.
+    with pytest.raises(PicturesMissing, match="only WaveSpeed") as elsewhere:
+        run_image_request(service.client(), missing.value.request, store=pictures)
+    service.drops = 0
+    kept = elsewhere.value.request
+    (record,) = run_image_request(service.client(WAVESPEED), kept, store=pictures)
+    assert pictures.read(record.file) and record.cost == 0.05
+    assert service.paid == 1 and charged(pictures) == 0.05
+
+
+def test_a_stop_ends_the_tries_at_once(pictures, monkeypatch):
+    monkeypatch.setattr(images_module, "AGAIN_SECONDS", 30.0, raising=False)
+    monkeypatch.setattr(images_module, "PATIENCE_SECONDS", 300.0, raising=False)
+    service = Service({"cost": 0.04, "data": [{"url": LINKS + "a.png"}]}, drops=10_000)
+    client = service.client()
+    thread, raised = on_a_thread(lambda: run_image_request(client, drawing(), store=pictures))
+    wait_for(lambda: service.asked)
+    client.cancel()
+    thread.join(5)
+    assert not thread.is_alive() and charged(pictures) == 0.04
+    assert isinstance(raised[0], PicturesMissing) and "stopped" in str(raised[0])
+
+
+@pytest.mark.parametrize(
+    "listed", [images_module.list_image_models, videos_module.list_video_models]
+)
+def test_wavespeeds_list_is_held_to_a_limit_in_all(servers, monkeypatch, listed):
+    """It goes by the pictures' own client, whose limit is for each read."""
+    monkeypatch.setattr(wavespeed_module, "LISTING_SECONDS", 1.0, raising=False)
+    servers.append(Raw(drip=0.05))
+    began = time.monotonic()
+    try:
+        assert listed(servers[-1].url, api="wavespeed", api_key="k") == []
+    except (ProviderError, httpx.HTTPError):
+        pass  # said, or no models: over, either way
+    assert time.monotonic() - began < 5
