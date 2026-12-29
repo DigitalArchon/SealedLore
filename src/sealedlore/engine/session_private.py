@@ -55,7 +55,7 @@ from sealedlore.engine.prompt import (
 )
 from sealedlore.engine.scene_state import log_on_path
 from sealedlore.ids import utc_now_iso
-from sealedlore.models.config import ProviderConfig, key_origin, split_model
+from sealedlore.models.config import ModelPrice, ProviderConfig, key_origin, split_model
 from sealedlore.models.node import NARRATOR_SPEAKER_ID, Node, NodeMeta, Usage
 from sealedlore.models.private import PrivateKeep, PrivateSpan, TeeUpstream
 from sealedlore.models.route import ROUTE_ROLES
@@ -418,18 +418,22 @@ class PrivateRuntime:
             return None, None
         named = name and self.config.tee_name_upstreams and callable(getattr(tee, "check", None))
         upstream = None
+        record = _reply_record(completed)
         try:
+            if record.get("carried") is not None:
+                # What the model is listed at, tried first of the prices RedPill
+                # may have charged. Never fetched for this.
+                price = self.price_for(model or tee.model, fetch=False)
+                record["carried"].rates = _in_thousandths(price)
             if named:
                 found = tee.check(
                     getattr(completed, "response_id", None),
-                    **_reply_record(completed),
+                    **record,
                     name_upstream=True,
                 )
                 mark, upstream = found.mark, found.upstream
             else:
-                mark = tee.check_reply(
-                    getattr(completed, "response_id", None), **_reply_record(completed)
-                )
+                mark = tee.check_reply(getattr(completed, "response_id", None), **record)
         except Exception:  # noqa: BLE001 - an unreachable check is not a failed one
             mark = "unchecked"
         if mark == "failed":
@@ -1704,11 +1708,25 @@ def _as_condensed(nodes: Sequence[Node]) -> str:
     return said.hexdigest()
 
 
+def _in_thousandths(price: ModelPrice | None) -> tuple[int, int, int | None] | None:
+    """A listed price as providers/tee_price.py counts them, in thousandths of
+    a dollar per million tokens: sent, answered, and sent and cached."""
+    if price is None:
+        return None
+    kept = price.cache_read
+    return (
+        round(price.prompt * 1000),
+        round(price.completion * 1000),
+        None if kept is None else round(kept * 1000),
+    )
+
+
 def _reply_record(completed: Any) -> dict[str, Any]:
     """What a TEE reply's check needs of its stream (providers/tee.py
     `check`): its receipt id, the hash of its bytes, nano-gpt's route, when
-    its request was sent, and the Stop of its client, which ends the wait
-    for its receipt."""
+    its request was sent, whether nano-gpt says it changed it and the bytes
+    themselves, and the Stop of its client, which ends the wait for its
+    receipt."""
     if completed is None:
         return {}
     return {
@@ -1716,5 +1734,7 @@ def _reply_record(completed: Any) -> dict[str, Any]:
         "body_hash": getattr(completed, "body_hash", None),
         "route": getattr(completed, "tee_route", None),
         "sent_at": getattr(completed, "sent_at", None),
+        "altered": getattr(completed, "tee_altered", False),
+        "carried": getattr(completed, "carried", None),
         "stop": getattr(completed, "stop", None),
     }

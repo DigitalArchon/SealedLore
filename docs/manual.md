@@ -3891,9 +3891,14 @@ Each reply is marked with what its check showed:
   from was verified. That last part is the gateway's word.
   The receipt's time is held to this computer's clock, give or take five
   minutes, so a clock that is far out makes replies fail their check.
+  Since December 2026 NanoGPT takes one thing out of these replies on their
+  way: what RedPill charged for them, a number at the reply's end, never
+  shown. The app works that number out and puts it back before it compares;
+  a reply that matches then was changed in nothing else.
 - **TEE signed, text not compared**: the record was signed by the attested
-  key and its receipt holds, but NanoGPT rebuilds this model's replies, so
-  the text can't be compared with it.
+  key and its receipt holds, but the text can't be compared with it: NanoGPT
+  rebuilds this model's replies, or says it changed this one and the app
+  couldn't work out, in a few seconds, whether only the price was taken out.
 - **TEE ⚠ reply not verified**: no record of the reply could be read (the
   provider keeps none for this model, as Chutes doesn't, or the check
   couldn't be reached), or the record came with no receipt the app could

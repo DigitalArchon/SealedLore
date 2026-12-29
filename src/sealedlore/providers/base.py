@@ -67,6 +67,12 @@ class StreamCompleted:
     # reply's receipt must have been served after it, or it was another
     # request's (providers/tee.py `check`).
     sent_at: float | None = None
+    # nano-gpt's own word that it changed a TEE reply after the gateway signed
+    # it (its X-NanoGPT-TEE-Response header), and the bytes that came
+    # (providers/tee_price.py `Carried`), for the price it takes out to be put
+    # back before they are compared. None for any other model's reply.
+    tee_altered: bool = False
+    carried: Any = field(default=None, compare=False, repr=False)
     # Set by a Stop of the client the reply came through (its `cancel`): the
     # wait for a TEE reply's receipt, on the reply's thread, ends with it
     # (providers/tee.py `check`). None where nothing waits.

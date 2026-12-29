@@ -1706,7 +1706,8 @@ _BEFORE_RECEIPTS = (
 TEE_MARK_TIPS = {
     "verified": (
         "TEE verified: the attested enclave's key signed this reply's record, the record "
-        "is for the exact text this app received, and its signed receipt says it was "
+        "is for the exact text this app received (the price RedPill puts at a reply's end, "
+        "which NanoGPT takes out, put back first), and its signed receipt says it was "
         "served after this request was sent. For a model RedPill serves, that enclave is "
         "RedPill's gateway, which passed the request on to the machine running the model: "
         "the receipt says that machine was verified too, which is the gateway's word, not "
@@ -1714,8 +1715,9 @@ TEE_MARK_TIPS = {
     ),
     "signed": (
         "TEE signed: the attested enclave's key signed this reply's record, but the "
-        "reply's text can't be compared with it (NanoGPT rebuilds this model's replies), "
-        "so a change on the way here wouldn't show. As for a verified reply, its receipt "
+        "reply's text can't be compared with it (NanoGPT rebuilds this model's replies, or "
+        "changed this one in a way this app couldn't undo in time to tell what else was "
+        "changed), so a change on the way here wouldn't show. As for a verified reply, its receipt "
         "was read, and the machine running the model is the gateway's word."
         + _BEFORE_RECEIPTS
         + _CLEAR

@@ -40,6 +40,7 @@ from sealedlore.providers.private_catalog import (
 )
 from sealedlore.providers.reasoning_defaults import fetch_reasoning_defaults
 from sealedlore.providers.streaming import StreamingHttpProvider, read_lines
+from sealedlore.providers.tee_price import Carried
 from sealedlore.providers.wire import build_chat_payload, cache_headers
 from sealedlore.storage.atomic import outside_json
 
@@ -208,8 +209,11 @@ class OpenAICompatibleProvider(StreamingHttpProvider):
                 raise self._redirected(url, response)
             # A TEE reply's receipt names the hash of the exact bytes the
             # stream carried (providers/tee.py): hashed as they come, to the
-            # end, and the receipt's id and route kept.
-            body = hashlib.sha256()
+            # end, and the receipt's id and route kept. A TEE/ model's are kept
+            # too, for the price nano-gpt takes out of them (tee_price.py).
+            attested = privacy_for(request.model, self.config).kind == "tee"
+            body: Any = Carried() if attested else hashlib.sha256()
+            altered = response.headers.get("x-nanogpt-tee-response") or ""
             receipt_id = response.headers.get("x-receipt-id") or response.headers.get(
                 "x-tee-signature-id"
             )
@@ -303,6 +307,8 @@ class OpenAICompatibleProvider(StreamingHttpProvider):
             body_hash="sha256:" + body.hexdigest(),
             tee_route=tee_route,
             sent_at=sent_at,
+            tee_altered=altered.strip().lower() == "sanitized",
+            carried=body if attested else None,
             stop=self._wake,
             sealed=self.sealed_replies,
             sealing=self._sealing() if self.sealed_replies else None,

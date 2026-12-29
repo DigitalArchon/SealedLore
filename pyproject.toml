@@ -117,6 +117,8 @@ select = ["E", "F", "I", "UP", "B"]
 "src/sealedlore/providers/dcap.py" = ["E501"]
 "src/sealedlore/providers/nras.py" = ["E501"]
 "src/sealedlore/providers/sdk_guard.py" = ["E501"]
+# DA Assistant's tee_price.py, line for line but for its docstring.
+"src/sealedlore/providers/tee_price.py" = ["B905"]
 # DA Assistant's recentguard.py, byte for byte but for its docstring's last
 # paragraph (tests/test_recent_files.py): its zip()s are DA Assistant's.
 "src/sealedlore/gui/recentguard.py" = ["B905"]
@@ -131,6 +133,7 @@ exclude = [
     "src/sealedlore/providers/dcap.py",
     "src/sealedlore/providers/nras.py",
     "src/sealedlore/providers/sdk_guard.py",
+    "src/sealedlore/providers/tee_price.py",
     "src/sealedlore/gui/recentguard.py",
     "src/sealedlore/no_telemetry.py",
 ]

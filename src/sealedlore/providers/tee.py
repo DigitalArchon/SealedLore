@@ -37,8 +37,12 @@ it), or, where nano-gpt has no gateway report for a model, that the
 receipt's key is in the quote (`RECEIPT_KEYS_LOOSE`). Nor is the call
 end-to-end private: plaintext passes nano-gpt's gateway. For that, a
 `private/` model (providers/private_mode.py). Every request is streamed, so
-nano-gpt's exact mode for whole replies (`X-NanoGPT-TEE-Response`) isn't
-needed.
+nano-gpt's exact mode for whole replies (`X-NanoGPT-TEE-Response: exact`)
+isn't needed. Since Dec 2026 nano-gpt changes the streams too, after the
+gateway signed them, and says so in that header (`sanitized`), exact asked for
+or not: it takes out what RedPill charged, which is found and put back before
+the bytes are compared (providers/tee_price.py). Until then every reply read
+"failed".
 
 Which machine is attested (`Attestation.attested`, `what_was_attested`):
 for every model RedPill serves, its gateway (live, Nov 11 2026: the plain
@@ -76,7 +80,7 @@ import httpx
 
 from sealedlore.models.config import addresses_shown, split_model
 from sealedlore.models.private import Attestation, TeeUpstream
-from sealedlore.providers import dcap, nras
+from sealedlore.providers import dcap, nras, tee_price
 from sealedlore.providers.base import ProviderError, StreamCancelled, checked_key, relay_said
 from sealedlore.providers.ethsig import keccak256, recover_personal
 from sealedlore.providers.http import make_client, reply_json, within
@@ -112,7 +116,11 @@ STOPPED_RECORD_SECONDS = 3.0
 RECEIPT_CLOCK_SKEW_SECONDS = 5 * 60
 # Models whose streams nano-gpt rebuilds from the upstream's, so their bytes
 # never match the receipt's hash (nano-gpt, Nov 2026).
-REBUILT_STREAMS = frozenset({"TEE/gemma-4-31b-it"})
+REBUILT_STREAMS = frozenset({"tee/gemma-4-31b-it"})
+# A usage is read with the rest of its line, so a reply of long lines full of
+# them costs the two multiplied. An honest one is a few megabytes of that, a
+# usage a line; past this many bytes no price is looked for.
+USAGES_MOST_BYTES = 1024 * 1024 * 1024
 # Named on the model button (a shortfall): the quote binds the key that signs
 # each reply's record, not the receipt keys around it.
 RECEIPT_KEYS_LOOSE = "receipt keys not in the quote"
@@ -186,6 +194,19 @@ _UPSTREAM_LABELS = {
 # author's other apps do (DA Assistant's TEE_MAX_AGE_SECONDS, DA Vibe
 # Manager's TEE_REATTEST_SECONDS, Nov 2026).
 REATTEST_SECONDS = 15 * 60
+
+
+def _price_put_back(carried: tee_price.Carried | None, signed: str) -> str:
+    """The price which, put back in the reply's bytes, makes their hash the one
+    `signed`; or tee_price.MORE, when none does, or tee_price.UNTOLD, when that
+    couldn't be told (`check`)."""
+    data = carried.data if carried is not None else None
+    if data is None:
+        return tee_price.UNTOLD
+    longest = max(map(len, data.split(b"\n")))
+    if data.count(b'"usage":{') * longest > USAGES_MOST_BYTES:
+        return tee_price.UNTOLD
+    return tee_price.restored(carried, signed)
 
 
 def _canonical(value: Any) -> bytes:
@@ -1528,6 +1549,8 @@ class TeeClient:
         body_hash: str | None = None,
         route: str | None = None,
         sent_at: float | None = None,
+        altered: bool = False,
+        carried: tee_price.Carried | None = None,
         stop: threading.Event | None = None,
     ) -> str:
         """`check`'s mark alone, nothing more looked up."""
@@ -1537,6 +1560,8 @@ class TeeClient:
             body_hash=body_hash,
             route=route,
             sent_at=sent_at,
+            altered=altered,
+            carried=carried,
             stop=stop,
         ).mark
 
@@ -1548,6 +1573,8 @@ class TeeClient:
         body_hash: str | None = None,
         route: str | None = None,
         sent_at: float | None = None,
+        altered: bool = False,
+        carried: tee_price.Carried | None = None,
         name_upstream: bool = False,
         stop: threading.Event | None = None,
     ) -> ReplyCheck:
@@ -1565,7 +1592,14 @@ class TeeClient:
           them, signed (EIP-191) by the signing key the quote bound;
         - the response's hash is the hash of the exact bytes a stream carried
           (`body_hash`), except where nano-gpt rebuilds a model's stream
-          (`REBUILT_STREAMS`) or a reply wasn't streamed;
+          (`REBUILT_STREAMS`) or a reply wasn't streamed. Where they differ,
+          the price nano-gpt has taken out of every reply since Dec 2026 is
+          looked for and put back in the bytes themselves (`carried`,
+          tee_price.py): one that makes them those signed proves that nothing
+          else was changed, whatever nano-gpt says of it. Where none does, the
+          reply is "failed". Only where not every price could be tried, and
+          nano-gpt says it changed the reply (`altered`), can neither be said:
+          "signed";
         - the receipt, signed (Ed25519) by a key of the attested keyset
           (`_take_keyset`), naming the same two hashes, and that its upstream
           was verified, as nano-gpt now requires;
@@ -1603,9 +1637,12 @@ class TeeClient:
         if signer.lower() not in self.signers:
             return ReplyCheck("failed")
         request_hash, _colon, response_hash = text.partition(":")
-        compared = bool(body_hash) and self.model not in REBUILT_STREAMS
+        compared = bool(body_hash) and self.model.strip().lower() not in REBUILT_STREAMS
         if compared and f"sha256:{response_hash.lower()}" != body_hash:
-            return ReplyCheck("failed")
+            price = _price_put_back(carried, response_hash)
+            if price == tee_price.MORE or (price == tee_price.UNTOLD and not altered):
+                return ReplyCheck("failed")
+            compared = price != tee_price.UNTOLD
         receipt = body.get("receipt")
         # The signature alone says that the attested key signed this text: not
         # when (a relay can hand back an earlier reply, signed as this one is),
