@@ -151,7 +151,9 @@ def bundle_from_scenario(
     )
     plot = scenario.plot.model_copy(deep=True) if scenario.plot is not None else None
     if chosen is not None:
-        starting.location = places[chosen].title
+        # The author's own words for the place it begins at stand.
+        if chosen != scenario.start_place_id or not (starting.location or "").strip():
+            starting.location = places[chosen].title
         if plot is not None:
             plot.start_place = next((p.name for p in plot.places if p.lore_id == chosen), None)
 

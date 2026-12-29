@@ -229,7 +229,9 @@ class PlotRuntime:
         """Begin at this one of the places the story offers (a plot file's
         `location: one of …`), before it begins: the starting location, and
         the plot's start place, are its title; the others are set aside.
-        Kept on the setup, so a Restart offers it first."""
+        Kept on the setup, so a Restart offers it first. The place it was to
+        begin at anyway keeps the location as it is: it may be the author's
+        own words for it, from Setup ("The cabin's cellar, behind the coal")."""
         setup = self.story.setup
         if self.nodes:
             raise ValueError("Where the story begins is chosen before it begins.")
@@ -238,8 +240,9 @@ class PlotRuntime:
         entry = next((e for e in self.bundle.lore if e.id == entry_id), None)
         if entry is None:
             raise ValueError("the starting place is no longer in the story")
+        if entry_id != setup.start_place_id or not (setup.starting_scene.location or "").strip():
+            setup.starting_scene.location = entry.title
         setup.start_place_id = entry_id
-        setup.starting_scene.location = entry.title
         plot = self.story.plot
         if plot is not None:
             plot.start_place = next((p.name for p in plot.places if p.lore_id == entry_id), None)

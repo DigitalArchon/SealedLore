@@ -1039,3 +1039,27 @@ def test_a_starting_place_renamed_a_key_at_a_time_is_still_one_place():
         for write in follow:
             write(name)
     assert document.opening.location == "one of The old clinic, The well"
+
+
+# --- the starting location in the author's own words -----------------------------------
+
+
+def test_a_location_written_in_setup_stands_unless_another_start_is_chosen(tmp_path, estimator):
+    text = KNOCK.replace("# Places", "# Places\n## The well\nDry.\n")
+    text = text.replace("location: The clinic", "location: one of The clinic, The well")
+    session = session_of(story(text), tmp_path, estimator)
+    setup = session.story.setup
+    clinic, well = setup.start_places
+    # As Setup saves it, before Start.
+    setup.starting_scene.location = "The clinic's cellar, behind the coal"
+    session.choose_start(clinic)
+    assert session.story.scene.location == "The clinic's cellar, behind the coal"
+    assert session.story.plot.start_place == "The clinic"
+    # A Restart, or a scenario file, has it too.
+    again = fresh_playthrough(session.bundle, "Again").story
+    assert again.setup.starting_scene.location == "The clinic's cellar, behind the coal"
+    session.choose_start(well)
+    assert session.story.scene.location == "The well"
+    setup.starting_scene.location = " "
+    session.choose_start(well)
+    assert session.story.scene.location == "The well"
