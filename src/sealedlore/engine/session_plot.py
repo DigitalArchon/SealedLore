@@ -100,7 +100,7 @@ from sealedlore.engine.story_plot import (
     plot_changes,
     write_notes,
 )
-from sealedlore.engine.swap import settle_templates
+from sealedlore.engine.swap import players, settle_plot, settle_templates
 from sealedlore.engine.validators import (
     mentions,
 )
@@ -355,12 +355,21 @@ class PlotRuntime:
             plot,
             file_people=people,
             file_lore=lore,
-            story_people=[*self.cast, *self.supporting],
+            # A part someone else has had since a swap, by the name the file
+            # has for it; whoever is in the story now by that name first.
+            story_people=[
+                *(player.original for player in players(self.bundle)),
+                *self.cast,
+                *self.supporting,
+            ],
             story_lore=self.bundle.lore,
         )
         path = self.path()
         previous = self.story.plot
         self.story.plot = plot
+        # Its placeholders, as a story's own are filled when it is opened: one
+        # under way is never settled again, and sent them as written.
+        settle_plot(self.bundle, people)
         if path:
             path[-1].meta.chronicle = (
                 fitted(carried(chronicle_at(path, previous)), plot)
@@ -428,6 +437,14 @@ class PlotRuntime:
         self.cast.extend(changes.new_cast)
         self.supporting.extend(changes.new_supporting)
         self.bundle.lore.extend(changes.new_lore)
+        written = [c.card_id for c in changes.characters] + [
+            c.id for c in (*changes.new_cast, *changes.new_supporting)
+        ]
+        entered = [c.card_id for c in changes.entries] + [e.id for e in changes.new_lore]
+        settle_templates(  # their placeholders; the plot's own in `attach_plot`
+            self.bundle,
+            (*(f"card {i}: " for i in written), *(f"lore {i}: " for i in entered)),
+        )
         carry_notes_mark(changes.plot, self.story.plot)
         if changes.storyteller_notes is not None:
             write_notes(self.story, changes.storyteller_notes, notes_by)

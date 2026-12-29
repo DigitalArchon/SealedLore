@@ -36,6 +36,8 @@ from sealedlore.engine.part_words import (
     TOKEN,
     Player,
     as_named_now,
+    by_first_names,
+    by_key,
     fill,
     forms_of,
     found_mark,
@@ -274,14 +276,17 @@ def has_placeholders_for(bundle: StoryBundle, card: Character) -> bool:
     )
 
 
-def settle_templates(bundle: StoryBundle) -> bool:
+def settle_templates(bundle: StoryBundle, only: tuple[str, ...] | None = None) -> bool:
     """Each text holding placeholders kept as written (`Story.part_templates`)
-    and filled for whoever plays each part. True when anything was filled."""
+    and filled for whoever plays each part. True when anything was filled.
+    `only`: the texts whose keys begin so."""
     who = players(bundle)
     templates = bundle.story.part_templates
     finder: _Finder | None = None
     settled = False
     for key, (read, write) in story_texts(bundle).items():
+        if only is not None and not key.startswith(only):
+            continue
         text = read() or ""
         if not has_placeholders(text):
             continue
@@ -293,13 +298,59 @@ def settle_templates(bundle: StoryBundle) -> bool:
             # Written since a swap: whom its other names mean is who plays
             # each part now, not whoever a later swap finds there.
             finder = finder or _Finder(bundle, _cards(bundle))
-            template = finder.mark(text, parts_named(text, who))
+            template = finder.mark(by_first_names(text, who), parts_named(text, who))
         filled = fill(template, who)
         if filled != text:
             templates[key] = template
             write(filled)
             settled = True
     return settled
+
+
+# The keys of a plot's own texts.
+_PLOT_TEXTS = ("fact ", "event ")
+
+
+def settle_plot(bundle: StoryBundle, people: Sequence[Character] = ()) -> None:
+    """The texts of a plot just given to the story, filled for whoever plays
+    each part now, as the story's own were when it was opened. `people`: the
+    cards of the file it was read from, if it was one: what the file says of
+    a part someone else has had since a swap is said of them, in plain words
+    too, and someone the story hasn't got is called what the file calls them."""
+    story = bundle.story
+    for key in [key for key in story.part_templates if key.startswith(_PLOT_TEXTS)]:
+        del story.part_templates[key]
+    if not people:
+        settle_templates(bundle, _PLOT_TEXTS)
+        return
+    who = players(bundle)
+    known = by_key(who)
+    theirs = [Player(card, card.name, card.gender, card.aliases) for card in people]
+    named = {card.name.strip().casefold(): card for card in people}
+    gone = []
+    for player in who:
+        if player.keys_now() and named.pop(player.original.name.strip().casefold(), None):
+            gone.append(player.original)
+    finders = [_Finder(bundle, gone, list(named.values()))] if gone else []
+    if story.swaps:
+        finders.append(_Finder(bundle, _cards(bundle)))
+
+    def one(match: re.Match) -> str:
+        ours = match.group(1).strip().casefold() in known
+        return match.group(0) if ours else fill(match.group(0), theirs)
+
+    for key, (read, write) in story_texts(bundle).items():
+        text = read() or ""
+        if not text or not key.startswith(_PLOT_TEXTS):
+            continue
+        template = by_first_names(PLACEHOLDER.sub(one, text), who)
+        for finder in finders:
+            template = finder.mark(template, parts_named(text, who))
+        filled = fill(template, who)
+        if filled != text:
+            write(filled)
+        if TOKEN.search(template):
+            story.part_templates[key] = template
 
 
 def _cards(bundle: StoryBundle) -> list[Character]:

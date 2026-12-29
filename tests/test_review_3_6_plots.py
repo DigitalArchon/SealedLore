@@ -423,3 +423,146 @@ def test_a_scenario_read_from_someone_else_brings_no_model_for_a_part(tmp_path):
     assert b"Theirs::model" in raw
     read = read_scenario(tmp_path / "x.sealedlore-scenario.json", raw)
     assert read.swaps[0].original.own_model is None
+
+
+# --- a plot given to a story -------------------------------------------------------
+
+
+KNOCK = """# World
+A town with one clinic.
+
+# Opening
+- location: The clinic
+
+Dawn.
+
+# Characters
+## John
+- role: player
+
+A soldier.
+
+## Elena Ruiz
+- role: storyteller
+- swap: yes
+- gender: female
+- aliases: Ellie
+
+A doctor.
+
+# Places
+## The clinic
+White walls.
+
+# Facts
+- door: open (open, shut) — whether {Elena} has shut {Elena:their} door
+
+# Timeline
+## A knock
+- when: day 1 to 9
+- must happen: yes
+- brings: Elena Ruiz
+- aftermath: Elena Ruiz sweeps up, and Ellie laughs.
+
+{Elena} hears a knock and drops {Elena:their} cup.
+"""
+
+
+def session_of(bundle, tmp_path, estimator):
+    from sealedlore.engine.session import StorySession
+    from sealedlore.models.config import Config
+    from sealedlore.providers.mock import MockChatProvider
+
+    return StorySession(
+        bundle,
+        Config(),
+        MockChatProvider(["The kettle ticks.", "{}", "{}", "{}"]),
+        root=tmp_path,
+        estimator=estimator,
+        learn_corrections=False,
+    )
+
+
+HERS = "Elena hears a knock and drops her cup. Elena Ruiz sweeps up, and Ellie laughs."
+TOMS = "Tom hears a knock and drops his cup. Tom Reed sweeps up, and Tom laughs."
+MARAS = "Mara hears a knock and drops her cup. Mara Voss sweeps up, and Mara laughs."
+
+
+def add_plot(session, text: str) -> list[str]:
+    """Story → Plot → Add a plot from a file…"""
+    file = parse_plot_markdown(text, fallback_title="T").scenario
+    return session.attach_plot(file.plot, people=[*file.cast, *file.supporting], lore=file.lore)
+
+
+def tell(session) -> str:
+    event = session.story.plot.events[0]
+    return f"{event.tell or event.variants[0].tell} {event.aftermath}"
+
+
+def test_a_plot_added_to_a_story_under_way_has_its_placeholders_filled(tmp_path, estimator):
+    session = session_of(story(KNOCK), tmp_path, estimator)
+    list(session.begin(card(session.bundle, "John").id))
+    assert add_plot(session, KNOCK) == []
+    assert tell(session) == HERS
+    assert session.story.plot.facts[0].meaning == "whether Elena has shut her door"
+
+
+def test_a_plot_added_before_a_story_begins_is_filled_again_by_a_swap(tmp_path, estimator):
+    plain, _, _ = KNOCK.partition("# Facts")
+    session = session_of(story(plain), tmp_path, estimator)
+    assert add_plot(session, KNOCK) == []
+    assert tell(session) == HERS
+    swap(session.bundle, "Elena Ruiz", Character(name="Tom Reed", gender="male"))
+    assert tell(session) == TOMS
+
+
+@pytest.mark.parametrize("begun", [False, True])
+def test_a_plot_added_after_a_swap_is_about_whoever_has_the_part_now(tmp_path, estimator, begun):
+    session = session_of(story(KNOCK), tmp_path, estimator)
+    swap(session.bundle, "Elena Ruiz", Character(name="Tom Reed", gender="male"))
+    if begun:
+        list(session.begin(card(session.bundle, "John").id))
+    assert add_plot(session, KNOCK) == []
+    assert tell(session) == TOMS
+    tom = card(session.bundle, "Tom Reed")
+    assert session.story.plot.events[0].brings == [tom.id]
+    if not begun:
+        swap(session.bundle, "Tom Reed", Character(name="Mara Voss", gender="female"))
+        assert tell(session) == MARAS
+
+
+def test_a_plot_written_since_a_swap_goes_on_to_the_next_to_have_the_part(tmp_path, estimator):
+    # A file saved from the swapped story names whoever has the part.
+    session = session_of(story(KNOCK), tmp_path, estimator)
+    swap(session.bundle, "Elena Ruiz", Character(name="Tom Reed", gender="male"))
+    theirs = KNOCK.replace("Elena Ruiz", "Tom Reed").replace("Elena", "Tom").replace("fem", "m")
+    assert add_plot(session, theirs.replace("Ellie", "Tom")) == []
+    assert tell(session) == TOMS
+    swap(session.bundle, "Tom Reed", Character(name="Mara Voss", gender="female"))
+    assert tell(session) == MARAS
+    assert session.story.plot.facts[0].meaning == "whether Mara has shut her door"
+
+
+def test_a_plot_names_someone_the_story_has_not_as_its_file_does(tmp_path, estimator):
+    alone = KNOCK.replace("## Elena Ruiz", "## Ada Finch").replace("- aliases: Ellie\n", "")
+    alone = alone.replace("- brings: Elena Ruiz\n", "").replace("{Elena", "{Ada")
+    session = session_of(story(alone), tmp_path, estimator)
+    list(session.begin(card(session.bundle, "John").id))
+    assert len(add_plot(session, KNOCK)) == 1  # said: the event can't bring her in
+    assert tell(session) == HERS
+
+
+def test_a_plot_written_with_the_model_has_its_placeholders_filled(tmp_path, estimator):
+    from sealedlore.engine.story_plot import document_from_story
+    from sealedlore.models.plot_file import CharacterDoc, EntryDoc
+
+    session = session_of(story(KNOCK), tmp_path, estimator)
+    list(session.begin(card(session.bundle, "John").id))
+    document = document_from_story(session.bundle)
+    document.events[0].tell = "{Elena} opens {Elena:their} door to {Nils}."
+    document.characters.append(CharacterDoc(name="Nils", description="{Elena:their} patient."))
+    document.lore.append(EntryDoc(name="The ward", description="Where {Elena} sleeps."))
+    session.set_plot_document(document, notes_by="model")
+    assert tell(session).startswith("Elena opens her door to Nils. ")
+    assert card(session.bundle, "Nils").full_description == "her patient."
+    assert session.bundle.lore[-1].content == "Where Elena sleeps."

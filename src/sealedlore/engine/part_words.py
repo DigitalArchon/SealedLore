@@ -225,6 +225,22 @@ class Player:
         """What the story's words say of them where they said `form`."""
         return _says(self.name, tuple(self.aliases), form, how)
 
+    def now(self) -> Character:
+        return Character(name=self.name, aliases=list(self.aliases))
+
+    def keys_now(self) -> list[str]:
+        """The names a placeholder may hold for whoever plays the part now,
+        when that isn't the card the plot was written with."""
+        return [] if self.name == self.original.name else keys_of(self.now())
+
+    def how(self, key: str) -> str:
+        """How a placeholder holding `key` says the name."""
+        for card in (self.original, self.now()):
+            for form, how in forms_of(card).items():
+                if form.casefold() == key.casefold():
+                    return how
+        return WHOLE
+
 
 @lru_cache(maxsize=4096)
 def _says(name: str, aliases: tuple[str, ...], form: str, how: str) -> str:
@@ -267,9 +283,12 @@ def found_mark(card: Character, form: str, how: str) -> str | None:
     return f"{{@{quote(card.id, safe='')}:{how}:{form}}}"
 
 
-def _by_key(players: Sequence[Player]) -> dict[str, Player]:
-    """Whose part each name a placeholder may hold is."""
-    lookup = {key.casefold(): player for player in players for key in keys_of(player.original)}
+def by_key(players: Sequence[Player]) -> dict[str, Player]:
+    """Whose part each name a placeholder may hold is: a name of the card
+    the plot was written with, else one of whoever plays the part now (a
+    text written since a swap: the story shows no other name)."""
+    lookup = {key.casefold(): player for player in players for key in player.keys_now()}
+    lookup |= {key.casefold(): player for player in players for key in keys_of(player.original)}
 
     # A whole name is decisive even if another card uses it as a surname or alias.
     lookup.update((player.original.name.strip().casefold(), player) for player in players)
@@ -282,7 +301,7 @@ def parts_named(text: str, players: Sequence[Player]) -> set[str]:
     ("{Will} runs the ferry. Will anyone cross?") is not their name."""
     if "{" not in text:
         return set()
-    lookup = _by_key(players)
+    lookup = by_key(players)
     held = (
         lookup.get(match.group(1).strip().casefold())
         for match in PLACEHOLDER.finditer(text)
@@ -299,7 +318,7 @@ def fill(text: str, players: Sequence[Player], *, others_later: bool = False) ->
     was, or with `others_later` stays to be filled."""
     if not text or "{" not in text:
         return text
-    lookup = _by_key(players)
+    lookup = by_key(players)
     by_id = {quote(player.original.id, safe=""): player for player in players}
 
     def one(match: re.Match) -> str:
@@ -323,10 +342,31 @@ def fill(text: str, players: Sequence[Player], *, others_later: bool = False) ->
             return _capitalised(word, role)
         if player.name == player.original.name:
             return key
-        forms = {form.casefold(): how for form, how in forms_of(player.original).items()}
-        return player.says(key, forms.get(key.casefold(), WHOLE))
+        return player.says(key, player.how(key))
 
     return TOKEN.sub(one, text)
+
+
+def by_first_names(text: str, players: Sequence[Player]) -> str:
+    """`text`, written since a swap, as a template keeps it: a placeholder
+    holding a name of whoever plays the part now would name nobody once
+    someone else does, so a name is kept as one a swap found, and a pronoun
+    by the name the plot was written with."""
+    if "{" not in text or not any(player.keys_now() for player in players):
+        return text
+    first = {key.casefold() for player in players for key in keys_of(player.original)}
+    lookup = by_key(players)
+
+    def one(match: re.Match) -> str:
+        key, role = match.group(1).strip(), match.group(2)
+        player = lookup.get(key.casefold())
+        if player is None or key.casefold() in first:
+            return match.group(0)
+        if role is not None:
+            return f"{{{player.original.name.strip()}:{role}}}"
+        return found_mark(player.original, key, player.how(key)) or match.group(0)
+
+    return PLACEHOLDER.sub(one, text)
 
 
 def as_named_now(template: str, players: Sequence[Player]) -> str:
