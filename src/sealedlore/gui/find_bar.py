@@ -16,6 +16,8 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QToolButton
 
+from sealedlore.gui.plain_text import BREAK
+
 # Typing searches after a short pause: showing a match may build earlier pages.
 SEARCH_DELAY_MS = 250
 
@@ -31,12 +33,13 @@ def find_matches(texts: Sequence[tuple[str, str]], query: str) -> list[Match]:
 
     `texts` is (message id, text) as the transcript shows them. The offsets
     are into that text as it is (a regex with IGNORECASE, not lower(), which
-    can change a string's length and so every offset after it).
+    can change a string's length and so every offset after it). A long word's
+    marks for breaking it (`breakable`) are looked past.
     """
     query = query.strip()
     if not query:
         return []
-    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    pattern = re.compile(f"{BREAK}?".join(map(re.escape, query)), re.IGNORECASE)
     return [
         Match(node_id, found.start(), found.end() - found.start())
         for node_id, text in texts

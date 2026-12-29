@@ -247,7 +247,7 @@ def test_a_message_markdown_would_take_long_over_is_drawn_at_once(app, text):
     assert time.perf_counter() - began < 1.0
     assert label.source == text
     if label.textFormat() == Qt.PlainText:
-        assert shown == text, "Find reads what the label holds"
+        assert shown == label.text(), "Find reads what the label holds"
 
 
 def test_past_its_limits_a_message_is_shown_as_written(app):

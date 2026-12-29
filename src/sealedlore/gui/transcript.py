@@ -11,7 +11,15 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QPainter, QPixmap, QTextDocument
+from PySide6.QtGui import (
+    QAction,
+    QContextMenuEvent,
+    QKeyEvent,
+    QKeySequence,
+    QPainter,
+    QPixmap,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -35,10 +43,11 @@ from sealedlore.engine.reasoning import caught_note
 from sealedlore.gui import theme, user_launch
 from sealedlore.gui.markdown_text import markdown_html, shown_text
 from sealedlore.gui.picture_words import EDIT_LABEL, USE_CHARACTER_LABEL, USE_PLACE_LABEL
-from sealedlore.gui.plain_text import breakable, plain_tip, short
+from sealedlore.gui.plain_text import BREAK, breakable, plain_tip, short
 from sealedlore.gui.ref_images import filling, pixmap_of
 from sealedlore.gui.sizing import GrowingText
 from sealedlore.gui.video_view import PendingVideoWidget, VideoItem, VideoMessageWidget
+from sealedlore.gui.winprivacy import copy_text
 from sealedlore.models.aside import Aside
 from sealedlore.models.character import Character
 from sealedlore.models.image import GeneratedImage
@@ -251,6 +260,29 @@ class TextBody(QLabel):
         if event.type() in (QEvent.FontChange, QEvent.StyleChange):
             self._heights.clear()
         super().changeEvent(event)
+
+    # What is copied is what was written: a long address held the marks for
+    # breaking it (`breakable`), which nobody sees and no browser opens.
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt naming
+        if event.matches(QKeySequence.Copy) and BREAK in self.selectedText():
+            self._copy()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802 - Qt naming
+        if BREAK not in self.selectedText():
+            super().contextMenuEvent(event)
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.addAction("&Copy").triggered.connect(self._copy)
+        menu.popup(event.globalPos())
+
+    def _copy(self) -> None:
+        # Qt ends a selection's lines with separators of its own.
+        text = self.selectedText().replace(BREAK, "")
+        copy_text(text.replace("\u2029", "\n").replace("\u2028", "\n"))
 
 
 # ⋯ on a passage, as the manual names it.

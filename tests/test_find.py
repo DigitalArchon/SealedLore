@@ -12,9 +12,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEvent, Qt  # noqa: E402
-from PySide6.QtGui import QKeyEvent  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QContextMenuEvent, QKeyEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from sealedlore.gui.app import load_stylesheet  # noqa: E402
 from sealedlore.gui.find_bar import Match, find_matches  # noqa: E402
@@ -231,3 +232,51 @@ def test_find_and_its_words_stay_with_the_story_they_were_typed_in(
     window.open_story(story.id)
     window.find_action.trigger()
     assert window.find_bar.field.text() == "" and window._matches == []
+
+
+def test_a_script_written_without_spaces_and_what_is_drawn_as_one_stay_whole(app):
+    from sealedlore.gui.plain_text import BREAK, breakable
+
+    # Qt breaks a line anywhere in Chinese and Japanese: marked, every page
+    # of such a story was, in the middle of its sentences.
+    for prose in ("雪落在农场上，没有人说话。" * 12, "ゆきがのうじょうにふる。" * 12):
+        assert breakable(prose) == prose
+    for joined, one in (
+        ("e\u0301" * 100, "e\u0301"),
+        ("\U0001f469\u200d\U0001f33e" * 40, "\U0001f469\u200d\U0001f33e"),
+        ("\U0001f44d\U0001f3fd" * 60, "\U0001f44d\U0001f3fd"),
+    ):
+        pieces = breakable(joined).split(BREAK)
+        assert len(pieces) > 2 and "".join(pieces) == joined
+        assert all(piece.replace(one, "") == "" for piece in pieces)
+
+
+def test_find_and_copy_read_a_long_word_as_it_was_written(app, monkeypatch):
+    from sealedlore.gui.markdown_text import shown_text
+    from sealedlore.gui.plain_text import BREAK
+    from sealedlore.gui.transcript import TextBody
+
+    menus: list[QMenu] = []
+    monkeypatch.setattr(QMenu, "popup", lambda menu, *_a: menus.append(menu))
+    address = "https://doomsville.example/map?at=" + "".join(f"{n:03}" for n in range(60))
+    for text in (f"See {address}\nand come.", f"**See** {address}\n\nand come."):
+        label = TextBody()
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        label.set_markdown(text)
+        # A part that a mark for breaking the word stands in the middle of.
+        [match] = find_matches([("m", shown_text(text))], "017018019020021022")
+        label.setSelection(match.start, match.length)
+        assert label.selectedText().replace(BREAK, "") == "017018019020021022"
+        assert BREAK in label.selectedText()
+        label.setSelection(0, len(shown_text(text)))
+        clipboard = QApplication.clipboard()
+        clipboard.clear()
+        QTest.keyClick(label, Qt.Key_C, Qt.ControlModifier)
+        copied = clipboard.text()
+        assert address in copied and copied.endswith("\nand come.")
+        clipboard.clear()
+        label.contextMenuEvent(
+            QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(1, 1), QPoint(1, 1))
+        )
+        menus[-1].actions()[0].trigger()
+        assert clipboard.text() == copied

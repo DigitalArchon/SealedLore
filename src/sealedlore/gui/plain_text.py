@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QStandardItem
@@ -74,16 +75,39 @@ def plain_tip(text: str) -> str:
 # A key's fingerprint, 64 digits to be copied and compared, stays whole.
 WORD_MOST = 72
 _PIECE = 20
-# A place a line may be broken that shows nothing.
-_BREAK = "\u200b"
-_LONG_WORD = re.compile(rf"[^\s/\-{_BREAK}]{{{WORD_MOST + 1},}}")
-_PIECES = re.compile(rf".{{{_PIECE}}}(?=.)", re.DOTALL)
+# A place a line may be broken that shows nothing. Find looks past it, and
+# copying from a message leaves it out (find_bar, transcript.TextBody).
+BREAK = "\u200b"
+# Chinese and Japanese are written without spaces, and Qt breaks a line
+# between any two of their characters: they are never part of a long word.
+_BROKEN_ANYWHERE = "\u2e80-\ua4cf\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef\U00020000-\U0003ffff"
+_LONG_WORD = re.compile(rf"[^\s/\-{BREAK}{_BROKEN_ANYWHERE}]{{{WORD_MOST + 1},}}")
+
+
+def _one_with(char: str, before: str) -> bool:
+    """Whether `char` is drawn as one with what is before it: an accent or a
+    vowel sign, an emoji's skin tone, or the next of a joined emoji."""
+    return (
+        before == "\u200d"
+        or char in "\u200c\u200d"
+        or "\U0001f3fb" <= char <= "\U0001f3ff"
+        or unicodedata.category(char).startswith("M")
+    )
+
+
+def _marked(word: str) -> str:
+    pieces, start = [], 0
+    for at in range(len(word)):
+        if at - start >= _PIECE and not _one_with(word[at], word[at - 1]):
+            pieces.append(word[start:at])
+            start = at
+    return BREAK.join([*pieces, word[start:]])
 
 
 def breakable(text: str) -> str:
     """`text` with a place to break in every word longer than `WORD_MOST`;
     anything else exactly as it is."""
-    return _LONG_WORD.sub(lambda word: _PIECES.sub(rf"\g<0>{_BREAK}", word[0]), text)
+    return _LONG_WORD.sub(lambda word: _marked(word[0]), text)
 
 
 def short(text: str, most: int = 60) -> str:
