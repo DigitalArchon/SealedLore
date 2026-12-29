@@ -42,6 +42,7 @@ from sealedlore.storage.scenario import (
 from tests.test_review_3_6_engine import (
     CALLED,
     CELLAR,
+    COMES,
     asked_for_a_picture,
     by_hand,
     gate,
@@ -558,6 +559,71 @@ def test_a_stalled_log_write_never_holds_the_story_from_being_left(
     assert not story_dir(bundle.story.id, tmp_path).exists()
 
 
+def test_a_stuck_jobs_thread_let_go_of_loses_nobody_elses_entries(tmp_path: Path, monkeypatch):
+    """A Stop let go of a job the disk held up, the story still open: the
+    next turn's request and its paid reply were left to that thread, and gone
+    with what it writes."""
+    bundle = StoryBundle(story=Story(title="The Farm"))
+    save_story_bundle(bundle, root=tmp_path)
+    session = StorySession(
+        bundle, Config(), MockChatProvider([""]), root=tmp_path, on_saving=lambda *_a: None
+    )
+    began, release = threading.Event(), threading.Event()
+    real = session_module.append_api_log
+
+    def stalled(story_id, entry, **how):
+        if not began.is_set():
+            began.set()
+            release.wait(20)
+        return real(story_id, entry, **how)
+
+    monkeypatch.setattr(session_module, "append_api_log", stalled)
+
+    def job() -> None:
+        session._log("image_prompt_request", {})
+        session._log("image_prompt_response", {})  # after it was let go of: not kept
+
+    stuck = threading.Thread(target=job, daemon=True)
+    stuck.start()
+    assert began.wait(5)
+    threads.let_go_of(stuck.ident)
+    session._log("turn_request", {})
+    session._log("turn_response", {"usage": {"cost": 0.05}})
+    release.set()
+    stuck.join(5)
+    threads.forget_let_go(stuck.ident)
+    assert session._log_idle.wait(5)
+    session.close()
+    kinds = [entry["kind"] for entry in read_api_log(bundle.story.id, tmp_path)]
+    assert kinds == ["image_prompt_request", "turn_request", "turn_response"]
+
+
+def test_an_entry_on_its_way_as_the_story_is_closed_never_brings_it_back(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(session_module, "CLOSE_LOG_SECONDS", 0.2)
+    bundle = StoryBundle(story=Story(title="The Farm"))
+    save_story_bundle(bundle, root=tmp_path)
+    session = StorySession(bundle, Config(), MockChatProvider([""]), root=tmp_path)
+    at, go = threading.Event(), threading.Event()
+    real = session._write_waiting
+
+    def held_up() -> None:
+        at.set()
+        go.wait(10)
+        real()
+
+    monkeypatch.setattr(session, "_write_waiting", held_up)
+    late = threading.Thread(target=lambda: session._log("image_response", {}), daemon=True)
+    late.start()
+    assert at.wait(5)
+    session.close()
+    delete_story(bundle.story.id, root=tmp_path)
+    go.set()
+    late.join(5)
+    assert not story_dir(bundle.story.id, tmp_path).exists()
+
+
 def test_entries_from_many_threads_are_all_in_the_log_once_each(tmp_path: Path):
     bundle = StoryBundle(story=Story(title="The Farm"))
     save_story_bundle(bundle, root=tmp_path)
@@ -694,6 +760,31 @@ def test_another_take_with_the_story_gone_on_stands_where_the_author_set_it(tmp_
     session.switch_take(taken.id, -1)
     assert session.story.scene.location == "The road"
     assert session.undo_scene_update() and session.story.scene.location == CELLAR
+
+
+def test_a_take_without_what_continue_told_is_read_for_the_plot_before_the_next_turn(
+    tmp_path: Path,
+):
+    """What only the dropped part told hasn't happened there: left as happened,
+    the event would never be told again."""
+    session, provider, script = gate(tmp_path)
+    script.arrives = False
+    say(session, "I walk up the road.")  # Bram is sent for, and doesn't show
+    by_hand(session)
+    script.scene, script.says = {"location": "The gatehouse"}, f"{COMES} and asks her name."
+    list(session.continue_passage())
+    script.scene = {}
+    (event,) = session.chronicle.events
+    assert session.chronicle.events[event].state == "happened"
+    passage = session.path()[-1]
+    say(session, "I wait.")
+    list(session.regenerate(passage.id))
+    taken = session.path()[-3]
+    assert taken.id != passage.id and COMES not in taken.content
+    session.delete_from(session.path()[-2].id)
+    say(session, "I look round.")
+    assert taken.meta.chronicle.events[event].state != "happened"
+    assert taken.meta.scene.location == CELLAR
 
 
 def test_a_branch_begun_with_the_same_words_can_be_undone_too(tmp_path: Path):

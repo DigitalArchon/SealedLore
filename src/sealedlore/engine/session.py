@@ -299,7 +299,7 @@ from sealedlore.storage.repository import (
     save_config,
     save_story_bundle,
 )
-from sealedlore.threads import BackgroundThread
+from sealedlore.threads import BackgroundThread, let_go_here
 from sealedlore.tree import (
     active_path,
     index_nodes,
@@ -4286,7 +4286,7 @@ class StorySession(
         by_hand = kept.scene_by_hand
         if take and by_hand is not None:
             card = by_hand.card
-            card.set_at_node_id, card.changes = new.id, []
+            card.set_at_node_id, card.changes = old.id, []  # the plot is still to be read
             new.meta.scene = card
             self._carry_log(old, new, set(by_hand.ended))
             return
@@ -5918,21 +5918,32 @@ class StorySession(
             if self.memory_only:
                 self.memory_log.append(entry)
                 return entry_id
+            if let_go_here():
+                return entry_id  # a job let go of: nothing it does now is kept
             self._unlogged.append(entry)
-        self._write_log()
+            # Taken on here, under the lock `close` ends the log under, so that
+            # it can't find nobody writing with this entry still to come.
+            mine = self._log_idle.is_set()
+            self._log_idle.clear()
+        if mine:
+            self._write_waiting()
         return entry_id
 
     def _write_log(self) -> None:
-        """What waits for the API log, written in the order it came. When the
-        disk has no room and somebody is told of it (`on_saving`), it waits
-        for the next entry or save: a call that has been paid for, and the
-        turn it was for, aren't lost with its record. One thread writes at a
-        time, and writes what the others bring meanwhile: none of them waits
-        for the disk behind it."""
+        """What waits for the API log, if nobody is writing it already."""
         with self._closing:
             if not self._log_idle.is_set():
                 return  # whoever is writing takes these too
             self._log_idle.clear()
+        self._write_waiting()
+
+    def _write_waiting(self) -> None:
+        """What waits for the API log, written in the order it came, by the one
+        thread that has taken it on (`_log_idle`), with what the others bring
+        meanwhile: none of them waits for the disk behind it. When the disk has
+        no room and somebody is told of it (`on_saving`), it waits for the next
+        entry or save: a call that has been paid for, and the turn it was for,
+        aren't lost with its record."""
         while True:
             with self._closing:
                 if not self._unlogged or self._abandoned:
@@ -5942,7 +5953,7 @@ class StorySession(
                     return
                 entry = self._unlogged[0]
             try:
-                append_api_log(
+                written = append_api_log(
                     self.story.id, entry, root=self.root, still=lambda: not self._abandoned
                 )
             except OSError as exc:
@@ -5958,7 +5969,15 @@ class StorySession(
                 self._unlogged.pop(0)  # the entry's own doing: it never can be
                 self._log_idle.set()
                 raise
-            self._unlogged.pop(0)
+            if written is False and let_go_here():
+                # This thread was let go of while it wrote (a Stop that the disk
+                # held up), so nothing it writes counts, and the others' entries
+                # were left to it: another takes them on in its place (never idle
+                # in between, or `close` would think it all written).
+                BackgroundThread(target=self._write_waiting, name="api log").start()
+                return
+            if written is not False:
+                self._unlogged.pop(0)
 
     def _save_config(self) -> None:
         if self.memory_only:
