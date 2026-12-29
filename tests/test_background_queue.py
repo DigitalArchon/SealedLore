@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -237,9 +238,14 @@ def test_a_stop_before_the_job_began_puts_the_turn_back(app, tmp_path: Path, sto
     before it ran the job, and the turn was gone from the composer with
     nothing written (the review, Oct 20 2026)."""
     window = _window(tmp_path, story, cast, ["Never written.", "{}"])
-    session = window.session
+    session, provider = window.session, window._provider
+    stopped, reset = threading.Event(), provider.reset_cancel
+    # The job's first step waits for the Stop: its thread may begin before the
+    # window's next line.
+    provider.reset_cancel = lambda: (stopped.wait(20), reset())
     _send(window, "A turn I typed carefully.")
-    window.stop_generation()  # synchronously: the thread has not run yet
+    window.stop_generation()
+    stopped.set()
     wait_for(app, lambda: not window._busy)
     assert window._worker is not None and window._worker.never_ran
     assert session.nodes == [] and window._provider.requests == []

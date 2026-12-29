@@ -645,7 +645,9 @@ def test_the_tooltip_says_nothing_of_the_model_before(app, moved, window):  # no
     window.choose_story_model()
     assert session.model == "TEE/first"
     assert session.story.chat_attestation is None and "Attested" not in window._tee_tip()
+    # Both of its attestations end now, the one asked for first and this one.
     answered(app, window, enclaves, "TEE/first")
+    wait_for(app, lambda: window._tee_thread is None)
     assert session.story.chat_attestation is not None
 
 
