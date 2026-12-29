@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from sealedlore.engine.validators import TITLES, name_forms
 from sealedlore.models.character import Character
@@ -28,81 +29,154 @@ from sealedlore.models.plot_file import CharacterDoc, PlotDocument
 
 # A part of a name that is a word: letters, an apostrophe or a hyphen between.
 _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
+# "J.", "J.R.", "K": an initial, never said alone.
+_INITIAL = re.compile(r"(?:[^\W\d_]\.)*[^\W\d_]\.?")
+# A nickname in quotes or brackets within a name: Jack "Red" Harlow.
+_NICKNAME = re.compile(r"[\"“(][^\"“”()]*[\"”)]")
 
 
 def _is_name(word: str) -> bool:
-    return bool(word) and word[0].isupper() and word.strip(".").casefold() not in TITLES
+    """A capital in it ("d'Artagnan" has one) and no title."""
+    return any(c.isupper() for c in word) and word.strip(".").casefold() not in TITLES
 
 
 # Words a description begins with, never a name's first word.
-_DESCRIBING = frozenset("the a an my your our their his her its this that".split())
+_DESCRIBING = frozenset(
+    "the a an my your our their his her its this that no some any every another".split()
+)
+# Words before a name that say what someone is like, or what kind of thing:
+# "Old Tom" is Tom, "Unit Seven" is Seven.
+_QUALITIES = frozenset(
+    "old young big little great good mad blind poor dear wild fat unit number subject patient "
+    "project".split()
+)
+# Small words within a name ("Ludwig van Beethoven"), and those a family name
+# may begin with ("Van Helsing" is Helsing; "Ben Carter" is not Carter).
+_PARTICLES = frozenset(
+    "de van von da di du des del della dos das den der ten ter la le el al bin ibn ben abu "
+    "mac mc san st y e zu af av ap".split()
+)
+_BEGINNING = frozenset("van von de la le el san st mc".split())
+# What a name goes on to be called: "Calix the Unbound", "Elena of Stonebridge".
+_EPITHET = frozenset("the of".split())
+_SUFFIX = re.compile(r"(?i:jr|sr|esq|ph\.?d|m\.?d)\.?|[IVX]{2,}")
 
 
 def _name_parts(name: str) -> list[str]:
-    """The words of a name that are names: its titles left out ("Investigator
-    Teodor Vance"), and an epithet after "the" too ("Calix the Unbound" is
-    Calix): "the Unbound" said alone is no surname to rename."""
-    words = name.split()
-    folded = [word.casefold() for word in words]
-    if folded and folded[0] in _DESCRIBING:
+    """The words of a name that are names: its titles, initials and suffixes
+    left out ("Investigator Teodor Vance", "Thomas A. Reed Jr."), and an
+    epithet after "the" or "of" too ("Calix the Unbound" is Calix, "Elena of
+    Stonebridge" Elena): "the Unbound" said alone is no surname to rename,
+    and Stonebridge is a place."""
+    words = _NICKNAME.sub(" ", name).split()
+    if not words or words[0].casefold() in _DESCRIBING:
         # A part named as a description ("The survivor", "Your partner",
         # "THE PLAYER'S PARTNER") has no given or family name: only the whole
         # is theirs. Split, swapping someone in renamed every "The" and
         # "Your" in the story ("The cities fell" → "Mara cities fell").
         return []
-    if "the" in folded[1:]:
-        words = words[: folded.index("the", 1)]
-    return [word for word in words if _is_name(word)]
+    kept: list[str] = []
+    for word in words:
+        folded = word.strip(".,").casefold()
+        if kept and (folded in _EPITHET or (word.islower() and folded not in _PARTICLES)):
+            break
+        kept.append(word.rstrip(","))
+        if word.endswith(","):
+            break
+    while len(kept) > 1 and kept[0].strip(".").casefold() in _QUALITIES | _BEGINNING:
+        del kept[0]
+    while len(kept) > 1 and _SUFFIX.fullmatch(kept[-1]):
+        del kept[-1]
+    parts = [word for word in kept if _is_name(word)]
+    return [word for word in parts if not _INITIAL.fullmatch(word)] or parts[:1]
+
+
+# How a text says a name: whole, as a given or a family name, or by an alias.
+WHOLE, GIVEN, FAMILY, ALIAS = "whole", "given", "family", "alias"
+
+
+def forms_of(card: Character) -> dict[str, str]:
+    """Each way a story's words may say this card's name, and which it is:
+    the whole name (one of a single word is said as a first name is: "John
+    hears of it"), its given and family names (a middle name is nobody's to
+    say alone), and the aliases that are names rather than epithets ("Ellie",
+    not "the medic")."""
+    whole = card.name.strip()
+    parts = _name_parts(whole)
+    found: dict[str, str] = {}
+    if whole:
+        found[whole] = WHOLE if len(whole.split()) > 1 else GIVEN
+    if len(parts) > 1:
+        found.setdefault(parts[0], GIVEN)
+        found.setdefault(parts[-1], FAMILY)
+    elif parts:
+        # A name of one part with a title before it is a family name
+        # ("Captain Thorne" is Thorne), as after an initial or a "Van"; with
+        # an epithet after it, a given name ("Calix the Unbound" is Calix).
+        first = whole.split()[0]
+        family = first != parts[0] and (
+            not _is_name(first)
+            or _INITIAL.fullmatch(first) is not None
+            or first.strip(".").casefold() in _BEGINNING
+        )
+        found.setdefault(parts[0], FAMILY if family else GIVEN)
+    for alias in card.aliases:
+        alias = alias.strip()
+        if alias and _is_name(alias.split()[0]):
+            found.setdefault(alias, ALIAS)
+    return {form: how for form, how in found.items() if len(form) >= 2 or form == whole}
+
+
+def _said_as(name: str, how: str) -> str:
+    """A name said `how`: its given name for a given name, its family name
+    for a family name. One that isn't a given name and a family name is said
+    by the one word of it that is a name ("Captain Vex" is Vex), or whole
+    ("The Wanderer", "Unit K-7"): never by an article or an epithet."""
+    whole = name.strip()
+    parts = _name_parts(whole)
+    if how == WHOLE or not parts or not all(_WORD.fullmatch(p) for p in (parts[0], parts[-1])):
+        return whole
+    return parts[-1] if how == FAMILY else parts[0]
+
+
+def said_for(card: Character, form: str, how: str) -> str:
+    """What the story's words say of `card` where they said `form` of
+    whoever had the part when they were written; `form` itself while it is
+    a name of theirs."""
+    return form if forms_of(card).get(form) == how else _said_as(card.name, how)
+
+
+def words_of_names(cards: Sequence[Character]) -> set[str]:
+    """Every word of these cards' names and aliases, casefolded: a word of
+    someone else's name is no one's to rename."""
+    return {
+        word.casefold()
+        for card in cards
+        for name in (card.name, *card.aliases)
+        for word in name.split()
+    }
 
 
 def name_pairs(
     original: Character, newcomer: Character, others: Sequence[Character] = ()
 ) -> list[tuple[str, str]]:
-    """What the story's words should say instead of what: the whole name
-    (one of a single word as the new first name, as it is said), then each
-    part of it that is a name and no one else's ("Elena" of "Elena Ruiz",
-    not "Captain" nor a surname a sister shares), the part in the same place
-    of the new name (else its first), and each alias that is a name rather
-    than an epithet ("Ellie", not "the medic"), as the new first name.
-    Longest first, each looked for once."""
-    new = newcomer.name.strip()
-    new_parts = [part for part in new.split() if _is_name(part)] or [new]
-    if not all(_WORD.fullmatch(part) for part in new_parts):
-        # Not a given name and a family name ("Unit K-7"): said whole.
-        new_parts = [new]
-    others_parts = {
-        part.casefold()
-        for other in others
-        for name in (other.name, *other.aliases)
-        for part in name.split()
+    """What the story's words should say instead of what: each form of the
+    original's name (`forms_of`), a part of it only when it is no one else's
+    ("Elena" of "Elena Ruiz", not "Captain" nor a surname a sister shares),
+    with the same form of the new name. Longest first, each looked for once."""
+    shared = words_of_names(others)
+    whole = original.name.strip()
+    newcomer = Character(name=newcomer.name)
+    pairs = {
+        form: said_for(newcomer, form, how)
+        for form, how in forms_of(original).items()
+        if form == whole or form.casefold() not in shared
     }
-    pairs: dict[str, str] = {}
-    old = original.name.strip()
-    parts = _name_parts(old)
-    if old and old != new:
-        # A name of one word is said as a first name is ("John hears of
-        # it"): the new first name, not the whole new name, in its place.
-        pairs[old] = new_parts[0] if len(old.split()) == 1 else new
-    # The given name for the new given name, the family name for the new
-    # family name; a middle name is left alone. A name of one part with a
-    # title before it is a family name ("Captain Thorne" is Thorne), and
-    # with an epithet after it a given name ("Calix the Unbound" is Calix).
-    if len(parts) > 1:
-        placed = {parts[0]: new_parts[0], parts[-1]: new_parts[-1]}
-    elif parts and parts[0] != old:
-        titled = not _is_name(old.split()[0])
-        placed = {parts[0]: new_parts[-1] if titled else new_parts[0]}
-    else:
-        placed = {}
-    for part, new_part in placed.items():
-        if part.casefold() not in others_parts and len(part) >= 2:
-            pairs.setdefault(part, new_part)
-    for alias in original.aliases:
-        alias = alias.strip()
-        if alias and _is_name(alias.split()[0]) and alias.casefold() not in others_parts:
-            pairs.setdefault(alias, new_parts[0])
-    pairs = {old_name: new_name for old_name, new_name in pairs.items() if old_name != new_name}
-    return sorted(pairs.items(), key=lambda pair: len(pair[0]), reverse=True)
+    return sorted(
+        ((old, new) for old, new in pairs.items() if old != new),
+        key=lambda pair: len(pair[0]),
+        reverse=True,
+    )
 
 
 GENDERS = ("male", "female")
@@ -112,6 +186,12 @@ WORDS = {
     "female": ("she", "her", "her", "hers", "herself"),
 }
 PLACEHOLDER = re.compile(r"\{([^{}\n:]{1,80}?)(?::([A-Za-z]+))?\}")
+# A name a swap found in a story's own words (engine/swap.py), kept in that
+# text's template as whose it is and how it was said, `{@<card id>:given:Elena}`,
+# so a later swap fills it again and never takes it for someone else's. Never
+# in a plot file: `PLACEHOLDER` doesn't match one.
+_FOUND = r"\{@([^{}:\n]+):(whole|given|family|alias):([^{}\n]+)\}"
+TOKEN = re.compile(_FOUND + "|" + PLACEHOLDER.pattern)
 # Words that come after an object "her" ("tells her that", "gives her the
 # key"), not after a possessive one ("her brother"); and after a "his" that
 # stands alone ("the choice is his to make").
@@ -132,11 +212,15 @@ _LETTERS = re.compile(r"[A-Za-z]+")
 class Player:
     """Who plays a part now: the card the plot was written with (its names
     are what the placeholders hold), the name they go by and their gender
-    ("male", "female", or None for "they")."""
+    ("male", "female", or None for "they"), and their aliases."""
 
     original: Character
     name: str
     gender: str | None
+    aliases: Sequence[str] = ()
+
+    def says(self, form: str, how: str) -> str:
+        return said_for(Character(name=self.name, aliases=list(self.aliases)), form, how)
 
 
 @dataclass(frozen=True)
@@ -167,18 +251,57 @@ def _capitalised(word: str, like: str) -> str:
     return word[:1].upper() + word[1:] if like[:1].isupper() else word
 
 
-def fill(text: str, players: Sequence[Player]) -> str:
-    """Every placeholder of `text` filled for whoever plays each part; one
-    naming no part of `players` is left as it is."""
-    if not text or "{" not in text:
-        return text
+def found_mark(card: Character, form: str, how: str) -> str | None:
+    """A name found in the story's own words as its template keeps it (see
+    `TOKEN`); None for a name no mark can hold."""
+    if any(c in form for c in "{}\n"):
+        return None
+    return f"{{@{quote(card.id, safe='')}:{how}:{form}}}"
+
+
+def _by_key(players: Sequence[Player]) -> dict[str, Player]:
+    """Whose part each name a placeholder may hold is."""
     lookup = {key.casefold(): player for player in players for key in keys_of(player.original)}
 
     # A whole name is decisive even if another card uses it as a surname or alias.
     lookup.update((player.original.name.strip().casefold(), player) for player in players)
+    return lookup
+
+
+def parts_named(text: str, players: Sequence[Player]) -> set[str]:
+    """The parts (their cards' ids) `text` has a name placeholder for: their
+    names are written as placeholders there, and the same word left plain
+    ("{Will} runs the ferry. Will anyone cross?") is not their name."""
+    if "{" not in text:
+        return set()
+    lookup = _by_key(players)
+    held = (
+        lookup.get(match.group(1).strip().casefold())
+        for match in PLACEHOLDER.finditer(text)
+        if match.group(2) is None
+    )
+    return {player.original.id for player in held if player is not None}
+
+
+def fill(text: str, players: Sequence[Player], *, others_later: bool = False) -> str:
+    """Every placeholder of `text` filled for whoever plays each part, and
+    every name a swap found in it; one naming no part of `players` is left
+    as it is. One pass: what is filled in is never read again. A name found
+    of someone not in `players` (taken out of the story since) is said as it
+    was, or with `others_later` stays to be filled."""
+    if not text or "{" not in text:
+        return text
+    lookup = _by_key(players)
+    by_id = {quote(player.original.id, safe=""): player for player in players}
 
     def one(match: re.Match) -> str:
-        key, role = match.group(1).strip(), match.group(2)
+        found, how, form, key, role = match.groups()
+        if found is not None:
+            player = by_id.get(found)
+            if player is None:
+                return match.group(0) if others_later else form
+            return player.says(form, how)
+        key = key.strip()
         player = lookup.get(key.casefold())
         if player is None:
             return match.group(0)
@@ -192,13 +315,10 @@ def fill(text: str, players: Sequence[Player]) -> str:
             return _capitalised(word, role)
         if player.name == player.original.name:
             return key
-        pairs = {
-            old.casefold(): new
-            for old, new in name_pairs(player.original, Character(name=player.name))
-        }
-        return pairs.get(key.casefold(), player.name)
+        forms = {form.casefold(): how for form, how in forms_of(player.original).items()}
+        return player.says(key, forms.get(key.casefold(), WHOLE))
 
-    return PLACEHOLDER.sub(one, text)
+    return TOKEN.sub(one, text)
 
 
 _HE = re.compile(r"\b(?:he|him|his|himself)\b", re.IGNORECASE)
@@ -466,9 +586,11 @@ def convert(
 def placeholder_problems(text: str, characters: Sequence[Character]) -> list[str]:
     """What is wrong with the placeholders in `text`, in words: one naming
     nobody among `characters`, or a pronoun role that isn't one."""
+    if not text or ("{" not in text and "}" not in text):
+        return []
     keys = {key.casefold() for card in characters for key in keys_of(card)}
     problems = []
-    for found in PLACEHOLDER.finditer(text or ""):
+    for found in PLACEHOLDER.finditer(text):
         key, role = found.group(1).strip(), found.group(2)
         if key.casefold() not in keys:
             problems.append(f"{found.group(0)} names nobody in the plot")
@@ -476,11 +598,26 @@ def placeholder_problems(text: str, characters: Sequence[Character]) -> list[str
             problems.append(
                 f"{found.group(0)}: a pronoun is they, them, their, theirs or themselves"
             )
-    for stray in re.finditer(r"\{[^{}\n]*$|^[^{}\n]*\}", text or "", re.M):
+    for stray in re.finditer(r"\{[^{}\n]*$|^[^{}\n]*\}", text, re.M):
         if "{" in stray.group(0) or "}" in stray.group(0):
             problems.append(f"a brace not closed: “{stray.group(0).strip()[:40]}”")
             break
     return problems
+
+
+def left_plain(text: str, characters: Sequence[Character]) -> list[str]:
+    """Names written plainly in a text that has a placeholder for that same
+    person's name, in words: a swap leaves them (`parts_named`)."""
+    if "{" not in text:
+        return []
+    named = parts_named(text, [Player(card, card.name, None) for card in characters])
+    return [
+        f"“{plain[0].old}” is also written plainly in this text, which has a placeholder for "
+        "their name: when someone else plays the part, only the placeholders change. Make it "
+        "one too if it means them"
+        for card in characters
+        if card.id in named and (plain := mark(text, card, None))
+    ]
 
 
 def document_characters(document: PlotDocument) -> list[Character]:

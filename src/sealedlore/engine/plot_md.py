@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from sealedlore.engine.chronicle import time_of_day_minutes
-from sealedlore.engine.part_words import placeholder_problems
+from sealedlore.engine.part_words import left_plain, placeholder_problems
 from sealedlore.engine.picture_styles import read_style
 from sealedlore.engine.plot_lint import gendered_near, hidden_named
 from sealedlore.engine.start_reach import StartReport, start_reports, starts_named
@@ -1345,10 +1345,18 @@ class _Parser:
     def placeholders_named(self, sections: dict[str, _Block], people: list[Character]) -> None:
         """A placeholder that names nobody, or a pronoun role that isn't one
         (engine/part_words.py): noted, since it would reach the story as
-        written, braces and all."""
-        for block in sections.values():
-            for line, paragraph in _paragraphs(block):
+        written, braces and all. So is a name left plain in a text that has a
+        placeholder for it: a swap changes only the placeholders there."""
+        for name, block in sections.items():
+            paragraphs = _paragraphs(block)
+            for line, paragraph in paragraphs:
                 for problem in placeholder_problems(paragraph, people):
+                    self.note(line, f"A placeholder: {problem}.")
+            if name in ("world", "storyteller"):
+                # One text, however many paragraphs.
+                paragraphs = [(block.line, "\n\n".join(text for _line, text in paragraphs))]
+            for line, text in paragraphs:
+                for problem in left_plain(text, people):
                     self.note(line, f"A placeholder: {problem}.")
 
     def storyteller_notes(

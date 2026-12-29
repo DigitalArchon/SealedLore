@@ -172,8 +172,13 @@ as "they" says it since only "they" has a word for each; capitalised
 the original character's words: `{Elena:their}` is "her" for a woman, "his"
 for a man, and the player says their own character's when swapping. A story
 reads as written until a swap; then each text written with placeholders is
-filled for the player's character, exactly. Names not made placeholders are
-still renamed; a "she" not made one stays a "she". In the plot editor,
+filled for the player's character, exactly. A name left plain is still
+renamed, but not in a text (a place's description, an event's `tell`, the
+world) that has a placeholder for that person's name: there only the
+placeholders change, so a name that is also an ordinary word can be kept
+apart ("{Will} runs the ferry. Will anyone cross tonight?"). The importer
+notes one left plain beside a placeholder. A "she" not made one stays a
+"she". In the plot editor,
 **Convert to placeholders** on a swappable character's page finds their names
 and pronouns throughout and lists each sentence with them made, for you to
 change and keep, and **Link to a character…** (right-click a selection in any

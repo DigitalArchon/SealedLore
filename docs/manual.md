@@ -1551,9 +1551,13 @@ or happen to them, whether the plot keeps them hidden until then, and where
 they are at the start. What the plot wrote in placeholders is filled for
 them exactly, name and pronouns; every other mention of the original in the
 story's words is renamed: the world, the opening, the storyteller's notes,
-the other characters' cards, the lore, and the plot's events and facts. A place's or
+the other characters' cards, the lore, and the plot's events and facts. A
+first name becomes your character's first name and a family name their family
+name; a name that isn't one of each ("The Wanderer") is said whole. Several
+characters swapped at one start come out the same in any order, and what you
+wrote of your own is never renamed. A place's or
 lore entry's own title stays as it is, since the plot finds its places by
-them. Restart and Duplicate settings keep the story as you swapped it; a part
+them, and so does the place's name in the story's words. Restart and Duplicate settings keep the story as you swapped it; a part
 can be swapped again at the new Start.
 
 Then **Your characters in their parts** asks how each came to be here: a

@@ -1,0 +1,374 @@
+"""Plot files, swapped parts and starting a story: what the review of 3.6
+found, each held here (engine/part_words.py, engine/swap.py, engine/plot_md.py,
+engine/plot_file.py, storage/scenario.py…)."""
+
+from __future__ import annotations
+
+from itertools import permutations
+
+import pytest
+
+from sealedlore.engine.part_words import Player, fill, keys_of, name_pairs
+from sealedlore.engine.plot_md import parse_plot_markdown
+from sealedlore.engine.swap import renamer, settle_templates, story_texts, swap_in
+from sealedlore.models.character import Character
+from sealedlore.storage.scenario import bundle_from_scenario, fresh_playthrough
+
+ELENA = Character(id="e", name="Elena Ruiz", aliases=["Ellie"], gender="female")
+
+
+def story(text: str):
+    parsed = parse_plot_markdown(text, fallback_title="T")
+    assert parsed.ok, [problem.describe() for problem in parsed.problems]
+    bundle = bundle_from_scenario(parsed.scenario)
+    settle_templates(bundle)
+    return bundle
+
+
+def card(bundle, name: str) -> Character:
+    return next(c for c in (*bundle.cast, *bundle.supporting.characters) if c.name == name)
+
+
+def swap(bundle, name: str, newcomer: Character):
+    return swap_in(bundle, card(bundle, name).id, newcomer)
+
+
+def said(bundle) -> dict[str, str]:
+    return {key: read() for key, (read, _write) in story_texts(bundle).items() if read()}
+
+
+# --- a newcomer's name where a part of the old one stood -------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "given", "family"),
+    [
+        ("Merrin Vale", "Merrin", "Vale"),
+        ("Merrin", "Merrin", "Merrin"),
+        # Articles and descriptions: nothing of them is said alone.
+        ("The Wanderer", "The Wanderer", "The Wanderer"),
+        ("A Nameless Knight", "A Nameless Knight", "A Nameless Knight"),
+        ("Your Guardian Angel", "Your Guardian Angel", "Your Guardian Angel"),
+        ("No One", "No One", "No One"),
+        ("Unit K-7", "Unit K-7", "Unit K-7"),
+        ("merrin vale", "merrin vale", "merrin vale"),
+        # What someone is like, or a title: the one word that is a name.
+        ("Old Tom", "Tom", "Tom"),
+        ("Captain Vex", "Vex", "Vex"),
+        ("Queen of Thorns", "Queen of Thorns", "Queen of Thorns"),
+        # An epithet, after "the" or "of".
+        ("Rowan the Unbound", "Rowan", "Rowan"),
+        ("Aldric of Highmoor", "Aldric", "Aldric"),
+        ("Lord Aldric Vane of the North", "Aldric", "Vane"),
+        # Ranks, initials, suffixes, nicknames, a family name of two words.
+        ("Dr. J. R. Hartley", "Hartley", "Hartley"),
+        ("Thomas A. Reed Jr.", "Thomas", "Reed"),
+        ('Jack "Red" Harlow', "Jack", "Harlow"),
+        ("Ludwig van Aachen", "Ludwig", "Aachen"),
+        ("Van Hollen", "Hollen", "Hollen"),
+        ("Ben Carter", "Ben", "Carter"),
+        ("Charles d'Aubrac", "Charles", "d'Aubrac"),
+        # Other scripts: with capitals as any name, without them whole.
+        ("Анна Ветрова", "Анна", "Ветрова"),
+        ("山田 太郎", "山田 太郎", "山田 太郎"),
+        ("राम शर्मा", "राम शर्मा", "राम शर्मा"),
+    ],
+)
+def test_a_new_name_is_said_by_its_own_given_and_family_name_or_whole(name, given, family):
+    newcomer = Character(name=name)
+    rename = renamer(name_pairs(ELENA, newcomer))
+    assert rename("Elena Ruiz. You trust Elena. Dr. Ruiz leaves.") == (
+        f"{name}. You trust {given}. Dr. {family} leaves."
+    )
+    placeholders = "{Elena Ruiz}. You trust {Elena}. Dr. {Ruiz} leaves."
+    assert fill(placeholders, [Player(ELENA, name, None)]) == (
+        f"{name}. You trust {given}. Dr. {family} leaves."
+    )
+
+
+def test_a_first_name_two_share_is_said_as_a_first_name():
+    # The same given name as before was dropped from the names to change, and
+    # its placeholder said the whole new name.
+    assert fill("{Elena} waits.", [Player(ELENA, "Elena Voss", None)]) == "Elena waits."
+
+
+def test_an_epithet_of_place_is_no_family_name():
+    elena = Character(name="Elena of Stonebridge")
+    assert keys_of(elena) == ["Elena of Stonebridge", "Elena"]
+    rename = renamer(name_pairs(elena, Character(name="Mara Voss")))
+    assert rename("The road to Stonebridge is long. Elena waits.") == (
+        "The road to Stonebridge is long. Mara waits."
+    )
+
+
+def test_a_name_goes_on_through_a_letters_mark():
+    # A vowel sign or an accent of its own is no end of a word: "राम" is not
+    # said in "रामा", nor "Jose" in a decomposed "José".
+    rename = renamer([("राम", "Merrin"), ("Jose", "Merrin")])
+    assert rename("रामा राम Jose\u0301 Jose") == "रामा Merrin Jose\u0301 Merrin"
+
+
+NAMED_PLACES = """# World
+The road to Hale leads past Hale Manor. Captain Hale keeps the gate; Rosa's inn is open.
+
+# Opening
+- location: Rosa's inn
+
+Rosa Hale pours.
+
+# Characters
+## John
+- role: player
+
+A soldier.
+
+## Rosa Hale
+- role: storyteller
+- swap: yes
+
+Keeps the inn.
+
+# Places
+## Hale
+- keywords: Hale village
+
+A village.
+
+## Hale Manor
+Rosa was born here.
+
+## Rosa's inn
+Rosa's own.
+
+# Facts
+- lamp: no — the lamp is lit
+"""
+
+
+def test_a_place_keeps_its_name_where_a_swapped_name_is_in_it():
+    bundle = story(NAMED_PLACES)
+    swap(bundle, "Rosa Hale", Character(name="Mara Voss"))
+    # "Captain Hale" can't be told from the village: left alone.
+    assert bundle.story.world_bible == (
+        "The road to Hale leads past Hale Manor. Captain Hale keeps the gate; Mara's inn is open."
+    )
+    assert bundle.story.setup.opening_text == "Mara Voss pours."
+    # Where the story begins goes on naming the place the plot knows.
+    assert bundle.story.setup.starting_scene.location == "Rosa's inn"
+    keywords = {entry.title: entry.keywords for entry in bundle.lore}
+    assert keywords["Hale"] == ["Hale", "Hale village"]
+    assert [e.content for e in bundle.lore if e.title == "Hale Manor"] == ["Mara was born here."]
+
+
+# --- several swaps at one start ---------------------------------------------------
+
+THREE = """# World
+John and Jane keep the farm. John trusts Jane. {Elena:They} patched John up, and Ruiz's lamp \
+is lit.
+
+# Opening
+- location: The farm
+
+Jane wakes John. Kate is not a name here.
+
+# Characters
+## John
+- role: player
+
+A soldier. Jane is his sister.
+
+## Jane
+- role: player
+
+A scout. John is her brother.
+
+## Elena Ruiz
+- role: storyteller
+- swap: yes
+- gender: female
+- part: the doctor
+
+She owes John her life. Elena keeps a lamp lit.
+
+## Marcus Webb
+- role: storyteller
+
+He distrusts John, Jane and Elena.
+"""
+
+
+def newcomers() -> dict[str, Character]:
+    return {
+        # A word of another part's name, twice over.
+        "John": Character(
+            name="Jane Marsh", full_description="Jane keeps crows. Her brother John drowned."
+        ),
+        "Jane": Character(name="Kate Ruiz", full_description="Kate owes John money."),
+        "Elena Ruiz": Character(
+            name="John Orr", gender="male", full_description="John and Elena never met."
+        ),
+    }
+
+
+@pytest.mark.parametrize("order", list(permutations(["John", "Jane", "Elena Ruiz"])))
+def test_swaps_at_one_start_come_out_the_same_in_any_order(order):
+    bundle = story(THREE)
+    ids = {name: card(bundle, name).id for name in order}
+    new = newcomers()
+    for name in order:
+        swap_in(bundle, ids[name], new[name])
+    texts = said(bundle)
+    assert texts["world"] == (
+        "Jane and Kate keep the farm. Jane trusts Kate. He patched Jane up, and Orr's lamp is lit."
+    )
+    assert texts["opening"] == "Kate wakes Jane. Kate is not a name here."
+    marcus = card(bundle, "Marcus Webb")
+    assert marcus.full_description == "He distrusts Jane, Kate and John."
+    # A newcomer's own words are theirs, whoever else is swapped.
+    for name, newcomer in new.items():
+        played = next(c for c in bundle.cast if c.id == ids[name])
+        assert (played.name, played.full_description) == (
+            newcomer.name,
+            newcomer.full_description,
+        )
+    # Each part as the story had it, for its backstory: the original's own
+    # name, and the others' as they are played now.
+    parts = {
+        record.original.name: record.original.full_description for record in bundle.story.swaps
+    }
+    assert parts == {
+        "John": "A soldier. Kate is his sister.",
+        "Jane": "A scout. Jane is her brother.",
+        "Elena Ruiz": "She owes Jane her life. Elena keeps a lamp lit.",
+    }
+
+
+def test_a_family_name_shared_when_the_story_was_written_stays_shared():
+    text = THREE.replace("## Marcus Webb", "## Marcus Ruiz\n- swap: yes", 1)
+    results = set()
+    for order in permutations(["Elena Ruiz", "Marcus Ruiz"]):
+        bundle = story(text)
+        ids = {name: card(bundle, name).id for name in order}
+        for name in order:
+            swap_in(bundle, ids[name], Character(name="Mara Voss" if "E" in name else "Orin Vale"))
+        results.add(bundle.story.world_bible)
+    (only,) = results
+    assert "Ruiz's lamp is lit" in only
+
+
+def test_doomsville_with_the_storys_own_first_names_swapped_across():
+    from pathlib import Path
+
+    samples = Path(__file__).resolve().parents[1] / "SampleStories"
+    bundle = story((samples / "Doomsville.md").read_text(encoding="utf-8"))
+    before = said(bundle)
+    john, jane = card(bundle, "John").id, card(bundle, "Jane").id
+    swap_in(bundle, john, Character(name="Jane Marsh", full_description="Jane Marsh keeps crows."))
+    swap_in(bundle, jane, Character(name="Kate Orr"))
+    assert next(c for c in bundle.cast if c.id == john).full_description == (
+        "Jane Marsh keeps crows."
+    )
+    rename = renamer([("John", "Jane"), ("Jane", "Kate")])
+    after = said(bundle)
+    for key, text in before.items():
+        if not key.startswith((f"card {john}", f"card {jane}")):
+            assert after[key] == rename(text), key
+
+
+def test_a_part_swapped_again_after_a_restart_follows_every_name_and_pronoun():
+    bundle = story(THREE)
+    elena = card(bundle, "Elena Ruiz").id
+    swap(bundle, "John", Character(name="Jack Stone"))
+    swap(bundle, "Elena Ruiz", Character(name="Mara Voss", gender="female"))
+    assert bundle.story.world_bible.endswith("She patched Jack up, and Voss's lamp is lit.")
+    again = fresh_playthrough(bundle, "Again")
+    settle_templates(again)
+    # A text the author wrote since says who plays the parts now.
+    again.story.setup.opening_text = "Mara Voss wakes Stone. Voss is tired."
+    record = swap_in(again, elena, Character(name="Orin Vale", gender="male"))
+    assert again.story.world_bible.endswith("He patched Jack up, and Vale's lamp is lit.")
+    assert again.story.setup.opening_text == "Orin Vale wakes Stone. Vale is tired."
+    swap(again, "Jack Stone", Character(name="The Wanderer"))
+    assert again.story.setup.opening_text == "Orin Vale wakes The Wanderer. Vale is tired."
+    # The part is still the one the story was written with, once.
+    assert record.original.name == "Elena Ruiz"
+    assert sorted(r.original.name for r in again.story.swaps) == ["Elena Ruiz", "John"]
+
+
+def test_a_story_renamed_by_an_earlier_version_still_refills_its_pronouns():
+    bundle = story(THREE)
+    elena = card(bundle, "Elena Ruiz")
+    record = swap(bundle, "Elena Ruiz", Character(name="Mara Voss", gender="female"))
+    # As 3.6.0rc2 left it: the template as the plot wrote it, the names
+    # renamed in the text beside it.
+    bundle.story.part_templates = {"world": story(THREE).story.part_templates["world"]}
+    assert "{@" not in bundle.story.part_templates["world"] and record.original.id == elena.id
+    swap_in(bundle, elena.id, Character(name="Orin Vale", gender="male"))
+    assert bundle.story.world_bible.endswith("He patched John up, and Vale's lamp is lit.")
+
+
+def test_a_word_that_is_a_newcomers_name_by_chance_stays_a_word():
+    bundle = story(THREE)
+    jane = card(bundle, "Jane").id
+    swap_in(bundle, jane, Character(name="Kate Orr"))
+    again = fresh_playthrough(bundle, "Again")
+    swap_in(again, jane, Character(name="Nell Pike"))
+    assert again.story.setup.opening_text == "Nell wakes John. Kate is not a name here."
+
+
+# --- texts written with placeholders ----------------------------------------------
+
+PLACEHOLDERS = """# World
+{Elena Ruiz} runs the clinic. Dr. {Ruiz} is tired. {Will} runs the ferry. Will anyone cross at \
+night?
+
+# Opening
+- location: The ferry
+
+{Elena:They} waits. Dr. Ruiz is late, and Will is asleep.
+
+# Characters
+## Will
+- role: player
+
+A ferryman.
+
+## Elena Ruiz
+- role: storyteller
+- swap: yes
+- gender: female
+
+A doctor.
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "world"),
+    [
+        ("Mara Elena Voss", "Mara Elena Voss runs the clinic. Dr. Voss is tired."),
+        ("Ruiz Calder", "Ruiz Calder runs the clinic. Dr. Calder is tired."),
+        ("Will Ruiz", "Will Ruiz runs the clinic. Dr. Ruiz is tired."),
+    ],
+)
+def test_what_a_placeholder_was_filled_with_is_never_renamed(name, world):
+    bundle = story(PLACEHOLDERS)
+    swap(bundle, "Elena Ruiz", Character(name=name, gender="male"))
+    swap(bundle, "Will", Character(name="Jack Stone"))
+    assert bundle.story.world_bible == (f"{world} Jack runs the ferry. Will anyone cross at night?")
+    # With no placeholder for the name, a name left plain is renamed.
+    family = name.split()[-1]
+    assert bundle.story.setup.opening_text == f"He waits. Dr. {family} is late, and Jack is asleep."
+
+
+def test_a_name_left_plain_beside_its_placeholder_is_noted_on_import():
+    parsed = parse_plot_markdown(PLACEHOLDERS)
+    plain = [p.message for p in parsed.problems if "also written plainly" in p.message]
+    assert len(plain) == 1 and "“Will”" in plain[0]
+
+
+def test_opening_a_story_again_keeps_the_template_it_was_filled_from():
+    bundle = story(PLACEHOLDERS.replace("Will anyone", "{Nobody} knows. Will anyone"))
+    kept = dict(bundle.story.part_templates)
+    # "{Nobody}" is left as written, and the text still holds a brace.
+    assert not settle_templates(bundle)
+    assert bundle.story.part_templates == kept and "{Elena Ruiz}" in kept["world"]

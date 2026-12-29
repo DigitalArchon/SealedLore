@@ -12,6 +12,13 @@ and its pronouns; every other text that names the original by their name, a
 distinctive part of it or an alias that is a name, is renamed. The original
 card is kept on the story (`Story.swaps`).
 
+Whose each name in the story's words is, is settled at the first swap, for
+everyone in the story at once: a text that names anyone is kept as a
+template (`Story.part_templates`) with those names marked in it, and a swap
+fills the templates again. So several swaps come out the same in any order,
+as if made at once: a name one of them put in ("Jane Marsh", in John's part)
+is never taken by the next for the story's own Jane.
+
 Pure: the window makes the player's character the story's (a linked copy,
 their pictures copied in) before handing it over.
 """
@@ -19,17 +26,26 @@ their pictures copied in) before handing it over.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+import unicodedata
+from collections import Counter
+from collections.abc import Callable, Collection, Sequence
 
 from sealedlore.engine.part_words import (
+    FAMILY,
     PLACEHOLDER,
+    TOKEN,
     Player,
     fill,
+    forms_of,
+    found_mark,
     has_placeholders,
     keys_of,
     name_pairs,
+    parts_named,
+    words_of_names,
 )
 from sealedlore.engine.scene_state import rename_in_scene
+from sealedlore.engine.validators import TITLES
 from sealedlore.models.character import Character
 from sealedlore.models.swap import Swap
 from sealedlore.storage.repository import StoryBundle
@@ -46,6 +62,21 @@ def swappable(bundle: StoryBundle) -> list[tuple[Character, bool]]:
     return found
 
 
+def _as_words(names: Collection[str]) -> str:
+    """A pattern for any of `names` as a whole word, the longest first:
+    "Elena's" holds Elena, "Elenara" does not."""
+    longest = sorted(names, key=len, reverse=True)
+    return r"(?<!\w)(?P<name>" + "|".join(re.escape(name) for name in longest) + r")(?!\w)"
+
+
+def _word_goes_on(match: re.Match) -> bool:
+    """Whether a letter's mark follows (an accent or a vowel sign written as
+    a character of its own): the word is a longer one, though no letter is
+    next to it."""
+    after = match.string[match.end() : match.end() + 1]
+    return bool(after) and unicodedata.category(after).startswith("M")
+
+
 def renamer(pairs: Sequence[tuple[str, str]]) -> Callable[[str], str]:
     """A function giving a text with every name of `pairs` changed, in one
     pass (so a new name is never renamed again), as a whole word: "Elena's"
@@ -53,10 +84,92 @@ def renamer(pairs: Sequence[tuple[str, str]]) -> Callable[[str], str]:
     if not pairs:
         return lambda text: text
     lookup = dict(pairs)
-    pattern = re.compile(
-        r"(?<![\w])(" + "|".join(re.escape(old) for old, _new in pairs) + r")(?![\w])"
-    )
-    return lambda text: pattern.sub(lambda match: lookup[match.group(1)], text)
+    pattern = re.compile(_as_words(lookup))
+
+    def one(match: re.Match) -> str:
+        return match.group(0) if _word_goes_on(match) else lookup[match.group("name")]
+
+    return lambda text: pattern.sub(one, text)
+
+
+class _Finder:
+    """Whose names a story's own words say: `mark` keeps each as a template
+    does (`part_words.TOKEN`), so it can be filled for whoever plays them.
+
+    `cards` are whose names are looked for; `beside` others whose names are
+    theirs all the same (a surname two share is nobody's to rename). A part
+    of a name that is also a place's name, or a family name that is also a
+    lore entry's title, is left alone, and so is a longer title with one in
+    it ("Thorne Manor"): titles stay as they are, since the plot finds its
+    places by them, and a text would no longer say the same place. One that
+    says whose it is ("Elena's clinic") is the person's all the same, but in
+    a `location`, which must go on naming the place."""
+
+    def __init__(
+        self,
+        bundle: StoryBundle,
+        cards: Sequence[Character],
+        beside: Sequence[Character] = (),
+        *,
+        location: bool = False,
+    ) -> None:
+        plot = bundle.story.plot
+        places = {place.name.strip().casefold() for place in (plot.places if plot else ())}
+        titles = {entry.title.strip() for entry in bundle.lore if entry.title.strip()}
+        titled = {title.casefold() for title in titles}
+        everyone = Counter(word for card in (*cards, *beside) for word in words_of_names([card]))
+        # Each form's card, its mark and how it says the name; None to leave
+        # the words as they are.
+        self.found: dict[str, tuple[str, str, str] | None] = {}
+        left: set[str] = set()
+        for card in cards:
+            mine = words_of_names([card])
+            for form, how in forms_of(card).items():
+                whole, word = form == card.name.strip(), form.casefold()
+                if not whole and (
+                    everyone[word] > (word in mine)
+                    or word in places
+                    or (how == FAMILY and word in titled)
+                ):
+                    continue
+                mark = found_mark(card, form, how)
+                if mark is not None and (whole or form not in self.found):
+                    self.found[form] = (card.id, mark, how)
+        if self.found:
+            names = re.compile(_as_words(self.found) + r"(?P<whose>['’]s\b)?")
+            for title in titles:
+                place = title.casefold() in places
+                named = names.search(title)
+                if named is None or (named.group("whose") and not location):
+                    continue
+                if title in self.found:
+                    # Someone of a place's name: in a location, the place.
+                    leave = place and location
+                else:
+                    rest = (title[: named.start()] + title[named.end() :]).split()
+                    leave = place or (
+                        self.found[named.group("name")][2] == FAMILY
+                        and any(word.strip(".,").casefold() not in TITLES for word in rest)
+                    )
+                if leave:
+                    left.add(re.sub(r"^[Tt]he\s+", "", title))
+            self.found.update(dict.fromkeys(left))
+        self.pattern = re.compile(
+            TOKEN.pattern + ("|" + _as_words(self.found) if self.found else "|(?P<name>(?!))")
+        )
+
+    def mark(self, text: str, leave: Collection[str] = ()) -> str:
+        """`text` with each name found marked, but those of the cards in
+        `leave`; its placeholders and marks are left as they are."""
+
+        def one(match: re.Match) -> str:
+            name = match.group("name")
+            found = self.found[name] if name is not None else None
+            if found is None or found[0] in leave or _word_goes_on(match):
+                return match.group(0)
+            return found[1]
+
+        return self.pattern.sub(one, text)
 
 
 def _field(owner, name: str) -> Text:
@@ -70,11 +183,11 @@ def _item(items: list, index: int) -> Text:
     return (lambda: items[index], write)
 
 
-def story_texts(bundle: StoryBundle, leave_out: str | None = None) -> dict[str, Text]:
+def story_texts(bundle: StoryBundle, leave_out: Collection[str] = ()) -> dict[str, Text]:
     """Every text of the story that may name someone, by a key that holds
     while the names in it change (ids, not titles: "world", "card <id>:
-    description", "event <id>: tell"), but the card `leave_out` (a swapped-in
-    character's words are theirs). Lore and place titles aren't texts here:
+    description", "event <id>: tell"), but the cards in `leave_out` (a
+    swapped-in character's words are theirs). Lore and place titles aren't texts here:
     the plot names its places by them."""
     texts: dict[str, Text] = {}
     story = bundle.story
@@ -94,12 +207,17 @@ def story_texts(bundle: StoryBundle, leave_out: str | None = None) -> dict[str, 
         for index, offstage in enumerate(scene.offstage_but_nearby):
             texts[f"{where}: nearby {index + 1}"] = _field(offstage, "note")
     for card in (*bundle.cast, *bundle.supporting.characters):
-        if card.id == leave_out:
+        if card.id in leave_out:
             continue
         # (A condensed version is of the text before: out of date now, it is
         # written again, as after any edit.)
         for key, name in CARD_FIELDS:
             texts[f"card {card.id}: {key}"] = _field(card, name)
+    for record in story.swaps:
+        # Each part as it was, for its backstory: the original's own name in
+        # it, and everyone else's as they are now.
+        for key, name in CARD_FIELDS:
+            texts[f"part {record.original.id}: {key}"] = _field(record.original, name)
     for entry in bundle.lore:
         texts[f"lore {entry.id}: content"] = _field(entry, "content")
         for index in range(len(entry.keywords)):
@@ -137,7 +255,7 @@ def players(bundle: StoryBundle) -> list[Player]:
     found = []
     for card in (*bundle.cast, *bundle.supporting.characters):
         original = first.get(card.id, card)
-        found.append(Player(original, card.name, card.gender or original.gender))
+        found.append(Player(original, card.name, card.gender or original.gender, card.aliases))
     return found
 
 
@@ -159,14 +277,80 @@ def settle_templates(bundle: StoryBundle) -> bool:
     """Each text holding placeholders kept as written (`Story.part_templates`)
     and filled for whoever plays each part. True when anything was filled."""
     who = players(bundle)
+    templates = bundle.story.part_templates
+    finder: _Finder | None = None
     settled = False
     for key, (read, write) in story_texts(bundle).items():
         text = read() or ""
-        if has_placeholders(text):
-            bundle.story.part_templates[key] = text
-            write(fill(text, who))
+        if not has_placeholders(text):
+            continue
+        if key in templates and fill(templates[key], who) == text:
+            # Filled already: what is left names nobody in the story.
+            continue
+        template = text
+        if bundle.story.swaps:
+            # Written since a swap: whom its other names mean is who plays
+            # each part now, not whoever a later swap finds there.
+            finder = finder or _Finder(bundle, _cards(bundle))
+            template = finder.mark(text, parts_named(text, who))
+        filled = fill(template, who)
+        if filled != text:
+            templates[key] = template
+            write(filled)
             settled = True
     return settled
+
+
+def _cards(bundle: StoryBundle) -> list[Character]:
+    return [*bundle.cast, *bundle.supporting.characters]
+
+
+def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]:
+    """Each of `texts` that says anything, with whose names it says marked."""
+    who = players(bundle)
+    cards = _cards(bundle)
+    first = {player.original.id: player.original for player in who}
+    swapped = {record.original.id for record in bundle.story.swaps}
+    kept = [card for card in cards if card.id not in swapped]
+    finders: dict[tuple[str, bool], _Finder] = {}
+
+    def marked(which: str, key: str, text: str) -> str:
+        location = key.endswith(": location")
+        if (which, location) not in finders:
+            finders[which, location] = {
+                # A template a swap has marked, or one just filled: only
+                # someone not swapped can still be named in its own words.
+                "kept": lambda: _Finder(
+                    bundle, kept, [first[i] for i in swapped if i in first], location=location
+                ),
+                # A text of its own: whoever plays each part now.
+                "now": lambda: _Finder(bundle, cards, location=location),
+                # One renamed before swaps marked anything (3.6.0rc2 and
+                # earlier): whoever had each part when it was written.
+                "first": lambda: _Finder(bundle, list(first.values()), location=location),
+            }[which]()
+        leave = parts_named(text, who)
+        if key.startswith("part "):
+            leave.add(key.removeprefix("part ").rsplit(": ", 1)[0])
+        return finders[which, location].mark(text, leave)
+
+    found = {}
+    for key, (read, _write) in texts.items():
+        text = read() or ""
+        if not text:
+            continue
+        template = bundle.story.part_templates.get(key)
+        if template is not None and fill(template, who) == text:
+            found[key] = marked("kept", key, template)
+            continue
+        if template is not None and swapped:
+            earlier = marked("first", key, template)
+            if fill(earlier, who) == text:
+                found[key] = earlier
+                continue
+        # Never a template, or the story's own edit since it was filled.
+        found[key] = marked("now", key, text)
+    return found
 
 
 def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
@@ -175,8 +359,11 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
     what is the story's of the part: whether the author may play them, whom
     only the author writes, whether the plot keeps them hidden, the part and
     whether they may be swapped (again, before the story begins). Every text
-    naming the original names the newcomer now. Returns the record, which is
-    kept on the story. KeyError when the story has no such card."""
+    naming the original names the newcomer now, but the cards of other
+    swapped-in characters, whose words are theirs. Returns the record, which
+    is kept on the story, one a part: the card the story was written with,
+    whoever else had the part since. KeyError when the story has no such
+    card."""
     cast, supporting = bundle.cast, bundle.supporting.characters
     where = next(
         (
@@ -191,6 +378,7 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
         raise KeyError(original_id)
     cards, index = where
     original = cards[index]
+    first = next((r.original for r in bundle.story.swaps if r.original.id == original.id), original)
     newcomer = newcomer.model_copy(deep=True)
     newcomer.id = original.id
     newcomer.is_player_available = original.is_player_available
@@ -204,39 +392,43 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
     if cards is supporting:
         # A supporting card has no skills, as one moved there has none.
         newcomer.competence.tiers = {}
-    # The texts written with placeholders, filled again for the newcomer:
-    # each only while it says what it was filled with (the story's own edit
-    # since is left to the renaming below).
-    before = players(bundle)
+    settle_templates(bundle)
+    story = bundle.story
+    others = [card for card in _cards(bundle) if card.id != original.id]
+    record = Swap(
+        original=first.model_copy(deep=True), renamed=name_pairs(original, newcomer, others)
+    )
+    swapped = {r.original.id for r in story.swaps}
+    # Whose names each text says, settled before anyone's change.
+    templates = _as_templates(bundle, story_texts(bundle, swapped))
+    themselves = [player for player in players(bundle) if player.original.id == original.id]
+    for key, _name in CARD_FIELDS:
+        story.part_templates.pop(f"card {original.id}: {key}", None)
+        words = templates.pop(f"card {original.id}: {key}", None)
+        if words is not None:
+            # The words of the card taken out go on as the part's, about
+            # whoever had it then.
+            templates[f"part {original.id}: {key}"] = fill(words, themselves, others_later=True)
     cards[index] = newcomer
-    bundle.story.swaps.append(Swap(original=original))
-    after = players(bundle)
-    bundle.story.swaps.pop()
-    texts = story_texts(bundle, newcomer.id)
-    refilled = 0
-    for key, template in bundle.story.part_templates.items():
-        if key in texts:
-            read, write = texts[key]
-            if (read() or "") == fill(template, before):
-                write(fill(template, after))
-                refilled += 1
-    others = [card for card in (*cast, *supporting) if card.id != original.id]
-    pairs = name_pairs(original, newcomer, others)
-    rename = renamer(pairs)
-    changed = refilled
-    for read, write in texts.values():
-        text = read()
-        if not text:
-            continue
-        renamed = rename(text)
-        if renamed != text:
-            write(renamed)
-            changed += 1
+    story.swaps = [*(r for r in story.swaps if r.original.id != original.id), record]
+    who = players(bundle)
+    texts = story_texts(bundle, swapped | {original.id})
+    new_names = re.compile(_as_words(forms_of(newcomer))) if newcomer.name.strip() else None
+    for key, template in templates.items():
+        read, write = texts[key]
+        filled = fill(template, who)
+        if filled != read():
+            write(filled)
+            record.texts_changed += 1
+        # Kept while it says anyone's name, or a word that is the
+        # newcomer's by chance, which a later swap would take for theirs.
+        if TOKEN.search(template) or (new_names and new_names.search(template)):
+            story.part_templates[key] = template
+        else:
+            story.part_templates.pop(key, None)
     if cards is supporting:
         # On the roster by name: their place there is the newcomer's.
         keep = {card.name.strip().casefold() for card in others if card.name.strip()}
-        for scene in (bundle.story.setup.starting_scene, bundle.story.scene):
+        for scene in (story.setup.starting_scene, story.scene):
             rename_in_scene(scene, original, newcomer.name, keep=keep)
-    record = Swap(original=original, renamed=pairs, texts_changed=changed)
-    bundle.story.swaps.append(record)
     return record
