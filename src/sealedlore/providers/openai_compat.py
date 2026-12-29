@@ -27,6 +27,7 @@ from sealedlore.providers.base import (
     StreamEvent,
     TextDelta,
     checked_key,
+    endpoint_words,
     parse_usage,
     stated_cost,
     stated_count,
@@ -241,8 +242,7 @@ class OpenAICompatibleProvider(StreamingHttpProvider):
 
                 error = chunk.get("error")
                 if error:
-                    message = error.get("message") if isinstance(error, dict) else str(error)
-                    raise ProviderError(f"provider reported an error: {message}")
+                    raise ProviderError(f"provider reported an error: {endpoint_words(error)}")
 
                 if response_id is None and isinstance(chunk.get("id"), str):
                     response_id = chunk["id"]

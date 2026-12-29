@@ -426,6 +426,12 @@ def test_an_error_dialog_carries_the_endpoints_own_words():
         ("Bad gateway", "Bad gateway"),
         ('{"error":{"code":5}}', '{"error":{"code":5}}'),
         ('{"detail":[{"msg":"too long"}]}', "too long"),
+        # Each with the field it is about: two of them read as one "Field required".
+        (
+            '{"detail":[{"loc":["body","messages"],"msg":"Field required"},'
+            '{"loc":["body","tools",0],"msg":"Field required"}]}',
+            "body.messages: Field required; body.tools.0: Field required",
+        ),
         # A kind of error beside its sentence: the sentence was left out.
         ('{"error":"invalid_request","message":"No model X"}', "invalid_request: No model X"),
         ('{"error":{"message":"No model X"},"message":"No model X"}', "No model X"),
@@ -445,6 +451,34 @@ def test_an_endpoints_error_is_shown_as_its_sentence_not_its_json(body, shown):
     off, with the model to choose instead in the middle of it."""
     exc = ProviderError("https://x.test returned HTTP 410", status_code=410, body=body)
     assert error_detail(exc) == f"https://x.test returned HTTP 410\n\n{shown}"
+
+
+def test_a_picture_endpoints_error_is_said_once_and_a_streams_whole():
+    """A picture's quoted the JSON in its own message, and its words after it."""
+    import httpx
+
+    from sealedlore.models.config import ProviderConfig
+    from sealedlore.providers.base import ChatRequest
+    from sealedlore.providers.media_http import MediaHttp
+    from sealedlore.providers.openai_compat import OpenAICompatibleProvider
+
+    raw = {"error": {"message": "Provider returned error", "metadata": {"raw": "no such size"}}}
+    words = "Provider returned error: no such size"
+
+    def client(status: int, **body) -> httpx.Client:
+        reply = lambda _request: httpx.Response(status, **body)  # noqa: E731
+        return httpx.Client(transport=httpx.MockTransport(reply))
+
+    pictures = MediaHttp("https://x.test/v1", "k", timeout_seconds=5, client=client(400, json=raw))
+    with pytest.raises(ProviderError) as said:
+        pictures.request("POST", "https://x.test/v1/images", json={})
+    assert error_detail(said.value).count(words) == 1 and "metadata" not in str(said.value)
+    chat = OpenAICompatibleProvider(
+        ProviderConfig(name="p", base_url="https://x.test/v1", model="m"),
+        client=client(200, content=f"data: {json.dumps(raw)}\n\n".encode()),
+    )
+    with pytest.raises(ProviderError, match=f"provider reported an error: {words}$"):
+        list(chat.stream(ChatRequest(model="m", messages=[])))
 
 
 # --- what a private scene leaves behind ---------------------------------------

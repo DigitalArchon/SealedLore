@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -452,30 +452,39 @@ def error_detail(exc: BaseException, *, body_chars: int = 300) -> str:
     "insufficient balance" or "model not found"."""
     message = str(exc) or type(exc).__name__
     body = getattr(exc, "body", None)
-    said = relay_said(_said_in(body), body_chars) if isinstance(body, str) else ""
+    said = endpoint_words(body, body_chars) if isinstance(body, str) else ""
     if said and said not in message:
         message += "\n\n" + said
     return message
 
 
-def _said_in(body: str) -> str:
-    """What an endpoint's error says, out of the JSON it comes in; a body with
-    no words where they are known to stand, as it came. Live, a retired model's
-    error was shown as 300 characters of JSON, with "You can choose
-    TEE/deepseek-v4.1-flash" in the middle of it."""
+def endpoint_words(found: Any, limit: int = 300) -> str:
+    """What an endpoint's error says, out of the JSON it comes in (a body, or
+    one read already), on one line; one with no words where they are known to
+    stand, as it came. Live, a retired model's error was shown as 300 characters
+    of JSON, with "You can choose TEE/deepseek-v4.1-flash" in the middle of it."""
+    return relay_said(_joined(_sentences(found, 8), ": ") or str(found), limit)
+
+
+def _joined(words: Iterable[str], between: str) -> str:
+    """Each once, a few at most: an error may say a thing in two places."""
     said: list[str] = []
-    for words in _sentences(body, 8):
-        if not any(words in earlier for earlier in said):
-            said.append(words)
-    return ": ".join(said) or body
+    for each in words:
+        if each and not any(each in earlier for earlier in said):
+            said.append(each)
+        if len(said) == 10:
+            break
+    return between.join(said)
 
 
 def _sentences(found: Any, depth: int) -> Iterator[str]:
     """The words in an endpoint's error, in the order they are best read:
     `{"error": {"message": …}}` and the shapes near it, a kind of error with its
     sentence beside it (`{"error": "invalid_request", "message": …}`), a list of
-    them, and the error behind a gateway's own ("Provider returned error", with
-    what the provider said in `metadata.raw`, as often as not JSON again)."""
+    them, each with the field it is about (`{"loc": ["body", "messages"], "msg":
+    "Field required"}`), and the error behind a gateway's own ("Provider returned
+    error", with what the provider said in `metadata.raw`, as often as not JSON
+    again)."""
     from sealedlore.storage.atomic import outside_json
 
     if isinstance(found, str):
@@ -491,9 +500,11 @@ def _sentences(found: Any, depth: int) -> Iterator[str]:
         elif words:
             yield words
     elif isinstance(found, list) and depth:
-        for item in found[:3]:
-            yield from _sentences(item, depth - 1)
+        yield _joined((_joined(_sentences(item, depth - 1), ": ") for item in found[:10]), "; ")
     elif isinstance(found, dict) and depth:
+        where = found.get("loc")
+        if isinstance(where, list):
+            yield ".".join(str(part) for part in where[:8] if isinstance(part, (str, int)))
         for key in ("error", "message", "msg", "detail", "metadata", "raw"):
             yield from _sentences(found.get(key), depth - 1)
 

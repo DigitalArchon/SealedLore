@@ -568,6 +568,10 @@ def _bases(base_url: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+# A 404 that says only that it is one.
+_BARE_404 = re.compile(r"(\W|404|http|page|route|path|the|requested|url|error)*not found\W*", re.I)
+
+
 def _is_json(response: httpx.Response) -> bool:
     return "json" in response.headers.get("content-type", "").lower()
 
@@ -913,7 +917,9 @@ class TeeClient:
                 continue
             if response.status_code == 404:
                 last, last_status = f"{base}{path}: 404", 404
-                said = said or (_error_text(response) if _is_json(response) else "")
+                words = _error_text(response) if _is_json(response) else ""
+                if words and (not said or _BARE_404.fullmatch(said)):
+                    said = words  # the first that says more than that
                 continue
             if response.status_code >= 400:
                 # nano-gpt's own words, when it gives any: "Unable to reach RedPill

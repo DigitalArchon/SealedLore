@@ -1455,13 +1455,17 @@ def test_the_gateway_stands_in_for_nothing_else(status, body, refusal):
         receipt_client(model="TEE/glm-5.1", aci="bound", plain=lambda nonce: (status, body))
 
 
-def test_a_404_is_said_in_the_words_of_the_first_address_that_gave_any():
-    """The same service answers at more than one address: the second's bare
-    "Not found" took the place of what the first had said."""
+@pytest.mark.parametrize("bare", ["Not found", "404 page not found", "HTTP 404: Not Found."])
+@pytest.mark.parametrize("first", [True, False])
+def test_a_404_is_said_in_the_words_of_the_address_that_gave_any(bare, first):
+    """The same service answers at more than one address: another's bare "Not
+    found" took the place of what one had said."""
     said = [
         {"error": "RedPill attestation is currently unavailable for model q."},
-        {"error": "Not found"},
+        {"error": bare},
     ]
+    if not first:
+        said.reverse()
 
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json=said.pop(0) if len(said) > 1 else said[0])

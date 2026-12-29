@@ -36,7 +36,12 @@ from urllib.parse import urlparse
 import httpx
 
 from sealedlore.models.config import _same_host, shown
-from sealedlore.providers.base import ProviderError, StreamCancelled, checked_key
+from sealedlore.providers.base import (
+    ProviderError,
+    StreamCancelled,
+    checked_key,
+    endpoint_words,
+)
 from sealedlore.providers.connect import Opening
 from sealedlore.providers.http import make_client, reply_json, traced_socket, within
 from sealedlore.providers.privacy import MEDIA_WAY_OUT, plain_refusal
@@ -321,7 +326,8 @@ class MediaHttp:
             raise _redirected(url, response, followed=follow)
         if response.status_code >= 400:
             error = ProviderError(
-                f"{_where(url)} returned HTTP {response.status_code}: {response.text[:300]}",
+                f"{_where(url)} returned HTTP {response.status_code}: "
+                f"{endpoint_words(response.text)}",
                 status_code=response.status_code,
                 body=response.text,
             )
