@@ -19,7 +19,9 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E4
 
 from sealedlore.engine.session_plot import SessionNotice  # noqa: E402
 from sealedlore.engine.session_reasoning import ReasoningRuntime  # noqa: E402
+from sealedlore.gui import own_image_server  # noqa: E402
 from sealedlore.gui.main_window import STILL_STOPPING, MainWindow  # noqa: E402
+from sealedlore.gui.plot_editor import PlotEditorWindow  # noqa: E402
 from sealedlore.gui.settings_dialog import SettingsDialog  # noqa: E402
 from sealedlore.gui.worker import as_job  # noqa: E402
 from sealedlore.gui.workers import still_running  # noqa: E402
@@ -32,7 +34,7 @@ from sealedlore.models.config import (  # noqa: E402
 )
 from sealedlore.models.story import Story  # noqa: E402
 from sealedlore.providers.base import TextDelta  # noqa: E402
-from sealedlore.storage import keychain  # noqa: E402
+from sealedlore.storage import disk, keychain  # noqa: E402
 from sealedlore.storage.repository import (  # noqa: E402
     StoryBundle,
     copy_config,
@@ -44,6 +46,7 @@ from sealedlore.storage.repository import (  # noqa: E402
 )
 from tests.test_connect import silent  # noqa: E402, F401 - a fixture
 from tests.test_keychain_unlock import KEY, ring  # noqa: E402, F401 - a fixture
+from tests.test_never_freeze_gui import _never_opened_here  # noqa: E402
 
 NANO = "https://nano-gpt.com/api/v1"
 ELSEWHERE = "https://api.elsewhere.example/v1"
@@ -606,3 +609,53 @@ def test_a_job_that_takes_its_stop_is_never_said_to_be_stopping_still(app, tmp_p
     go_on.set()
     _until(app, lambda: not window._busy)
     window.close()
+
+
+# --- 5: files on a network share, never opened on the window's thread --------------------
+
+
+def _on_a_share(monkeypatch, nas: Path) -> None:
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: str(path).startswith(str(nas)))
+    _never_opened_here(monkeypatch, nas)
+
+
+def test_a_workflow_on_a_share_is_read_off_the_windows_thread(app, tmp_path, monkeypatch):
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    workflow = nas / "workflow.json"
+    workflow.write_text('{"1": {"class_type": "PreviewImage", "inputs": {}}}', encoding="utf-8")
+    server = own_image_server.OwnImageServer(MediaEndpoint(api="comfyui"), lambda: None)
+    box = server.workflow
+    _on_a_share(monkeypatch, nas)
+    monkeypatch.setattr(own_image_server, "open_file_name", lambda *a, **k: (str(workflow), ""))
+    server._load(box)
+    assert "PreviewImage" in box.toPlainText()
+
+    monkeypatch.setattr(
+        own_image_server, "open_file_name", lambda *a, **k: (str(nas / "gone.json"), "")
+    )
+    server._load(box)
+    assert "Couldn't read" in server.check_note.text()
+    assert "PreviewImage" in box.toPlainText()
+
+
+def test_a_plot_opened_from_a_share_is_saved_elsewhere_without_looking_at_it(
+    app, tmp_path, monkeypatch
+):
+    """Save as… onto this computer, the way out once the share has gone: the folder the
+    file came from was looked up on the window's thread to tell it from the new one."""
+    nas, here = tmp_path / "nas", tmp_path / "here"
+    nas.mkdir()
+    here.mkdir()
+    (nas / "winter.md").write_text("---\ntitle: The Long Winter\n---\n", encoding="utf-8")
+    _on_a_share(monkeypatch, nas)
+    window = PlotEditorWindow()
+    try:
+        assert window.open_path(nas / "winter.md")
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Save)
+        assert window._write(here / "winter.md")
+        assert "The Long Winter" in (here / "winter.md").read_text(encoding="utf-8")
+        assert window.path == here / "winter.md"
+    finally:
+        window._set_modified(False)
+        window.close()

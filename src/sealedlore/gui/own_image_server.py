@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.gui import user_files
 from sealedlore.gui.file_dialogs import open_file_name
 from sealedlore.gui.sizing import GrowingText
 from sealedlore.models.config import (
@@ -158,8 +159,15 @@ class OwnImageServer(QWidget):
         if not path:
             return
         try:
-            with open(path, encoding="utf-8") as handle:
-                text = handle.read(WORKFLOW_MAX_CHARS + 1)
+            # One on a network share, off the window's thread (gui/user_files.py).
+            data = user_files.chosen_bytes(path, limit=4 * WORKFLOW_MAX_CHARS, parent=self)
+            if data is not None:
+                text = data.decode("utf-8")
+            else:
+                with open(path, encoding="utf-8") as handle:
+                    text = handle.read(WORKFLOW_MAX_CHARS + 1)
+        except user_files.Cancelled:
+            return
         except (OSError, UnicodeDecodeError) as exc:
             self.check_note.setText(f"Couldn't read {path}: {exc}")
             return

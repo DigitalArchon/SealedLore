@@ -291,6 +291,16 @@ NOTHING_LOST_BUT_ERRORS = (
 NOT_CHECKED = "Fix the plot's errors to check the starting places."
 
 
+def _same_folder(first: Path, second: Path) -> bool:
+    """Whether two folders are one. With one of them on a network share, by
+    their names alone: the share a file was opened from may have gone since,
+    and to follow its links the window would wait for it. One folder taken
+    for two costs nothing: the pictures are there already."""
+    if disk.remote(first) or disk.remote(second):
+        return first.absolute() == second.absolute()
+    return first.resolve() == second.resolve()
+
+
 class PlotEditorWindow(QMainWindow):
     # The saved file the author wants a story started from.
     start_requested = Signal(object)
@@ -1377,7 +1387,7 @@ class PlotEditorWindow(QMainWindow):
         self.path = path
         self._set_modified(False)
         left: list[str] = []
-        if old is not None and old.resolve() != path.parent.resolve():
+        if old is not None and not _same_folder(old, path.parent):
             # Saved somewhere else: the pictures its lines name come along.
             left += copy_pictures(self._pictures(), old, path.parent)
         if left:
