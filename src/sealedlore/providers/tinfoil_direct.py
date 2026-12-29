@@ -80,8 +80,15 @@ from sealedlore.models.generation import EFFORT_SCALE
 from sealedlore.models.private import Attestation
 from sealedlore.no_telemetry import child_environment
 from sealedlore.providers import tinfoil_v3
-from sealedlore.providers.base import ChatRequest, ProviderError, StreamEvent
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.base import (
+    ChatRequest,
+    ProviderError,
+    StreamCancelled,
+    StreamEvent,
+    stated_cost,
+    stated_list,
+)
+from sealedlore.providers.http import get_within, make_client, reply_json
 from sealedlore.providers.privacy import TINFOIL
 from sealedlore.providers.sealed_ehbp import (
     CACHE_SECRET_FIELD,
@@ -107,6 +114,9 @@ DOCUMENT_TIMEOUT_SECONDS = 30.0
 LISTING_TIMEOUT_SECONDS = 30.0
 # The listing is read again after this long (a model retired meanwhile).
 LISTING_MAX_AGE_SECONDS = 10 * 60
+# And one that couldn't be read isn't asked for again by each request for this
+# long: every one would wait out the listing's time limit first.
+LISTING_RETRY_SECONDS = 5 * 60
 # The fields a request may carry, the router's for a direct client: NanoGPT's
 # list (private_mode.ALLOWED_FIELDS) less `chat_template_kwargs`, which is the
 # relay's own per-family shaping. The cache secret is added after.
@@ -392,14 +402,13 @@ def listing_entries(data: Any) -> dict[str, dict[str, Any]]:
     it takes (`reasoning_efforts`, Tinfoil's `supported_efforts`)."""
     items = data.get("data") if isinstance(data, dict) else None
     entries: dict[str, dict[str, Any]] = {}
-    for item in items or []:
+    for item in stated_list(items):
         if not isinstance(item, dict) or item.get("type") != "chat":
             continue
         model_id = item.get("id")
         if not isinstance(model_id, str) or not model_id.strip():
             continue
-        efforts = item.get("supported_efforts")
-        efforts = [e for e in efforts if e in EFFORT_SCALE] if isinstance(efforts, list) else []
+        efforts = [e for e in stated_list(item.get("supported_efforts")) if e in EFFORT_SCALE]
         entry: dict[str, Any] = {
             "id": model_id,
             "name": item.get("name") if isinstance(item.get("name"), str) else model_id,
@@ -418,26 +427,20 @@ def listing_entries(data: Any) -> dict[str, dict[str, Any]]:
             entry["context_length"] = context
         pricing = item.get("pricing")
         if isinstance(pricing, dict):
-            prompt = _price(pricing.get("inputTokenPricePer1M"))
-            completion = _price(pricing.get("outputTokenPricePer1M"))
+            prompt = stated_cost(pricing.get("inputTokenPricePer1M"))
+            completion = stated_cost(pricing.get("outputTokenPricePer1M"))
             if prompt is not None and completion is not None:
                 prices: dict[str, Any] = {
                     "prompt": prompt,
                     "completion": completion,
                     "unit": "per_million_tokens",
                 }
-                cached = _price(pricing.get("cachedInputTokenPricePer1M"))
+                cached = stated_cost(pricing.get("cachedInputTokenPricePer1M"))
                 if cached is not None:
                     prices["input_cache_read"] = cached
                 entry["pricing"] = prices
         entries[model_id] = entry
     return entries
-
-
-def _price(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-        return None
-    return float(value)
 
 
 class Listing:
@@ -457,9 +460,12 @@ class Listing:
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] | None = None
         self._at = 0.0
+        self._failed_at: float | None = None
 
-    def fetch(self) -> dict[str, dict[str, Any]]:
-        """The chat models; ProviderError when the listing can't be read."""
+    def fetch(self, stopped: Callable[[], bool] | None = None) -> dict[str, dict[str, Any]]:
+        """The chat models; ProviderError when the listing can't be read, one
+        with no chat model in it included: nothing is known of the models
+        then, which isn't that they are gone. A Stop (`stopped`) ends it."""
         with self._lock:
             fresh = self._entries is not None and 0 <= self._clock() - self._at < (
                 LISTING_MAX_AGE_SECONDS
@@ -469,13 +475,21 @@ class Listing:
         client = self._client or make_client(self.url, follow_redirects=False)
         try:
             # No key, no header of ours but what httpx sends: it is public.
-            response = client.get(self.url, timeout=LISTING_TIMEOUT_SECONDS)
+            response = get_within(
+                client,
+                self.url,
+                seconds=LISTING_TIMEOUT_SECONDS,
+                stopped=stopped,
+                timeout=LISTING_TIMEOUT_SECONDS,
+            )
             if response.status_code >= 300:
                 raise ProviderError(
                     f"Tinfoil's model list answered HTTP {response.status_code}",
                     status_code=response.status_code,
                 )
             entries = listing_entries(reply_json(response))
+            if not entries:
+                raise ProviderError("Tinfoil's model list had no chat model in it")
         except httpx.HTTPError as exc:
             raise ProviderError(f"Tinfoil's model list couldn't be read: {exc}") from exc
         except ValueError as exc:
@@ -487,13 +501,23 @@ class Listing:
             self._entries, self._at = entries, self._clock()
         return dict(entries)
 
-    def known(self) -> dict[str, dict[str, Any]] | None:
-        """The listing as last read, fetched once if never; None when it
-        can't be read."""
-        try:
-            return self.fetch()
-        except ProviderError:
+    def known(self, stopped: Callable[[], bool] | None = None) -> dict[str, dict[str, Any]] | None:
+        """The listing as last read, fetched if never or not lately; None when
+        it can't be read, nor asked for again for LISTING_RETRY_SECONDS.
+        StreamCancelled on a Stop (`stopped`)."""
+        with self._lock:
+            failed = self._failed_at
+        if failed is not None and 0 <= self._clock() - failed < LISTING_RETRY_SECONDS:
             return None
+        try:
+            entries = self.fetch(stopped)
+        except StreamCancelled:
+            raise
+        except ProviderError:
+            entries = None
+        with self._lock:
+            self._failed_at = self._clock() if entries is None else None
+        return entries
 
 
 # --- the request -----------------------------------------------------------------------
@@ -602,13 +626,13 @@ class TinfoilDirect(SealedEhbpProvider):
     def still_offered(self, model: str) -> bool | None:
         """Whether Tinfoil still lists `model` (public: no key sent). None when
         the list couldn't be read."""
-        entries = self.listing.known()
+        entries = self.listing.known(self._was_cancelled)
         return None if entries is None else model in entries
 
     def check_offered(self, model: str) -> None:
         """Raise `ModelRetired`, with what is offered instead, if Tinfoil no
         longer lists `model` (a worker thread)."""
-        entries = self.listing.known()
+        entries = self.listing.known(self._was_cancelled)
         if entries is not None and model not in entries:
             raise ModelRetired(model, sorted(entries), service=SERVICE_NAME)
 
@@ -645,7 +669,7 @@ class TinfoilDirect(SealedEhbpProvider):
         self._get_client()
         verified = self._verified
         assert verified is not None
-        entries = self.listing.known()
+        entries = self.listing.known(self._was_cancelled)
         if entries is not None and request.model not in entries:
             raise ModelRetired(request.model, sorted(entries), service=SERVICE_NAME)
         efforts = None

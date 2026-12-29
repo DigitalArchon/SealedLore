@@ -4,20 +4,41 @@ server is a stand-in on this computer, or a transport made here."""
 
 from __future__ import annotations
 
+import http.server
+import json
 import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 
 from sealedlore import threads
-from sealedlore.models.config import ProviderConfig
+from sealedlore.engine import session as session_module
+from sealedlore.engine import session_reasoning
+from sealedlore.engine.session import StorySession
+from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.ids import utc_now_iso
+from sealedlore.models.config import Config, ModelReasoning, ProviderConfig
+from sealedlore.models.node import Usage
+from sealedlore.providers import http as http_module
+from sealedlore.providers import images as images_module
 from sealedlore.providers import tee as tee_module
+from sealedlore.providers import videos as videos_module
+from sealedlore.providers.anthropic import AnthropicProvider
 from sealedlore.providers.base import ProviderError, StreamCancelled
+from sealedlore.providers.chutes_catalog import fetch_chutes_models
 from sealedlore.providers.chutes_provider import ChutesE2EEProvider
+from sealedlore.providers.decisions import DecisionsClient
+from sealedlore.providers.endpoints import EndpointsProvider
 from sealedlore.providers.http import make_client
+from sealedlore.providers.mock import MockChatProvider
+from sealedlore.providers.model_hosts import parse_model_hosts
+from sealedlore.providers.openai_compat import OpenAICompatibleProvider
+from sealedlore.providers.private_catalog import fetch_private_ids
+from sealedlore.providers.reasoning_defaults import fetch_reasoning_defaults
 from sealedlore.providers.tee import (
     REATTEST_SECONDS,
     TIMED_OUT,
@@ -25,7 +46,14 @@ from sealedlore.providers.tee import (
     TeeRefused,
     unreached,
 )
+from sealedlore.providers.tinfoil_direct import Listing
+from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
+from tests import test_chutes_provider as chutes_tests
+from tests import test_private_mode as private_tests
 from tests.test_private import build, enter
+from tests.test_private_mode import fake, setup  # noqa: F401 - fixtures
+from tests.test_reasoning import turn
+from tests.test_tinfoil_direct import direct  # noqa: F401 - a fixture
 
 # --- servers on this computer ---------------------------------------------------------
 
@@ -318,3 +346,587 @@ def test_what_chutes_answers_is_held_to_its_limit(servers):
         took, exc = seconds(lambda: chutes._request(client, "GET", url, timeout=60))
     assert took < 3 and isinstance(exc, StreamCancelled)
     chutes.close()
+
+
+class Server:
+    """A loopback server: `get(path)` and `post(path, body)` give (status, body)."""
+
+    def __init__(self, get: Callable | None = None, post: Callable | None = None) -> None:
+        self.asked: list[str] = []
+        self.sent: list[dict] = []
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def answer(self, reply: tuple[int, bytes], kind: str) -> None:
+                status, body = reply
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", kind)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass  # the client let go
+
+            def do_GET(self) -> None:
+                server.asked.append(self.path)
+                self.answer(get(self.path) if get else (404, b"{}"), "application/json")
+
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("content-length", 0)))
+                server.sent.append(json.loads(body))
+                self.answer(post(self.path, body) if post else (404, b"{}"), "text/event-stream")
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self._server.server_port}/v1"
+        threading.Thread(target=self._server.serve_forever, args=(0.02,), daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+SSE = (
+    b'data: {"id":"r","choices":[{"delta":{"content":"The door gives."}}]}\n\n'
+    b'data: {"id":"r","choices":[{"delta":{},"finish_reason":"stop"}],'
+    b'"usage":{"prompt_tokens":10,"completion_tokens":4}}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+def storyteller(servers: list, listing: bytes = b'{"data":[{"id":"m"}]}') -> Server:
+    """An endpoint that lists the model "m" and writes a passage with it."""
+    servers.append(Server(get=lambda _path: (200, listing), post=lambda _path, _body: (200, SSE)))
+    return servers[-1]
+
+
+def playing(
+    tmp_path: Path, story, cast, provider=None, *addresses: str, known: bool = False
+) -> StorySession:
+    """A story on the first address, every other in Settings beside it.
+    `known`: what "m" does about reasoning is in the config already, as last
+    week's session left it, and its price isn't (few endpoints list one)."""
+    config = Config(
+        providers=[
+            ProviderConfig(name=f"E{n}", base_url=address, model="" if n else "m")
+            for n, address in enumerate(addresses or ["http://127.0.0.1:9/v1"])
+        ],
+        active_provider_name="E0",
+        scene_reads="manual",
+    )
+    if known:
+        config.model_reasoning["m"] = ModelReasoning(
+            fetched_at=utc_now_iso(), defaults_checked=True
+        )
+    story.defaults.main_model = "m"
+    bundle = StoryBundle(story=story, cast=cast)
+    save_story_bundle(bundle, root=tmp_path)
+    return StorySession(
+        bundle,
+        config,
+        provider or EndpointsProvider(config),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+        learn_corrections=False,
+    )
+
+
+def passages(session: StorySession) -> list[str]:
+    return [n.content for n in session.full_path() if n.kind == "assistant"]
+
+
+# --- N1: whatever an endpoint answers for its models list -----------------------------
+
+# Bodies no list of models should be, and entries no model's should be.
+SHAPES = [
+    b'{"object":"list","data":null}',
+    b'{"data":7}',
+    b'{"data":true}',
+    b'{"data":"models"}',
+    b'{"data":{"a":1}}',
+    b"null",
+    b"7",
+    b'"models"',
+    b"[null, 7, [[]]]",
+    b'{"data":[null, 7, "m", {"id":5}, {"id":"m","pricing":7}]}',
+    b'{"data":[{"id":"m","type":"chat","pricing":{"prompt":1' + b"0" * 400 + b',"completion":1,'
+    b'"inputTokenPricePer1M":1' + b"0" * 400 + b',"outputTokenPricePer1M":1}}]}',
+    b'{"data":[{"id":"m","type":"chat","pricing":{"prompt":1e999,"completion":NaN,'
+    b'"inputTokenPricePer1M":1e999,"outputTokenPricePer1M":1e999}}]}',
+    b'{"data":[{"id":"m","chute_id":"11111111-2222-3333-4444-555555555555",'
+    b'"input_modalities":7,"output_modalities":["text"],"providers":7,"pricing":[],'
+    b'"supported_features":[[1]],"context_length":true}],"providers":7}',
+]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["before the turn", "after the passage"])
+@pytest.mark.parametrize("body", SHAPES, ids=lambda body: body.decode()[:50])
+def test_whatever_a_models_list_is_the_turn_goes_and_the_passage_is_kept(
+    tmp_path: Path, story, cast, servers, body: bytes, known: bool
+):
+    """One endpoint in Settings, beside the storyteller's, answering
+    `{"data": null}`: every turn failed before it was sent, or, with the
+    model's facts known, the passage was paid for, shown and lost."""
+    main = storyteller(servers)
+    odd = storyteller(servers, body)
+    session = playing(tmp_path, story, cast, None, main.url, odd.url, known=known)
+    list(session.send(turn()))
+    assert len(main.sent) == 1 and odd.asked, "asked, and the turn went"
+    assert passages(session) == ["The door gives."]
+    saved = load_story_bundle(story.id, root=tmp_path)
+    assert [n.content for n in saved.nodes if n.kind == "assistant"] == ["The door gives."]
+
+
+def answering(body: bytes) -> httpx.Client:
+    return httpx.Client(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=body))
+    )
+
+
+@pytest.mark.parametrize("body", SHAPES, ids=lambda body: body.decode()[:50])
+def test_no_reader_of_a_list_raises_anything_but_a_provider_error(body: bytes):
+    """Every list the app reads, whoever sends it: read, or refused in words."""
+    settings = ProviderConfig(name="E", base_url="https://api.example.com/v1", model="m")
+    anthropic = ProviderConfig(name="A", base_url="https://api.anthropic.com", model="m")
+    client = answering(body)
+    readers: dict[str, Callable] = {
+        "the models": OpenAICompatibleProvider(settings, client=client).fetch_model_prices,
+        "Anthropic's": AnthropicProvider(anthropic, client=client).fetch_model_prices,
+        "Chutes'": lambda: fetch_chutes_models(client),
+        "Tinfoil's": Listing("https://inference.tinfoil.sh/v1", client=client).fetch,
+        "the private models'": lambda: fetch_private_ids(
+            "https://nano-gpt.com/api/v1", client=client
+        ),
+        "a model's hosts": lambda: _hosts(body),
+    }
+    for api in ("nanogpt", "openrouter", "wavespeed"):
+        readers[f"{api}'s pictures"] = lambda api=api: images_module.list_image_models(
+            "https://media.example.com/v1", api=api, client=client, wanted="m"
+        )
+        readers[f"{api}'s videos"] = lambda api=api: videos_module.list_video_models(
+            "https://media.example.com/v1", api=api, client=client
+        )
+    for whose, read in readers.items():
+        try:
+            read()
+        except ProviderError:
+            pass
+        except Exception as exc:  # noqa: BLE001 - what the test is for
+            pytest.fail(f"{whose}: {type(exc).__name__}: {exc}")
+
+
+def _hosts(body: bytes) -> None:
+    data = json.loads(body)
+    if isinstance(data, dict):
+        parse_model_hosts("m", data)
+
+
+def test_a_list_that_isnt_one_never_says_a_model_was_retired(direct):  # noqa: F811
+    """Tinfoil's `{"data": null}` read as a list with no model in it, and
+    every model as retired: the turn was refused, saying to choose another."""
+    provider, _fake = direct
+    model = sorted(provider.listing.known())[0]
+    for body in (b'{"data":null}', b'{"data":[]}', b"null"):
+        provider.listing = Listing("https://inference.tinfoil.sh/v1", client=answering(body))
+        provider.check_offered(model)  # raises ModelRetired when it says so
+        assert provider.still_offered(model) is None, "not known, which isn't no"
+
+
+@pytest.mark.parametrize("answer", [None, 7, [], "x"])
+def test_an_odd_answer_to_the_private_check_is_said_in_words(answer, setup):  # noqa: F811
+    provider = setup[0]
+    provider._preflight_client = answering(json.dumps(answer).encode())
+    with pytest.raises(ProviderError, match="didn't say where to send it"):
+        list(provider.stream(private_tests.request()))
+
+
+@pytest.mark.parametrize("nonces", [7, [[1]], [{"a": 1}], "abc", None])
+def test_odd_nonces_from_chutes_are_said_in_words(nonces):
+    chutes = chutes_tests.FakeChutes()
+    answer = chutes.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        reply = answer(request)
+        if "/e2e/instances/" not in request.url.path or reply.status_code != 200:
+            return reply
+        data = json.loads(reply.content)
+        for instance in data["instances"]:
+            instance["nonces"] = nonces
+        return httpx.Response(200, json=data)
+
+    chutes.handler = handler
+    with pytest.raises(ProviderError):
+        list(chutes_tests.provider(chutes).stream(chutes_tests.ask(chutes_tests.MODEL)))
+
+
+# --- N2: a passage is kept first, and Stop reaches the lists ---------------------------
+
+
+class Priced(MockChatProvider):
+    """Lists "m" with its price, once `ready` is set."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, usage=Usage(prompt_tokens=1000, completion_tokens=100), **kwargs)
+        self.ready = threading.Event()
+        self.asked = threading.Event()
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def fetch_model_prices(self) -> dict:
+        self.asked.set()
+        self.ready.wait(20)
+        pricing = {"prompt": 3, "completion": 15, "unit": "per_million_tokens"}
+        return {"m": {"id": "m", "pricing": pricing}}
+
+
+@pytest.fixture
+def priced() -> Iterator[Priced]:
+    provider = Priced(["The door gives.", " And swings wide."])
+    yield provider
+    provider.ready.set()
+    wait_for(lambda: threads.alive() == 0)
+
+
+COST = pytest.approx((1000 * 3 + 100 * 15) / 1_000_000)
+
+
+def test_a_passage_is_on_the_disk_before_its_price_is_asked_for(
+    tmp_path: Path, story, cast, priced: Priced
+):
+    """The price was read before the passage was put in the story: while it
+    was, a window closed let the job go, and what it had shown was lost."""
+    session = playing(tmp_path, story, cast, priced, known=True)
+    thread, raised = on_a_thread(lambda: list(session.send(turn())))
+    assert priced.asked.wait(10)
+    saved = load_story_bundle(story.id, root=tmp_path)
+    assert [n.content for n in saved.nodes if n.kind == "assistant"] == ["The door gives."]
+    priced.ready.set()
+    thread.join(10)
+    assert not raised and not thread.is_alive()
+    # Priced once the price was in, and that is saved too.
+    assert session.last_result.usage.cost == COST
+    saved = load_story_bundle(story.id, root=tmp_path)
+    usage = next(n for n in saved.nodes if n.kind == "assistant").meta.usage
+    assert usage.cost == COST and usage.cost_estimated
+
+
+def test_a_continuation_is_on_the_disk_before_its_price_is_asked_for(
+    tmp_path: Path, story, cast, priced: Priced
+):
+    session = playing(tmp_path, story, cast, priced, known=True)
+    priced.usage = Usage(prompt_tokens=50, completion_tokens=5, cost=0.25, cost_reported=True)
+    list(session.send(turn()))  # its cost stated: no price asked for
+    assert not priced.asked.is_set()
+    priced.usage = Usage(prompt_tokens=1000, completion_tokens=100)
+    thread, raised = on_a_thread(lambda: list(session.continue_passage()))
+    assert priced.asked.wait(10)
+    saved = load_story_bundle(story.id, root=tmp_path)
+    kept = next(n for n in saved.nodes if n.kind == "assistant")
+    assert kept.content.endswith("And swings wide.")
+    priced.ready.set()
+    thread.join(10)
+    assert not raised and not thread.is_alive()
+    usage = next(n for n in session.nodes if n.kind == "assistant").meta.usage
+    assert (usage.prompt_tokens, usage.completion_tokens) == (1050, 105), "counted once"
+    assert usage.cost == pytest.approx(0.25 + 0.0045)
+
+
+def test_an_answer_is_on_the_disk_before_its_price_is_asked_for(
+    tmp_path: Path, story, cast, priced: Priced
+):
+    session = playing(tmp_path, story, cast, priced, known=True)
+    thread, raised = on_a_thread(lambda: list(session.ask("Who holds the door?")))
+    assert priced.asked.wait(10)
+    saved = load_story_bundle(story.id, root=tmp_path)
+    assert [a.answer for a in saved.asides] == ["The door gives."]
+    priced.ready.set()
+    thread.join(10)
+    assert not raised and not thread.is_alive()
+    saved = load_story_bundle(story.id, root=tmp_path)
+    assert saved.asides[0].usage.cost == COST
+
+
+@pytest.mark.parametrize("drip", [None, 0.2], ids=["silent", "dripping"])
+@pytest.mark.parametrize("known", [False, True], ids=["before the turn", "after the passage"])
+def test_stop_reaches_the_lists(tmp_path: Path, story, cast, servers, drip, known: bool):
+    """Stop waited for an endpoint that never answered its models list, 30
+    seconds, or as long as it cared to drip one out."""
+    main = storyteller(servers)
+    servers.append(Raw(drip))
+    session = playing(tmp_path, story, cast, None, main.url, servers[-1].url, known=known)
+    thread, raised = on_a_thread(lambda: list(session.send(turn())))
+    wait_for(lambda: servers[-1].asked)
+    pressed = time.monotonic()
+    session.provider.cancel()
+    thread.join(20)
+    assert time.monotonic() - pressed < 3, "a Stop gives control back at once"
+    if known:
+        assert not raised and passages(session) == ["The door gives."], "paid for, and kept"
+    else:
+        assert [type(exc) for exc in raised] == [StreamCancelled] and not main.sent
+
+
+def test_a_silent_list_holds_a_turn_so_long_and_only_once(
+    tmp_path: Path, story, cast, servers, monkeypatch
+):
+    """Nobody waits for the lists past a limit, and a list that failed isn't
+    waited for again by the next model to need it."""
+    monkeypatch.setattr(session_reasoning, "LISTING_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(http_module, "LISTING_SECONDS", 1.0)
+    main = storyteller(servers)
+    servers.append(Raw())
+    session = playing(tmp_path, story, cast, None, servers[-1].url)
+    session.config.providers[0].base_url = servers[-1].url
+    session.provider = Lists(main.url, servers[-1].url)
+    began = time.monotonic()
+    list(session.send(turn()))
+    assert time.monotonic() - began < 3
+    assert passages(session) == ["The door gives."]
+    wait_for(lambda: threads.alive() == 0)
+    began = time.monotonic()
+    assert session.reasoning_facts("another") is None and session.price_for("a third") is None
+    assert time.monotonic() - began < 0.3, "it failed a moment ago"
+    assert servers[-1].asked == 1
+
+
+class Lists(OpenAICompatibleProvider):
+    """Writes at one address and lists its models at another."""
+
+    def __init__(self, writes: str, lists: str) -> None:
+        super().__init__(ProviderConfig(name="E0", base_url=writes, model="m"))
+        self._lists = OpenAICompatibleProvider(ProviderConfig(name="E0", base_url=lists, model="m"))
+
+    def fetch_model_prices(self) -> dict:
+        return self._lists.fetch_model_prices()
+
+
+def test_a_list_that_failed_is_read_again_later(tmp_path: Path, story, cast, monkeypatch):
+    answers: list = [ProviderError("down"), {"m": {"pricing": {"prompt": "1", "completion": "2"}}}]
+
+    class Comes(MockChatProvider):
+        def fetch_model_prices(self) -> dict:
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    session = playing(tmp_path, story, cast, Comes(["Yes."]))
+    assert session.price_for("m") is None
+    assert session.price_for("m") is None and len(answers) == 1, "not a moment later"
+    monkeypatch.setattr(session_reasoning, "LISTING_RETRY_SECONDS", 0.0)
+    session.price_for("m")  # nobody waits for this one
+    wait_for(lambda: threads.alive() == 0)
+    assert session.price_for("m").prompt == 1_000_000
+
+
+def test_the_window_never_waits_for_the_lists(
+    tmp_path: Path, story, cast, priced: Priced, monkeypatch
+):
+    """A card condensed or a chapter rebuilt in the background has its request
+    made, and its reply priced, on the window's thread: that read the lists
+    there, and froze it for as long as an endpoint took to answer."""
+    session = playing(tmp_path, story, cast, priced)
+    monkeypatch.setattr(threads, "_window", threading.get_ident())
+    monkeypatch.setattr(session_reasoning, "WINDOW_WAIT_SECONDS", 0.3)
+    began = time.monotonic()
+    assert session.reasoning_facts("m") is None and session.price_for("m") is None
+    assert time.monotonic() - began < 2
+    priced.ready.set()
+    wait_for(lambda: threads.alive() == 0)
+    assert session.price_for("m") is not None, "and has them once they are in"
+
+
+def test_the_review_goes_without_a_list_that_never_comes(
+    tmp_path: Path, story, cast, priced: Priced, monkeypatch
+):
+    monkeypatch.setattr(session_module, "LISTING_WAIT_SECONDS", 0.3)
+    session = playing(tmp_path, story, cast, priced)
+    began = time.monotonic()
+    assert session.endpoint_models() is None
+    assert time.monotonic() - began < 3
+
+    class Odd(MockChatProvider):
+        def fetch_model_prices(self) -> dict:
+            raise TypeError("'NoneType' object is not iterable")
+
+    session.provider = Odd(["Yes."])
+    assert session.endpoint_models() is None
+
+
+# --- the same in the lists read elsewhere ------------------------------------------------
+
+
+@pytest.mark.parametrize("drip", [None, 0.02], ids=["silent", "dripping"])
+def test_a_list_is_held_to_a_limit_in_all(servers, drip):
+    """A read's timeout is for one piece of a reply: one dripped out was read
+    for as long as it lasted."""
+    from sealedlore.providers.http import get_within
+
+    servers.append(Raw(drip))
+    with make_client(servers[-1].url, timeout=30) as client:
+        began = time.monotonic()
+        with pytest.raises(httpx.TimeoutException, match="within 0.5 seconds"):
+            get_within(client, servers[-1].url, seconds=0.5)
+        assert time.monotonic() - began < 3
+        stop = threading.Event()
+        threading.Timer(0.3, stop.set).start()
+        began = time.monotonic()
+        with pytest.raises(StreamCancelled):
+            get_within(client, servers[-1].url, stopped=stop.is_set)
+        assert time.monotonic() - began < 3
+        with pytest.raises(StreamCancelled):
+            get_within(client, servers[-1].url, stopped=stop.is_set)
+        assert servers[-1].asked == 2, "stopped before it began: nothing asked"
+
+
+def test_every_list_read_is_held_to_it(servers, monkeypatch):
+    monkeypatch.setattr(http_module, "LISTING_SECONDS", 0.2)
+    from sealedlore.providers import chutes_catalog, model_hosts, private_catalog
+
+    servers.append(Raw(0.02))
+    url = servers[-1].url
+    monkeypatch.setattr(chutes_catalog, "MODELS_URL", url)
+    settings = ProviderConfig(name="E", base_url=url, model="m")
+    readers: list[Callable] = [
+        OpenAICompatibleProvider(settings).fetch_model_prices,
+        AnthropicProvider(settings).fetch_model_prices,
+        lambda: fetch_reasoning_defaults(url),
+        lambda: model_hosts.fetch_model_hosts(url, "m"),
+        lambda: fetch_chutes_models(make_client(url, timeout=30)),
+        lambda: private_catalog.fetch_private_ids(url),
+        *(
+            lambda api=api: images_module.list_image_models(url, api=api, wanted="m")
+            for api in ("nanogpt", "openrouter", "comfyui", "a1111")
+        ),
+        *(
+            lambda api=api: videos_module.list_video_models(url, api=api)
+            for api in ("nanogpt", "openrouter")
+        ),
+    ]
+    for read in readers:
+        began = time.monotonic()
+        try:
+            read()
+        except ProviderError:
+            pass
+        assert time.monotonic() - began < 3, read
+
+
+def test_stop_reaches_tinfoils_list_and_one_that_failed_isnt_asked_each_time(
+    direct,  # noqa: F811
+    servers,
+    monkeypatch,
+):
+    provider, _attested = direct
+    servers.append(Raw())
+    provider.listing = Listing(servers[-1].url)
+    request = private_tests.request("glm-5-3")
+    thread, raised = on_a_thread(lambda: list(provider.stream(request)))
+    wait_for(lambda: servers[-1].asked)
+    pressed = time.monotonic()
+    provider.cancel()
+    thread.join(20)
+    assert time.monotonic() - pressed < 3
+    assert [type(exc) for exc in raised] == [StreamCancelled]
+    provider.reset_cancel()
+
+    clock = [100.0]
+    asked: list[str] = []
+
+    def down(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(503)
+
+    provider.listing = Listing(
+        "https://inference.tinfoil.sh/v1",
+        client=httpx.Client(transport=httpx.MockTransport(down)),
+        clock=lambda: clock[0],
+    )
+    assert provider.still_offered("glm-5-3") is None
+    assert provider.still_offered("glm-5-3") is None
+    assert len(asked) == 1, "it failed a moment ago"
+    clock[0] += 3600
+    assert provider.still_offered("glm-5-3") is None and len(asked) == 2
+
+
+def test_stop_reaches_the_private_models_list(setup, servers):  # noqa: F811
+    """Asked when nano-gpt refuses a request, to say whether the model was
+    retired."""
+    provider = setup[0]
+    servers.append(Raw())
+    refused = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(400)))
+    provider._preflight_client = Two(refused, make_client(servers[-1].url, timeout=30), servers)
+    thread, raised = on_a_thread(lambda: list(provider.stream(private_tests.request())))
+    wait_for(lambda: servers[-1].asked)
+    pressed = time.monotonic()
+    provider.cancel()
+    thread.join(20)
+    assert time.monotonic() - pressed < 3
+    assert [type(exc) for exc in raised] == [StreamCancelled]
+
+
+class Two:
+    """A client whose posts go to one place and gets to another."""
+
+    def __init__(self, posts: httpx.Client, gets: httpx.Client, servers: list) -> None:
+        self._posts, self._gets, self._url = posts, gets, servers[-1].url
+
+    def post(self, *args, **kwargs) -> httpx.Response:
+        return self._posts.post(*args, **kwargs)
+
+    def get(self, _url: str, **kwargs) -> httpx.Response:
+        return self._gets.get(self._url, **kwargs)
+
+
+@pytest.mark.parametrize("drip", [None, 0.02], ids=["silent", "dripping"])
+def test_stop_reaches_jevs_answer_before_a_turn(servers, drip):
+    """Jev chooses the lore before the turn is sent: a Stop meanwhile waited
+    for its answer, and one dripped out had no limit."""
+    servers.append(Raw(drip))
+    stop = threading.Event()
+    client = DecisionsClient(servers[-1].url, "k")
+    thread, raised = on_a_thread(
+        lambda: client.decide("jev", "state", {"a": "?"}, stopped=stop.is_set)
+    )
+    wait_for(lambda: servers[-1].asked)
+    pressed = time.monotonic()
+    stop.set()
+    thread.join(20)
+    assert time.monotonic() - pressed < 3
+    assert [type(exc) for exc in raised] == [StreamCancelled]
+    if drip:
+        client = DecisionsClient(servers[-1].url, "k", timeout_seconds=0.3)
+        began = time.monotonic()
+        with pytest.raises(ProviderError):
+            client.decide("jev", "state", {"a": "?"})
+        assert time.monotonic() - began < 3
+
+
+@pytest.mark.parametrize(
+    "cost", ["1" + "0" * 400, "1e999", "NaN", "-1", "true"], ids=lambda cost: cost[:5]
+)
+def test_an_odd_charge_never_loses_what_was_paid_for(cost: str):
+    """A video accepted, or a picture made, whose charge no number holds: the
+    error came after it was paid for, and its job was never known of."""
+    video = videos_module.VideoClient(
+        "https://nano-gpt.com/api/v1",
+        "k",
+        api="nanogpt",
+        client=answering(b'{"runId":"job-1","cost":' + cost.encode() + b"}"),
+    )
+    job = video.submit({"model": "v", "prompt": "a door"})
+    assert (job.id, job.charged) == ("job-1", None)
+    picture = images_module.ImageClient(
+        "https://nano-gpt.com/api/v1",
+        "k",
+        api="nanogpt",
+        client=answering(b'{"data":[{"b64_json":"AAAA"}],"cost":' + cost.encode() + b"}"),
+    )
+    reply = picture.generate({"model": "p", "prompt": "a door"})
+    assert len(reply.images) == 1 and reply.cost is None

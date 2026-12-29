@@ -461,6 +461,18 @@ def _tokenizer_never_fetched() -> None:
 _tokenizer_never_fetched()
 
 
+def _lists_waited_for() -> None:
+    """The window's thread hardly waits for the endpoints' lists of models
+    (engine/session_reasoning.py), which a test's stand-in has at once: on a
+    busy runner too, so that a test never goes without what it lists."""
+    from sealedlore.engine import session_reasoning
+
+    session_reasoning.WINDOW_WAIT_SECONDS = 30.0
+
+
+_lists_waited_for()
+
+
 @pytest.fixture(autouse=True)
 def _no_network():
     """Tests never use the network (the project's rule, held here rather than

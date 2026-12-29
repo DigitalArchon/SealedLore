@@ -31,7 +31,7 @@ from sealedlore.providers.base import (
     stated_cost,
     stated_count,
 )
-from sealedlore.providers.http import reply_json
+from sealedlore.providers.http import get_within, reply_json
 from sealedlore.providers.privacy import plain_refusal, privacy_for
 from sealedlore.providers.private_catalog import (
     fetch_private_ids,
@@ -80,8 +80,12 @@ class OpenAICompatibleProvider(StreamingHttpProvider):
             return fetch_chutes_models(self._get_client())
         url = self.config.base_url.rstrip("/") + "/models"
         try:
-            response = self._get_client().get(
-                url, params={"detailed": "true"}, headers=self._headers(), timeout=30.0
+            response = get_within(
+                self._get_client(),
+                url,
+                params={"detailed": "true"},
+                headers=self._headers(),
+                timeout=30.0,
             )
         except httpx.HTTPError as exc:
             raise ProviderError(f"couldn't fetch the models list: {exc}") from exc
@@ -94,6 +98,10 @@ class OpenAICompatibleProvider(StreamingHttpProvider):
         except ValueError as exc:
             raise ProviderError("the models list wasn't JSON") from exc
         items = data.get("data", []) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            # `{"data": null}`, say: an endpoint with no model to list may
+            # answer so, and it is one whose list isn't known.
+            raise ProviderError("the models list wasn't a list of models")
         listing = {
             item["id"]: item
             for item in items

@@ -361,6 +361,12 @@ def stated_cost(value: Any) -> float | None:
     return float(value) if 0 <= value <= COST_MOST else None
 
 
+def stated_list(value: Any) -> list[Any]:
+    """A list an endpoint stated, or an empty one when what it stated is no
+    list: a listing may hold null, a number or an object where one belongs."""
+    return value if isinstance(value, list) else []
+
+
 def parse_usage(raw: dict[str, Any] | None) -> Usage:
     """Read usage out of whatever shape the endpoint reports it in.
 

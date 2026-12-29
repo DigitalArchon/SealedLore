@@ -61,7 +61,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sealedlore.providers.base import ProviderError, relay_said
+from sealedlore.providers.base import ProviderError, relay_said, stated_cost, stated_list
 from sealedlore.storage.atomic import NestedTooDeep, outside_json
 
 PUBLIC_KEY_BYTES = 1184  # ML-KEM-768 encapsulation key
@@ -551,12 +551,6 @@ def is_chute_id(value: Any) -> bool:
     return isinstance(value, str) and _CHUTE_ID.fullmatch(value) is not None
 
 
-def _price(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value) if value >= 0 else None
-
-
 def confidential_models(listing: Any) -> dict[str, dict[str, Any]]:
     """The models of Chutes' listing (`llm.chutes.ai/v1/models`) that run in a
     TEE, `confidential_compute: true` and nothing less (`listed_models`): the
@@ -603,22 +597,25 @@ def listed_models(listing: Any) -> dict[str, dict[str, Any]]:
         inputs, outputs = item.get("input_modalities"), item.get("output_modalities")
         if isinstance(inputs, list) or isinstance(outputs, list):
             entry["architecture"] = {
-                "input_modalities": [m for m in inputs or [] if isinstance(m, str)],
-                "output_modalities": [m for m in outputs or [] if isinstance(m, str)],
+                "input_modalities": [m for m in stated_list(inputs) if isinstance(m, str)],
+                "output_modalities": [m for m in stated_list(outputs) if isinstance(m, str)],
             }
         features = item.get("supported_features")
         if isinstance(features, list):
             entry["capabilities"] = {"reasoning": "reasoning" in features}
         pricing = item.get("pricing")
         if isinstance(pricing, dict):
-            prompt, completion = _price(pricing.get("prompt")), _price(pricing.get("completion"))
+            prompt, completion = (
+                stated_cost(pricing.get("prompt")),
+                stated_cost(pricing.get("completion")),
+            )
             if prompt is not None and completion is not None:
                 entry["pricing"] = {
                     "prompt": prompt,
                     "completion": completion,
                     "unit": "per_million_tokens",
                 }
-                cached = _price(pricing.get("input_cache_read"))
+                cached = stated_cost(pricing.get("input_cache_read"))
                 if cached is not None:
                     entry["pricing"]["input_cache_read"] = cached
         entries[model_id] = entry

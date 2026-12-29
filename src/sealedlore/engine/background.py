@@ -15,8 +15,9 @@ turn's), which ends the job, and `stop` cancels every call of a job at once
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable
-from typing import Any
+import time
+from collections.abc import Callable, Iterable
+from typing import Any, TypeVar
 
 from sealedlore.providers.base import ChatRequest, ProviderError, StreamCancelled
 from sealedlore.threads import BackgroundThread
@@ -25,6 +26,37 @@ from sealedlore.threads import BackgroundThread
 # on Sonnet 4.6 and a reasoning model's ledger up to two minutes (GLM 5.3,
 # 101 seconds thinking): ten minutes is a call that is not coming back.
 CALL_SECONDS = 10 * 60
+# How often a wait looks whether Stop was pressed.
+STOP_POLL_SECONDS = 0.1
+
+T = TypeVar("T")
+
+
+def fetched_within(fetch: Callable[[], T], seconds: float, stopped: Callable[[], bool]) -> T | None:
+    """What `fetch()` brings, on a thread of its own, waited for `seconds` at
+    most and no longer than a Stop: None when it failed, whatever with, or
+    hadn't come by then (what it brings later is dropped). For what a job can
+    do without, a list some endpoint publishes: the endpoint decides how long
+    it takes and what shape it has, and neither may cost the job."""
+    found: list[T] = []
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            found.append(fetch())
+        except Exception:  # noqa: BLE001, S110 - the job goes on without it
+            pass
+        finally:
+            done.set()
+
+    BackgroundThread(target=run, name="fetch").start()
+    until = time.monotonic() + seconds
+    while not done.is_set() and not stopped():
+        left = until - time.monotonic()
+        if left <= 0:
+            break
+        done.wait(min(left, STOP_POLL_SECONDS))
+    return found[0] if done.is_set() and found else None
 
 
 def complete_within(client: Any, request: ChatRequest, seconds: float | None = None):

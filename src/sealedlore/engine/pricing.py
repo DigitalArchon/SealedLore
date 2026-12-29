@@ -13,6 +13,7 @@ from typing import Any
 
 from sealedlore.models.config import ModelPrice
 from sealedlore.models.node import Usage
+from sealedlore.providers.base import COST_MOST
 
 # Anthropic bills cache writes at 1.25x input and reads at 0.1x. Used only
 # when the endpoint doesn't list its own cache prices.
@@ -26,9 +27,12 @@ PER_MILLION = 1_000_000
 def _number(value: Any) -> float | None:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return number if number >= 0 else None
+    # Never NaN, an infinity or what no charge can be (`stated_cost`): the
+    # listing is the endpoint's to write, and what a passage cost is worked
+    # out from it.
+    return number if 0 <= number <= COST_MOST else None
 
 
 def parse_price(model: dict[str, Any]) -> ModelPrice | None:

@@ -361,6 +361,14 @@ class PrivateRuntime:
         TeeClient.doubt)."""
         return self._tee_check(completed, model)[0]
 
+    def _tee_checks(self, completed: Any, model: str | None = None) -> bool:
+        """Whether a reply is one to check: the attested TEE/ model's, not
+        sealed (an end-to-end encrypted model's is proved by its seal)."""
+        tee = self.private_tee
+        if tee is None or completed is None or getattr(completed, "sealed", False):
+            return False
+        return model is None or split_model(model)[1] == getattr(tee, "model", None)
+
     def _tee_check(
         self, completed: Any, model: str | None = None, *, name: bool = False
     ) -> tuple[str | None, TeeUpstream | None]:
@@ -368,9 +376,7 @@ class PrivateRuntime:
         Settings → Private asks for it: `Config.tee_name_upstreams`) who ran
         its model, by RedPill's record (providers/tee.py `served_by`)."""
         tee = self.private_tee
-        if tee is None or completed is None or getattr(completed, "sealed", False):
-            return None, None
-        if model is not None and split_model(model)[1] != getattr(tee, "model", None):
+        if not self._tee_checks(completed, model):
             return None, None
         named = name and self.config.tee_name_upstreams and callable(getattr(tee, "check", None))
         upstream = None

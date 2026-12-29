@@ -20,8 +20,8 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-from sealedlore.providers.base import ProviderError
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.base import ProviderError, stated_list
+from sealedlore.providers.http import get_within, make_client, reply_json
 
 # Bits per weight, for the "FP8 or better" floor. NanoGPT's own floor leaves
 # out a host whose precision it doesn't know, so this does too.
@@ -92,7 +92,9 @@ class ModelHosts:
 
 
 def _number(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if abs(value) < 1e300 else None  # nor an infinity, NaN or 400 digits
 
 
 def _per_million(pricing: Any, key: str) -> float | None:
@@ -102,7 +104,7 @@ def _per_million(pricing: Any, key: str) -> float | None:
 
 def parse_model_hosts(model: str, data: Mapping[str, Any]) -> ModelHosts:
     hosts = []
-    for entry in data.get("providers") or []:
+    for entry in stated_list(data.get("providers")):
         if not isinstance(entry, Mapping) or not isinstance(entry.get("provider"), str):
             continue
         privacy = entry.get("privacy") if isinstance(entry.get("privacy"), Mapping) else {}
@@ -151,7 +153,7 @@ def fetch_model_hosts(base_url: str, model: str, *, timeout: float = 30.0) -> Mo
     url = hosts_url(base_url, model)
     try:
         with make_client(url, timeout=timeout) as client:
-            response = client.get(url)
+            response = get_within(client, url)
             response.raise_for_status()
             data = reply_json(response)
     except (httpx.HTTPError, ValueError) as exc:

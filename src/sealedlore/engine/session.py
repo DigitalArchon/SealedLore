@@ -227,7 +227,7 @@ from sealedlore.engine.session_plot_draft import PlotDraftRuntime
 from sealedlore.engine.session_portraits import PortraitRuntime
 from sealedlore.engine.session_private import PrivateRuntime, checked_where_marked
 from sealedlore.engine.session_reactions import ReactionRuntime
-from sealedlore.engine.session_reasoning import ReasoningRuntime
+from sealedlore.engine.session_reasoning import LISTING_WAIT_SECONDS, ReasoningRuntime
 from sealedlore.engine.session_rebuild import RebuildRuntime
 from sealedlore.engine.session_recall import EmbeddingStopped, RecallRuntime
 from sealedlore.engine.session_record import RecordRuntime
@@ -1397,7 +1397,7 @@ class StorySession(
         ):
             payload = build_decisions_payload(model, state, batch)
             log_ref = self._log("lore_decision_request", {"payload": payload})
-            decided = client.decide(model, state, batch)
+            decided = client.decide(model, state, batch, stopped=self.stop_pressed)
             self._log(
                 "lore_decision_response",
                 {"request_log_ref": log_ref, "usage": decided.raw_usage},
@@ -3159,7 +3159,12 @@ class StorySession(
         change: str = "",
     ) -> None:
         model = model or prompt.model or self.model
-        usage = self.priced(completed.usage if completed else Usage(), model)
+        # Priced from what is known: nothing is asked of an endpoint, nor
+        # waited for, between a passage and its being kept (its price is
+        # looked up below, once it is).
+        stated = completed.usage if completed else Usage()
+        usage = self.priced(stated, model, fetch=False)
+        carried = extend.meta.usage if extend is not None else None
         raw_text = text
 
         # A request that failed or was stopped before any text arrived has
@@ -3239,7 +3244,6 @@ class StorySession(
             span,
         )
 
-        self._update_correction_factor(prompt, usage, span)
         self.last_result = GenerationResult(
             node=node,
             text=text,
@@ -3250,6 +3254,13 @@ class StorySession(
             refused=completed is not None and declined(completed),
         )
         self.save()
+        self._update_correction_factor(prompt, usage, span)
+        priced = self.priced(stated, model)
+        if priced != usage:
+            self.last_result.usage = priced
+            if node is not None:
+                node.meta.usage = added_usage(carried, priced) if carried is not None else priced
+                self.save()
 
     def _carry_on(
         self,
@@ -3874,17 +3885,20 @@ class StorySession(
 
     # --- cost (§8.3) --------------------------------------------------------
 
-    def price_for(self, model: str) -> ModelPrice | None:
-        """The model's listed prices, fetched once and cached in config for a week."""
+    def price_for(self, model: str, *, fetch: bool = True) -> ModelPrice | None:
+        """The model's listed prices, fetched once and cached in config for a
+        week. Without `fetch`, what is known already, however old."""
         cached = self.config.model_prices.get(model) or self._session_prices.get(model)
         if cached is not None and not _stale(cached):
             return cached
-        if model in self._price_misses or self.in_private:
+        if not fetch or model in self._price_misses or self.in_private:
             # In a private scene the main endpoint isn't called, not even for a price.
             return cached
         # The one listing fetch of the session, shared with reasoning.
         prices = self.listed_prices()
-        price = prices.get(model) if prices is not None else None
+        if prices is None:
+            return cached  # not read, which says nothing of the model
+        price = prices.get(model)
         if price is None:
             self._price_misses.add(model)
             return cached
@@ -3900,8 +3914,9 @@ class StorySession(
             self._save_config()
         return price
 
-    def priced(self, usage: Usage, model: str) -> Usage:
-        """The usage with a cost: as reported, or estimated from listed prices."""
+    def priced(self, usage: Usage, model: str, *, fetch: bool = True) -> Usage:
+        """The usage with a cost: as reported, or estimated from listed prices
+        (without `fetch`, from those already known)."""
         if (
             usage.cost
             or usage.cost_reported
@@ -3909,7 +3924,7 @@ class StorySession(
             or not model
         ):
             return usage
-        price = self.price_for(model)
+        price = self.price_for(model, fetch=fetch)
         if price is None:
             return usage
         return usage.model_copy(
@@ -4847,9 +4862,10 @@ class StorySession(
         now = datetime.now(UTC)
         if self._models is not None and self._models_at and now - self._models_at < MODELS_MAX_AGE:
             return self._models
-        try:
-            listing = self.provider.fetch_model_prices()
-        except ProviderError:
+        listing = background.fetched_within(
+            self.provider.fetch_model_prices, LISTING_WAIT_SECONDS, self.stop_pressed
+        )
+        if listing is None:
             return self._models
         models = chat_models(listing)
         if not models:
@@ -5433,24 +5449,23 @@ class StorySession(
                 yield event
         finally:
             answer = "".join(text).strip()
-            usage = self.priced(completed.usage if completed else Usage(), model)
+            # Kept before it is checked and priced, as a passage is
+            # (`_finalize`): both may ask a server, and wait for it.
+            stated = completed.usage if completed else Usage()
+            usage = self.priced(stated, model, fetch=False)
+            aside = Aside(
+                anchor_node_id=anchor,
+                question=question,
+                answer=answer,
+                model=model,
+                usage=usage,
+                request_log_ref=log_ref,
+                private_span=span.id if span is not None else None,
+                recalled=[item.id for item in recall],
+                tee="unchecked" if self._tee_checks(completed, model) else None,
+            )
             if answer:
-                # A TEE/ model's answer, checked as a passage is.
-                tee, tee_upstream = self._tee_check(completed, model, name=True)
-                self.bundle.asides.append(
-                    Aside(
-                        anchor_node_id=anchor,
-                        question=question,
-                        answer=answer,
-                        model=model,
-                        usage=usage,
-                        request_log_ref=log_ref,
-                        private_span=span.id if span is not None else None,
-                        recalled=[item.id for item in recall],
-                        tee=tee,
-                        tee_upstream=tee_upstream,
-                    )
-                )
+                self.bundle.asides.append(aside)
             self._log_turn(
                 "response",
                 {
@@ -5463,8 +5478,15 @@ class StorySession(
                 },
                 span,
             )
-            self._update_correction_factor(prompt, usage, span)
             self.save()
+            self._update_correction_factor(prompt, usage, span)
+            if answer:
+                kept = aside.model_copy()
+                # A TEE/ model's answer, checked as a passage is.
+                aside.tee, aside.tee_upstream = self._tee_check(completed, model, name=True)
+                aside.usage = self.priced(stated, model)
+                if aside != kept:
+                    self.save()
 
     def prune_shortcuts(self, node: Node) -> None:
         """Drop the scene read's shortcuts whose sentence an edit has removed."""

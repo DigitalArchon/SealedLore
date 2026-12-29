@@ -317,16 +317,17 @@ class EndpointsProvider(ChatProvider):
         """Every endpoint's listing in one, each entry keyed by its reference
         (bare on the default endpoint) and carrying `endpoint` (the name) and
         `endpoint_api` (what it speaks). An endpoint whose listing fails is
-        noted in `listing_problems` and the others' models are still listed;
-        only every endpoint failing raises."""
+        noted in `listing_problems` and the others' models are still listed,
+        whatever its listing failed with (one of an odd shape is no reason to
+        lose the rest); only every endpoint failing raises."""
         listing: dict[str, dict[str, Any]] = {}
         problems: dict[str, str] = {}
         endpoints = self._endpoints()
         for settings in endpoints:
             try:
                 found = self._plain(settings).fetch_model_prices()
-            except ProviderError as exc:
-                problems[settings.name] = str(exc)
+            except Exception as exc:  # noqa: BLE001 - said, and the others listed
+                problems[settings.name] = _why(exc)
                 continue
             for model_id, entry in found.items():
                 ref = qualify(settings.name, model_id, self.config.active_provider_name)
@@ -360,8 +361,8 @@ class EndpointsProvider(ChatProvider):
         for settings in endpoints:
             try:
                 found = self._plain(settings).fetch_reasoning_defaults()
-            except ProviderError as exc:
-                failures.append(f"{settings.name}: {exc}")
+            except Exception as exc:  # noqa: BLE001 - as the listing's
+                failures.append(f"{settings.name}: {_why(exc)}")
                 continue
             if found is None:
                 continue
@@ -377,6 +378,13 @@ def _same_endpoint(first: ProviderConfig, second: ProviderConfig) -> bool:
     """The settings a client was made for still stand: everything but the
     model, which is the request's."""
     return first.model_copy(update={"model": ""}) == second.model_copy(update={"model": ""})
+
+
+def _why(exc: Exception) -> str:
+    """A listing's failure in words: ours as written, any other by its kind."""
+    if isinstance(exc, ProviderError):
+        return str(exc)
+    return f"its model list couldn't be read ({type(exc).__name__})"
 
 
 def _close(provider: ChatProvider) -> None:

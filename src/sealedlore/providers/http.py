@@ -187,6 +187,29 @@ def within(
     said(None)
 
 
+# The longest any list a service publishes (its models, their prices, their
+# hosts) may take in all: several times what the largest takes on a slow line.
+LISTING_SECONDS = 60.0
+
+
+def get_within(
+    client: httpx.Client,
+    url: str,
+    *,
+    seconds: float | None = None,
+    stopped: Callable[[], bool] | None = None,
+    **kwargs: Any,
+) -> httpx.Response:
+    """`client.get(url)` held to `seconds` (LISTING_SECONDS) in all and ended
+    by a Stop (`within`), for a list: nothing else ends one, as a chat's
+    request is ended by its provider's `cancel`. Stopped already, nothing is
+    asked: StreamCancelled."""
+    if stopped is not None and stopped():
+        raise StreamCancelled()
+    with within(LISTING_SECONDS if seconds is None else seconds, stopped) as extensions:
+        return client.get(url, extensions=extensions, **kwargs)
+
+
 def is_local(url: str) -> bool:
     """A server on this computer or the local network (`is_local_host`)."""
     return is_local_host(urlparse(url).hostname or "")

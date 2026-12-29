@@ -43,8 +43,14 @@ import httpx
 from sealedlore.call_log import CALLS, MEDIA_SERVICES, VIDEO, plain_protection
 from sealedlore.models.config import _same_host, media_api
 from sealedlore.providers import wavespeed
-from sealedlore.providers.base import ProviderError, StreamCancelled
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.base import (
+    ProviderError,
+    StreamCancelled,
+    stated_cost,
+    stated_count,
+    stated_list,
+)
+from sealedlore.providers.http import get_within, make_client, reply_json
 from sealedlore.providers.media_http import MediaHttp
 from sealedlore.providers.privacy import MEDIA_WAY_OUT, plain_refusal
 
@@ -197,7 +203,7 @@ class FrameInputs:
 
 def _options(raw: Any) -> tuple[tuple[str, str], ...]:
     options: list[tuple[str, str]] = []
-    for option in raw or ():
+    for option in stated_list(raw):
         if isinstance(option, dict) and "value" in option:
             value = str(option["value"])
             options.append((value, str(option.get("label") or value)))
@@ -207,7 +213,9 @@ def _options(raw: Any) -> tuple[tuple[str, str], ...]:
 
 
 def _number(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if abs(value) < 1e300 else None  # nor an infinity, NaN or 400 digits
 
 
 def _nanogpt_param(key: str, spec: dict) -> VideoParam | None:
@@ -271,12 +279,13 @@ def parse_nanogpt_video_models(body: Any) -> list[VideoModelInfo]:
             continue
         supported = item.get("supported_parameters")
         raw = supported.get("parameters") if isinstance(supported, dict) else None
+        raw = raw if isinstance(raw, dict) else {}
         params = [
             p
-            for key, spec in (raw or {}).items()
+            for key, spec in raw.items()
             if isinstance(spec, dict) and (p := _nanogpt_param(key, spec)) is not None
         ]
-        keys = set((raw or {}).keys())
+        keys = set(raw)
         caps = item.get("capabilities")
         caps = caps if isinstance(caps, dict) else {}
         shown, fixed = _split(params)
@@ -309,7 +318,9 @@ def parse_openrouter_video_models(body: Any) -> list[VideoModelInfo]:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             continue
         params: list[VideoParam] = []
-        durations = [str(d) for d in item.get("supported_durations") or () if isinstance(d, int)]
+        durations = [
+            str(d) for d in stated_list(item.get("supported_durations")) if stated_count(d)
+        ]
         if durations:
             params.append(
                 VideoParam(
@@ -321,7 +332,7 @@ def parse_openrouter_video_models(body: Any) -> list[VideoModelInfo]:
                 )
             )
         for key, label in (("resolution", "Resolution"), ("aspect_ratio", "Aspect ratio")):
-            values = [str(v) for v in item.get(f"supported_{key}s") or () if isinstance(v, str)]
+            values = [v for v in stated_list(item.get(f"supported_{key}s")) if isinstance(v, str)]
             if values:
                 default = "16:9" if key == "aspect_ratio" and "16:9" in values else values[0]
                 params.append(
@@ -331,7 +342,8 @@ def parse_openrouter_video_models(body: Any) -> list[VideoModelInfo]:
             params.append(VideoParam("generate_audio", "Generate audio", "switch", default=True))
         if item.get("seed"):
             params.append(VideoParam("seed", "Seed", "number", minimum=0))
-        frames = item.get("supported_frame_images") or ()
+        frames = stated_list(item.get("supported_frame_images"))
+        skus = item.get("pricing_skus")
         models.append(
             VideoModelInfo(
                 id=item["id"],
@@ -339,7 +351,7 @@ def parse_openrouter_video_models(body: Any) -> list[VideoModelInfo]:
                 api="openrouter",
                 description=str(item.get("description") or ""),
                 params=tuple(params),
-                pricing=dict(item.get("pricing_skus") or {}),
+                pricing=skus if isinstance(skus, dict) else {},
                 start_frame="first_frame" in frames,
                 end_frame="last_frame" in frames,
                 max_references=4,
@@ -379,7 +391,7 @@ def _schema_param(key: str, spec: dict) -> VideoParam | None:
                 "Duration",
                 "select",
                 values,
-                default=None if default is None else str(int(default)),
+                default=None if (usual := _number(default)) is None else str(int(usual)),
                 description=description,
             )
         return VideoParam(
@@ -407,7 +419,7 @@ def parse_wavespeed_video_models(items: list[dict]) -> list[VideoModelInfo]:
         params = [p for k, s in fields.items() if (p := _schema_param(k, s)) is not None]
         shown, fixed = _split(params)
         refs = fields.get("reference_images") or fields.get("images")
-        price = item.get("base_price")
+        price = stated_cost(item.get("base_price"))
         models.append(
             VideoModelInfo(
                 id=model_id,
@@ -415,11 +427,13 @@ def parse_wavespeed_video_models(items: list[dict]) -> list[VideoModelInfo]:
                 api="wavespeed",
                 description=str(item.get("description") or ""),
                 params=shown,
-                pricing={"base_price": price} if isinstance(price, (int, float)) else {},
+                pricing={"base_price": price} if price is not None else {},
                 text_to_video=kind == "text-to-video",
                 start_frame="image" in fields,
                 end_frame="last_image" in fields,
-                max_references=int(refs.get("maxItems") or 4) if isinstance(refs, dict) else 0,
+                max_references=(stated_count(refs.get("maxItems")) or 4)
+                if isinstance(refs, dict)
+                else 0,
                 fixed=fixed,
                 kind=kind,
             )
@@ -457,14 +471,14 @@ def list_video_models(
     root = base_url.rstrip("/")
     try:
         if api == "nanogpt":
-            response = http.get(f"{root}/video-models", params={"detailed": "true"})
+            response = get_within(http, f"{root}/video-models", params={"detailed": "true"})
             return (
                 parse_nanogpt_video_models(reply_json(response))
                 if response.status_code < 400
                 else []
             )
         if api in ("openrouter", "openai"):
-            response = http.get(f"{root}/videos/models")
+            response = get_within(http, f"{root}/videos/models")
             return (
                 parse_openrouter_video_models(reply_json(response))
                 if response.status_code < 400
@@ -627,12 +641,11 @@ class VideoClient:
             run_id = body.get("runId") or body.get("id") if isinstance(body, dict) else None
             if not isinstance(run_id, str):
                 raise ProviderError("the video was not accepted: no run id", body=str(body)[:2000])
-            cost = body.get("cost")
             return VideoJob(
                 id=run_id,
                 api=self.api,
                 base_url=self.base_url,
-                charged=float(cost) if isinstance(cost, (int, float)) else None,
+                charged=stated_cost(body.get("cost")),
                 raw=_scrubbed(body),
             )
         if self.api in ("openrouter", "openai"):
@@ -722,11 +735,10 @@ def nanogpt_status(body: Any) -> VideoStatus:
     if not isinstance(data, dict):
         raise ProviderError("the video's status had no data", body=str(body)[:2000])
     state = str(data.get("status") or "").upper()
-    cost = data.get("cost")
-    cost = float(cost) if isinstance(cost, (int, float)) else None
+    cost = stated_cost(data.get("cost"))
     if state == "COMPLETED":
         output = data.get("output") if isinstance(data.get("output"), dict) else {}
-        urls = [u for u in output.get("videoUrls") or () if isinstance(u, str)]
+        urls = [u for u in stated_list(output.get("videoUrls")) if isinstance(u, str)]
         video = output.get("video")
         if isinstance(video, dict) and isinstance(video.get("url"), str):
             urls = [video["url"], *[u for u in urls if u != video["url"]]]
@@ -746,10 +758,9 @@ def openrouter_status(body: Any) -> VideoStatus:
         raise ProviderError("the video's status wasn't an object", body=str(body)[:2000])
     state = str(body.get("status") or "").lower()
     usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-    cost = usage.get("cost")
-    cost = float(cost) if isinstance(cost, (int, float)) else None
+    cost = stated_cost(usage.get("cost"))
     if state == "completed":
-        urls = tuple(u for u in body.get("unsigned_urls") or () if isinstance(u, str))
+        urls = tuple(u for u in stated_list(body.get("unsigned_urls")) if isinstance(u, str))
         if not urls:
             return VideoStatus("failed", error="finished, but no video came back")
         return VideoStatus("done", urls=urls[:1], cost=cost, detail=state)

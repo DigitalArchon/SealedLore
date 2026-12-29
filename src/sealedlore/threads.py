@@ -37,16 +37,25 @@ _wake: Callable[[], None] | None = None
 _paused = False
 # The GUI is quitting (`stop_waking`): the collector is left as it is.
 _quitting = False
+# The window's own thread, once a GUI has installed its wake-up.
+_window: int | None = None
 
 
 def pause_collector_while_busy(wake: Callable[[], None] | None) -> None:
     """From the GUI, once: pause the collector while any thread counted
     here is alive, and call `wake` (from the thread that ended last) to
     have the GUI thread call `resume_collector`. None stops pausing."""
-    global _wake, _quitting
+    global _wake, _quitting, _window
     with _lock:
         _wake = wake
         _quitting = False
+        _window = threading.get_ident() if wake is not None else None
+
+
+def on_window_thread() -> bool:
+    """Whether the caller is on the window's own thread, where nothing may
+    be waited for long. Never with no GUI (the CLI)."""
+    return _window == threading.get_ident()
 
 
 def stop_waking() -> None:

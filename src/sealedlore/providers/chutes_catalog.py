@@ -19,7 +19,7 @@ import httpx
 
 from sealedlore.providers.base import ProviderError
 from sealedlore.providers.chutes_e2ee import listed_models
-from sealedlore.providers.http import reply_json
+from sealedlore.providers.http import get_within, reply_json
 
 MODELS_URL = "https://llm.chutes.ai/v1/models"
 
@@ -29,7 +29,7 @@ def fetch_chutes_models(client: httpx.Client) -> dict[str, dict[str, Any]]:
     nothing of ours in the request (the plain client's own, with its caps and
     its redirect guard)."""
     try:
-        response = client.get(MODELS_URL, timeout=30.0)
+        response = get_within(client, MODELS_URL, timeout=30.0)
     except httpx.HTTPError as exc:
         raise ProviderError(f"couldn't fetch Chutes' model list: {type(exc).__name__}") from exc
     if response.status_code >= 400:

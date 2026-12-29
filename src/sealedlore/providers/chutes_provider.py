@@ -102,6 +102,7 @@ from sealedlore.providers.base import (
     parse_usage,
     relay_said,
     stated_count,
+    stated_list,
 )
 from sealedlore.providers.chutes_catalog import MODELS_URL
 from sealedlore.providers.chutes_e2ee import (
@@ -421,7 +422,11 @@ class ChutesE2EEProvider(StreamingHttpProvider):
                 return state.models
         client = self._listing_client or make_client(MODELS_URL)
         try:
-            listing = self._public_json(client, MODELS_URL, "Chutes' model list")
+            models = confidential_models(
+                self._public_json(client, MODELS_URL, "Chutes' model list")
+            )
+            if not models:  # nothing is known of them then, not that they are gone
+                raise ProviderError("Chutes' model list had no end-to-end encrypted model in it")
         except StreamCancelled:
             raise
         except ProviderError:
@@ -432,7 +437,6 @@ class ChutesE2EEProvider(StreamingHttpProvider):
         finally:
             if self._listing_client is None:
                 client.close()
-        models = confidential_models(listing)
         with state.lock:
             state.models, state.models_at = models, state.clock()
         return models
@@ -477,6 +481,8 @@ class ChutesE2EEProvider(StreamingHttpProvider):
         when its list couldn't be read."""
         try:
             return split_model(model)[1].strip() in self._models()
+        except StreamCancelled:
+            raise
         except ProviderError:
             return None
 
@@ -608,12 +614,13 @@ class ChutesE2EEProvider(StreamingHttpProvider):
         if not isinstance(listed, list) or not listed:
             raise ProviderError(f"Chutes listed no instance of {model} to seal to")
         life = data.get("nonce_expires_in")
-        if isinstance(life, bool) or not isinstance(life, (int, float)) or life <= 0:
+        number = isinstance(life, (int, float)) and not isinstance(life, bool)
+        if not number or not 0 < life < NONCE_LIFE_SECONDS:
             life = NONCE_LIFE_SECONDS
         pool = _Pool(
             chute_id=chute_id,
             instances=[],
-            until=asked + min(float(life), NONCE_LIFE_SECONDS) - NONCE_MARGIN_SECONDS,
+            until=asked + life - NONCE_MARGIN_SECONDS,
         )
         seen: set[str] = set()
         for item in listed[:MAX_INSTANCES]:
@@ -625,9 +632,10 @@ class ChutesE2EEProvider(StreamingHttpProvider):
             seen.add(instance_id)
             nonces = [
                 n
-                for n in dict.fromkeys(item.get("nonces") or [])
+                for n in stated_list(item.get("nonces"))
                 if isinstance(n, str) and _TOKEN.fullmatch(n)
-            ][:MAX_NONCES]
+            ]
+            nonces = list(dict.fromkeys(nonces))[:MAX_NONCES]
             pubkey = item.get("e2e_pubkey")
             try:
                 public_key(pubkey)

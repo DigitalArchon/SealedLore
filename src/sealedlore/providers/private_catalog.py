@@ -14,14 +14,15 @@ prefixes. Whether a model is private at all is decided on its endpoint
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
 from sealedlore.models.config import split_model, without_password
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.base import stated_list
+from sealedlore.providers.http import get_within, make_client, reply_json
 from sealedlore.providers.privacy import privacy_at
 from sealedlore.providers.tee import is_private_mode, is_tee
 
@@ -93,7 +94,7 @@ def private_entries(
                 value = pricing.get(field)
                 try:
                     number = float(value)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 scaled = number * MARKUP
                 pricing[field] = str(scaled) if isinstance(value, str) else scaled
@@ -102,16 +103,21 @@ def private_entries(
 
 
 def fetch_private_ids(
-    base_url: str, *, timeout: float = 30.0, client: httpx.Client | None = None
+    base_url: str,
+    *,
+    timeout: float = 30.0,
+    client: httpx.Client | None = None,
+    stopped: Callable[[], bool] | None = None,
 ) -> list[str]:
     """The relay's list of Private Mode models (public; no key sent, nor a
-    password written into the address). Empty when it can't be read."""
+    password written into the address). Empty when it can't be read;
+    StreamCancelled on a Stop (`stopped`)."""
     parsed = urlparse(without_password(base_url))
     url = f"{parsed.scheme}://{parsed.netloc}{RELAY_MODELS_PATH}"
     own = client is None
     client = client or make_client(url)
     try:
-        response = client.get(url, timeout=timeout)
+        response = get_within(client, url, stopped=stopped, timeout=timeout)
         data = reply_json(response) if response.status_code < 400 else {}
     except (httpx.HTTPError, ValueError):
         return []
@@ -121,7 +127,7 @@ def fetch_private_ids(
     items = data.get("data") if isinstance(data, dict) else None
     return [
         item["id"]
-        for item in items or []
+        for item in stated_list(items)
         if isinstance(item, dict)
         and isinstance(item.get("id"), str)
         and item["id"].startswith("private/")

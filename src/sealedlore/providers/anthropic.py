@@ -47,7 +47,7 @@ from sealedlore.providers.base import (
     relay_said,
     stated_count,
 )
-from sealedlore.providers.http import reply_json
+from sealedlore.providers.http import get_within, reply_json
 from sealedlore.providers.privacy import plain_refusal, privacy_for
 from sealedlore.providers.streaming import StreamingHttpProvider, read_lines
 from sealedlore.providers.wire import cache_marker
@@ -413,8 +413,8 @@ class AnthropicProvider(StreamingHttpProvider):
             if after:
                 params["after_id"] = after
             try:
-                response = self._get_client().get(
-                    url, params=params, headers=self._headers(), timeout=30.0
+                response = get_within(
+                    self._get_client(), url, params=params, headers=self._headers(), timeout=30.0
                 )
             except httpx.HTTPError as exc:
                 raise ProviderError(f"couldn't fetch the models list: {exc}") from exc

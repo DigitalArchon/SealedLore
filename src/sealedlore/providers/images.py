@@ -38,8 +38,14 @@ import httpx
 from sealedlore.call_log import CALLS, MEDIA_SERVICES, PICTURE, plain_protection
 from sealedlore.models.config import LOCAL_IMAGE_APIS, media_api
 from sealedlore.providers import wavespeed
-from sealedlore.providers.base import ProviderError, StreamCancelled
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.base import (
+    ProviderError,
+    StreamCancelled,
+    stated_cost,
+    stated_count,
+    stated_list,
+)
+from sealedlore.providers.http import get_within, make_client, reply_json
 from sealedlore.providers.local_images import (
     LocalDrawing,
     LocalSettings,
@@ -111,15 +117,15 @@ def parse_image_models(body: Any) -> list[ImageModelInfo]:
             ImageModelInfo(
                 id=item["id"],
                 name=str(item.get("name") or item["id"]),
-                resolutions=tuple(r for r in resolutions or () if isinstance(r, str)),
+                resolutions=tuple(r for r in stated_list(resolutions) if isinstance(r, str)),
                 max_inputs=_int(params.get("max_input_images")),
                 max_outputs=max(
                     1, _int(params.get("max_output_images") or params.get("max_images"))
                 ),
                 per_image={
-                    str(size): float(price)
-                    for size, price in (per_image or {}).items()
-                    if isinstance(price, (int, float))
+                    str(size): cost
+                    for size, price in (per_image if isinstance(per_image, dict) else {}).items()
+                    if (cost := stated_cost(price)) is not None
                 },
                 description=str(item.get("description") or ""),
             )
@@ -128,7 +134,7 @@ def parse_image_models(body: Any) -> list[ImageModelInfo]:
 
 
 def _int(value: Any) -> int:
-    return int(value) if isinstance(value, (int, float)) else 0
+    return stated_count(value) or 0
 
 
 def _enum(spec: Any) -> list[str]:
@@ -136,7 +142,7 @@ def _enum(spec: Any) -> list[str]:
     if not isinstance(spec, dict):
         return []
     values = spec.get("values") if "values" in spec else spec.get("enum")
-    return [str(v) for v in values or () if isinstance(v, (str, int, float))]
+    return [str(v) for v in stated_list(values) if isinstance(v, (str, int, float))]
 
 
 def _range_max(spec: Any) -> int:
@@ -183,16 +189,15 @@ def openrouter_image_prices(item: dict, tiers: Sequence[str] = ()) -> dict[str, 
     A tier's price is keyed as the model lists the tier ("1K" for "1k")."""
     by_name = {tier.lower(): tier for tier in tiers}
     prices: dict[str, float] = {}
-    for endpoint in item.get("endpoints") or ():
+    for endpoint in stated_list(item.get("endpoints")):
         if not isinstance(endpoint, dict):
             continue
-        for entry in endpoint.get("pricing") or ():
+        for entry in stated_list(endpoint.get("pricing")):
             if not (
                 isinstance(entry, dict)
                 and entry.get("billable") == "output_image"
                 and entry.get("unit", "image") == "image"
-                and isinstance(entry.get("cost_usd"), (int, float))
-                and not isinstance(entry.get("cost_usd"), bool)
+                and (cost := stated_cost(entry.get("cost_usd"))) is not None
             ):
                 continue
             variant = entry.get("variant")
@@ -202,7 +207,7 @@ def openrouter_image_prices(item: dict, tiers: Sequence[str] = ()) -> dict[str, 
                 size = by_name[variant.lower()]
             else:
                 continue  # priced by something no size here names
-            prices[size] = max(prices.get(size, 0.0), float(entry["cost_usd"]))
+            prices[size] = max(prices.get(size, 0.0), cost)
     return prices
 
 
@@ -220,7 +225,7 @@ def parse_wavespeed_image_models(items: list[dict]) -> list[ImageModelInfo]:
         sizes = _enum(fields.get("size")) or _enum(fields.get("aspect_ratio"))
         refs = fields.get("images") or fields.get("image")
         max_inputs = _range_max(refs) or (1 if isinstance(refs, dict) else 0)
-        price = item.get("base_price")
+        price = stated_cost(item.get("base_price"))
         models.append(
             ImageModelInfo(
                 id=model_id,
@@ -228,7 +233,7 @@ def parse_wavespeed_image_models(items: list[dict]) -> list[ImageModelInfo]:
                 resolutions=tuple(sizes),
                 max_inputs=max_inputs,
                 max_outputs=1,
-                per_image={"*": float(price)} if isinstance(price, (int, float)) else {},
+                per_image={"*": price} if price is not None else {},
                 description=str(item.get("description") or ""),
             )
         )
@@ -374,14 +379,12 @@ class ImageClient:
         images = [image for image in images if image]
         if not images:
             raise ProviderError("the image reply held no pictures", body=response.text[:2000])
-        cost = body.get("cost")
+        cost = stated_cost(body.get("cost"))
         usage = body.get("usage")
-        if not isinstance(cost, (int, float)) and isinstance(usage, dict):
-            cost = usage.get("cost")
+        if cost is None and isinstance(usage, dict):
+            cost = stated_cost(usage.get("cost"))
         raw = {key: value for key, value in body.items() if key != "data"}
-        return ImageReply(
-            images=images, raw=raw, cost=float(cost) if isinstance(cost, (int, float)) else None
-        )
+        return ImageReply(images=images, raw=raw, cost=cost)
 
     def _own_server(self, payload: dict[str, Any]) -> ImageReply:
         """ComfyUI or AUTOMATIC1111 / Forge: nothing charged on this computer
@@ -489,17 +492,17 @@ def list_image_models(
     root = base_url.rstrip("/")
     try:
         if api == "nanogpt":
-            response = http.get(f"{root}/image-models", params={"detailed": "true"})
+            response = get_within(http, f"{root}/image-models", params={"detailed": "true"})
             return parse_image_models(reply_json(response)) if response.status_code < 400 else []
         if api == "openrouter":
-            response = http.get(f"{root}/images/models")
+            response = get_within(http, f"{root}/images/models")
             if response.status_code >= 400:
                 return []
             body = reply_json(response)
             items = body.get("data") if isinstance(body, dict) else body
             for item in items if isinstance(items, list) else ():
                 if isinstance(item, dict) and item.get("id") == wanted:
-                    priced = http.get(f"{root}/images/models/{wanted}/endpoints")
+                    priced = get_within(http, f"{root}/images/models/{wanted}/endpoints")
                     if priced.status_code < 400 and isinstance(reply_json(priced), dict):
                         item["endpoints"] = reply_json(priced).get("endpoints") or []
             return parse_openrouter_image_models(items)
@@ -547,7 +550,7 @@ def list_own_models(
             base_url,
             api_key,
             local or LocalSettings(),
-            get=lambda url: http.get(url, headers=headers),
+            get=lambda url: get_within(http, url, headers=headers),
         )
     except httpx.HTTPError as exc:
         raise ProviderError(f"Nothing answered at {base_url.rstrip('/')} ({exc})") from exc

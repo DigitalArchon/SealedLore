@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from sealedlore.providers.base import ProviderError
+from sealedlore.providers.base import ProviderError, stated_cost, stated_list
 from sealedlore.providers.media_http import MediaHttp
 
 DONE = "completed"
@@ -52,7 +52,7 @@ def result(http: MediaHttp, prediction_id: str) -> Prediction:
 
 
 def _prediction(data: dict) -> Prediction:
-    outputs = tuple(o for o in data.get("outputs") or () if isinstance(o, str))
+    outputs = tuple(o for o in stated_list(data.get("outputs")) if isinstance(o, str))
     return Prediction(
         id=str(data.get("id") or ""),
         status=str(data.get("status") or "").lower(),
@@ -80,25 +80,21 @@ def price(http: MediaHttp, model: str, inputs: dict[str, Any]) -> float | None:
     overstate, never understate."""
     url = f"{http.base_url.rstrip('/')}/model/price"
     data = _data(http.json("POST", url, json={"model_id": model, "inputs": inputs}), "price")
-    values = [
-        float(data[key])
-        for key in ("price", "discounted_price")
-        if isinstance(data.get(key), (int, float))
-    ]
-    return max(values) if values else None
+    values = [stated_cost(data.get(key)) for key in ("price", "discounted_price")]
+    return max((value for value in values if value is not None), default=None)
 
 
 def models(http: MediaHttp) -> list[dict]:
     body = http.json("GET", f"{http.base_url.rstrip('/')}/models")
     items = body.get("data") if isinstance(body, dict) else None
-    return [item for item in items or () if isinstance(item, dict)]
+    return [item for item in stated_list(items) if isinstance(item, dict)]
 
 
 def request_schema(item: dict) -> dict[str, dict]:
     """A listed model's request fields: name → JSON schema."""
     api_schema = item.get("api_schema")
     schemas = api_schema.get("api_schemas") if isinstance(api_schema, dict) else None
-    for schema in schemas or ():
+    for schema in stated_list(schemas):
         if not isinstance(schema, dict):
             continue
         request = schema.get("request_schema")

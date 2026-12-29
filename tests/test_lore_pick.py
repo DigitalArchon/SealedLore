@@ -193,7 +193,7 @@ class FakeJev:
         self.probabilities = probabilities
         self.calls: list[dict[str, str]] = []
 
-    def decide(self, model, state, questions):  # noqa: ANN001
+    def decide(self, model, state, questions, **_kwargs):  # noqa: ANN001
         self.calls.append(dict(questions))
         if self.probabilities is None:
             raise ProviderError("https://nano-gpt.com/api/v1/decisions returned HTTP 404")

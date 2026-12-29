@@ -198,16 +198,21 @@ class PrivateModeProvider(SealedEhbpProvider):
         key sent). None when the list couldn't be read: nothing is known, and
         the preflight still refuses a model that's gone."""
         self._on_nanogpt()
-        ids = fetch_private_ids(self.config.base_url, client=self._preflight_client)
-        return offered(model, ids)
+        return offered(model, self._offered_now())
 
     def check_offered(self, model: str) -> None:
         """Raise `ModelRetired`, with what is offered instead, if nano-gpt has
         retired `model` (a worker thread)."""
         self._on_nanogpt()
-        ids = fetch_private_ids(self.config.base_url, client=self._preflight_client)
+        ids = self._offered_now()
         if offered(model, ids) is False:
             raise ModelRetired(model, ids)
+
+    def _offered_now(self) -> list[str]:
+        """The relay's list, which a Stop ends as it does the check itself."""
+        return fetch_private_ids(
+            self.config.base_url, client=self._preflight_client, stopped=self._was_cancelled
+        )
 
     def fetch_model_prices(self) -> dict[str, dict[str, Any]]:
         """The endpoint's public model list, on a plain client: nothing sealed."""
@@ -264,6 +269,7 @@ class PrivateModeProvider(SealedEhbpProvider):
             data = reply_json(response)
         except ValueError as exc:
             raise ProviderError("nano-gpt's Private Mode check wasn't JSON") from exc
+        data = data if isinstance(data, dict) else {}
         scope = str(data.get("cacheScope") or "").strip()
         upstream = str(data.get("upstreamModel") or "").strip()
         # 64 hexadecimal characters, as the proxy holds it (its preflight.js).

@@ -14,7 +14,7 @@ back to similarity.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,7 +22,7 @@ import httpx
 
 from sealedlore.call_log import CALLS, DECISION, plain_protection
 from sealedlore.providers.base import ProviderError, checked_key, parse_usage
-from sealedlore.providers.http import make_client, reply_json
+from sealedlore.providers.http import make_client, reply_json, within
 from sealedlore.providers.privacy import plain_refusal
 
 
@@ -54,7 +54,7 @@ def parse_decisions(body: dict[str, Any], *, expected: set[str]) -> dict[str, fl
     found: dict[str, float] = {}
     for key, answer in answers.items():
         value = answer.get("noul") if isinstance(answer, dict) else None
-        if key in expected and isinstance(value, (int, float)):
+        if key in expected and isinstance(value, (int, float)) and 0 <= value <= 1:
             found[key] = float(value)
     missing = expected - set(found)
     if missing:
@@ -98,7 +98,16 @@ class DecisionsClient:
             self._client.close()
             self._client = None
 
-    def decide(self, model: str, state: str, questions: Mapping[str, str]) -> Decisions:
+    def decide(
+        self,
+        model: str,
+        state: str,
+        questions: Mapping[str, str],
+        *,
+        stopped: Callable[[], bool] | None = None,
+    ) -> Decisions:
+        """Asked before the turn goes, so held to `timeout_seconds` in all and
+        ended by a Stop (`stopped`): StreamCancelled."""
         if self.key_withheld:
             raise ProviderError(self.key_withheld)
         # Never to an end-to-end encrypted endpoint, nor one of Chutes' TEE
@@ -117,7 +126,7 @@ class DecisionsClient:
             protection=plain_protection(self.endpoint),
         )
         try:
-            decisions = self._decided(model, payload, questions)
+            decisions = self._decided(model, payload, questions, stopped)
         except Exception as exc:
             CALLS.finish(call, "failed", detail=str(exc).splitlines()[0] if str(exc) else "")
             raise
@@ -132,13 +141,20 @@ class DecisionsClient:
         return decisions
 
     def _decided(
-        self, model: str, payload: dict[str, Any], questions: Mapping[str, str]
+        self,
+        model: str,
+        payload: dict[str, Any],
+        questions: Mapping[str, str],
+        stopped: Callable[[], bool] | None = None,
     ) -> Decisions:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {checked_key(self.api_key, 'decisions')}"
         try:
-            response = self._get_client().post(self.endpoint, json=payload, headers=headers)
+            with within(self.timeout_seconds, stopped) as extensions:
+                response = self._get_client().post(
+                    self.endpoint, json=payload, headers=headers, extensions=extensions
+                )
         except httpx.HTTPError as exc:
             raise ProviderError(f"{self.endpoint} unreachable: {exc}") from exc
         if response.status_code >= 400:
