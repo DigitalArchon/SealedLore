@@ -3,18 +3,22 @@ fails on 80d55912 but where it says it is a guard."""
 
 from __future__ import annotations
 
+import copy
 import json
+import random
 import threading
+import zipfile
 from pathlib import Path
 
 import pytest
 
 import sealedlore.engine.session as session_module
 from sealedlore.models.image import GeneratedImage
-from sealedlore.storage import collection
+from sealedlore.storage import atomic, collection
 from sealedlore.storage.images import add_generated_images
 from sealedlore.storage.paths import COLLECTION_ID, collection_dir
 from sealedlore.storage.repository import save_story_bundle
+from sealedlore.storage.tavern_cards import CardError, read_card
 from tests.test_private import MARKER, build, enter, play, turn
 
 # --- a memory-only scene never reaches the disk, whoever saves beside it -------------------
@@ -150,3 +154,105 @@ def test_a_folder_with_no_characters_is_still_nothing_kept_yet(tmp_path: Path):
     root = tmp_path / "data"
     assert collection.load_collection(root).cast == []
     assert not collection_dir(root).exists()
+
+
+# --- JSON from outside that is nothing but millions of empty lists --------------------------
+
+
+def old_nests_deeper(data, limit=atomic.MAX_NESTING) -> bool:
+    """`nests_deeper` as it was, to hold the new one to."""
+    stack = [(data, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > limit:
+            return True
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        stack.extend((child, depth + 1) for child in children if isinstance(child, dict | list))
+    return False
+
+
+def old_whole_characters(value):
+    """`whole_characters` as it was."""
+    if isinstance(value, str):
+        return atomic._whole(value)
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            lone = [k for k in item if isinstance(k, str) and atomic._LONE_SURROGATE.search(k)]
+            for key in lone:
+                item[atomic._whole(key)] = item.pop(key)
+            pairs = list(item.items())
+        elif isinstance(item, list):
+            pairs = list(enumerate(item))
+        else:
+            continue
+        for key, child in pairs:
+            if isinstance(child, str):
+                if atomic._LONE_SURROGATE.search(child):
+                    item[key] = atomic._whole(child)
+            elif isinstance(child, dict | list):
+                stack.append(child)
+    return value
+
+
+def some_json(rng: random.Random, depth: int):
+    """Anything json.loads can make, lone surrogates among its strings."""
+    kind = rng.randrange(9 if depth else 6)
+    if kind == 0:
+        return rng.choice([None, True, False])
+    if kind == 1:
+        return rng.randrange(-5, 5)
+    if kind == 2:
+        return rng.random()
+    if kind <= 5:
+        return "".join(rng.choice(["a", "é", "\ud83d", "\ude00", "😀", "\udfff"]) for _ in range(3))
+    if kind <= 7:
+        return [some_json(rng, depth - 1) for _ in range(rng.randrange(4))]
+    return {some_json(rng, 0).__str__()[:3] + str(i): some_json(rng, depth - 1) for i in range(3)}
+
+
+def test_the_walks_over_json_from_outside_say_what_they_always_said():
+    """A guard: both walks were rewritten to copy nothing; on a few thousand
+    values of every shape they answer as the old ones did."""
+    rng = random.Random(3)
+    for _round in range(3000):
+        value = some_json(rng, rng.randrange(6))
+        for limit in (1, 2, 3, 5):
+            assert atomic.nests_deeper(value, limit) == old_nests_deeper(value, limit)
+        assert atomic.whole_characters(copy.deepcopy(value)) == old_whole_characters(
+            copy.deepcopy(value)
+        )
+    chain: list = []
+    for _level in range(250):
+        chain = [chain, 1, "a"]
+    assert atomic.nests_deeper(chain) and not atomic.nests_deeper(chain, 251)
+    assert atomic.nests_deeper({"a": {"b": [1]}}, 2) and not atomic.nests_deeper({"a": {"b": 1}}, 2)
+    assert not atomic.nests_deeper("text") and not atomic.nests_deeper([], 1)
+
+
+def test_json_that_is_millions_of_empty_lists_is_refused_before_it_is_read(tmp_path: Path):
+    """Every limit on a file from outside was on its bytes. A card, zip or
+    picture of 20 KB unpacked to JSON of nothing but empty lists, which took
+    over a gigabyte and held the window for ten seconds as it was read, to be
+    refused only then."""
+    bomb = "[" + "[]," * (atomic.CONTAINERS_MOST + 1) + "[]]"
+    for text in (bomb, bomb.encode("utf-8")):
+        with pytest.raises(atomic.TooManyItems) as refused:
+            atomic.outside_json(text)
+        assert isinstance(refused.value, json.JSONDecodeError)
+    # As a character card (a CHARX's card.json): refused as any file that is no card.
+    charx = tmp_path / "x.charx"
+    with zipfile.ZipFile(charx, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("card.json", bomb)
+    assert charx.stat().st_size < 100_000
+    with pytest.raises(CardError):
+        read_card(charx)
+    # A guard: what a real file holds is read as ever, brackets in its text too.
+    real = {"entries": [{"keys": ["{{char}}", "[tag]"], "n": i} for i in range(5000)]}
+    assert atomic.outside_json(json.dumps(real)) == real

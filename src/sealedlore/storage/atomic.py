@@ -149,10 +149,18 @@ def _whole(text: str) -> str:
     return _LONE_SURROGATE.sub("\ufffd", text) if _LONE_SURROGATE.search(text) else text
 
 
+# What json.loads makes that holds neither a string nor anything nested: a
+# list or object of nothing else needs no look inside (asked in C, `map`).
+_PLAIN = frozenset({int, float, bool, type(None)})
+_PLAIN_OR_TEXT = _PLAIN | {str}
+
+
 def whole_characters(value: Any) -> Any:
     """`value` (as json.loads made it) with every lone surrogate in its
     strings and keys replaced by U+FFFD: changed in place, and returned.
-    Walked, never recursed into."""
+    Walked, never recursed into, and with no copy made of what it walks: a
+    file of a few kilobytes that unpacked to millions of empty lists was
+    copied a list at a time here, and held the window for seconds."""
     if isinstance(value, str):
         return _whole(value)
     stack: list[Any] = [value]
@@ -161,16 +169,20 @@ def whole_characters(value: Any) -> Any:
         if isinstance(item, dict):
             for key in [k for k in item if isinstance(k, str) and _LONE_SURROGATE.search(k)]:
                 item[_whole(key)] = item.pop(key)
-            pairs: Any = list(item.items())
+            if _PLAIN.issuperset(map(type, item.values())):
+                continue
+            pairs: Any = item.items()  # values are replaced, never keys: its size stands
         elif isinstance(item, list):
-            pairs = list(enumerate(item))
+            if _PLAIN.issuperset(map(type, item)):
+                continue
+            pairs = enumerate(item)
         else:
             continue
         for key, child in pairs:
             if isinstance(child, str):
                 if _LONE_SURROGATE.search(child):
                     item[key] = _whole(child)
-            elif isinstance(child, dict | list):
+            elif child and isinstance(child, dict | list):
                 stack.append(child)
     return value
 
@@ -194,20 +206,21 @@ def _may_hold_surrogates(data: str | bytes | bytearray) -> bool:
 
 def nests_deeper(data: Any, limit: int = MAX_NESTING) -> bool:
     """Whether `data` (as json.loads made it) nests past `limit` levels.
-    Walked, never recursed into."""
-    stack: list[tuple[Any, int]] = [(data, 1)]
-    while stack:
-        item, depth = stack.pop()
-        if depth > limit:
-            return True
-        if isinstance(item, dict):
-            children: Any = item.values()
-        elif isinstance(item, list):
-            children = item
-        else:
-            continue
-        stack.extend((child, depth + 1) for child in children if isinstance(child, dict | list))
-    return False
+    Walked a level at a time, never recursed into, and only into what holds
+    something nested."""
+    level = [data] if isinstance(data, dict | list) else []
+    for _depth in range(limit):
+        below: list[Any] = []
+        for item in level:
+            if not item:
+                continue
+            children = item.values() if isinstance(item, dict) else item
+            if not _PLAIN_OR_TEXT.issuperset(map(type, children)):
+                below += [child for child in children if isinstance(child, dict | list)]
+        if not below:
+            return False
+        level = below
+    return True
 
 
 class NestedTooDeep(json.JSONDecodeError):
@@ -217,6 +230,37 @@ class NestedTooDeep(json.JSONDecodeError):
 
     def __init__(self, limit: int) -> None:
         super().__init__(f"nested deeper than {limit} levels", "", 0)
+
+
+# The most lists and objects JSON from outside may hold. Every limit on what
+# is read from outside was on its bytes, and an empty list is three of them
+# in the text and sixty-odd once read: a 20 KB zip, card or picture unpacked
+# to JSON of nothing but millions of them took over a gigabyte and held the
+# window for ten seconds (and by the same rate four gigabytes and forty at
+# the most a member may be), before any count of what it held was looked at.
+# Counted in the text, in C, before it is read; brackets inside strings count
+# too, so it is set where no real file comes near (a backup of a thousand
+# characters with a lorebook of hundreds of entries each is under a million).
+CONTAINERS_MOST = 4_000_000
+
+
+class TooManyItems(json.JSONDecodeError):
+    """JSON from outside holding more lists and objects than `CONTAINERS_MOST`
+    (`loads`): a JSONDecodeError, so every reader's own handling of JSON it
+    can't read takes it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "millions of lists or objects, more than anything of its kind holds", "", 0
+        )
+
+
+def _too_many_items(data: str | bytes | bytearray) -> bool:
+    if len(data) <= CONTAINERS_MOST:
+        return False  # each takes a character at least
+    if isinstance(data, str):
+        return data.count("[") + data.count("{") > CONTAINERS_MOST
+    return data.count(b"[") + data.count(b"{") > CONTAINERS_MOST
 
 
 class NumberTooLong(json.JSONDecodeError):
@@ -231,8 +275,12 @@ class NumberTooLong(json.JSONDecodeError):
 
 def loads(data: str | bytes | bytearray) -> Any:
     """`json.loads`, with the one error of its own that isn't a
-    JSONDecodeError made one (`NumberTooLong`). For a reader with words of
-    its own for nesting; any other reads with `outside_json`."""
+    JSONDecodeError made one (`NumberTooLong`), and never read when it holds
+    more lists and objects than anything real does (`TooManyItems`). For a
+    reader with words of its own for nesting; any other reads with
+    `outside_json`."""
+    if _too_many_items(data):
+        raise TooManyItems()
     try:
         return json.loads(data)
     except (json.JSONDecodeError, UnicodeDecodeError):
