@@ -1773,9 +1773,9 @@ SEALED_BY_TIPS = {
     "chutes": (
         "Partial privacy. End-to-end encrypted through Chutes: sealed on this machine to the "
         "key of one Chutes instance whose attested hardware binds it (its Intel TDX quote, "
-        "and NVIDIA's signed verdict on its GPUs, both for our nonce), and the reply, sent "
-        "whole, opened with it. Chutes and the instance's operator carried ciphertext; the "
-        "workload holding the key is Chutes' signed program, not measured."
+        "and NVIDIA's signed verdict on its GPUs, both for our nonce), and the reply opened "
+        "with it, each sealed piece in its place. Chutes and the instance's operator carried "
+        "ciphertext; the workload holding the key is Chutes' signed program, not measured."
     ),
 }
 

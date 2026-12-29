@@ -80,3 +80,11 @@ def test_what_a_tee_mark_says_of_a_receipt_is_true():
     # A mark saved by an earlier version may stand for a reply without one.
     for mark in ("verified", "signed", "received"):
         assert "before SealedLore 3.6.0, the receipt may have been missing" in TEE_MARK_TIPS[mark]
+
+
+def test_a_chutes_messages_tooltip_says_how_the_reply_came():
+    """It said the reply was "sent whole", as before replies were streamed."""
+    from sealedlore.gui.transcript import tee_tip
+
+    tip = tee_tip("encrypted", None, "chutes", "ab12cd34")
+    assert "whole" not in tip and "each sealed piece in its place" in tip
