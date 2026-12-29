@@ -484,7 +484,7 @@ def _sentences(found: Any, depth: int) -> Iterator[str]:
     them, each with the field it is about (`{"loc": ["body", "messages"], "msg":
     "Field required"}`), and the error behind a gateway's own ("Provider returned
     error", with what the provider said in `metadata.raw`, as often as not JSON
-    again)."""
+    again). AUTOMATIC1111 names its exception in `error` and says it in `errors`."""
     from sealedlore.storage.atomic import outside_json
 
     if isinstance(found, str):
@@ -502,11 +502,12 @@ def _sentences(found: Any, depth: int) -> Iterator[str]:
     elif isinstance(found, list) and depth:
         yield _joined((_joined(_sentences(item, depth - 1), ": ") for item in found[:10]), "; ")
     elif isinstance(found, dict) and depth:
+        keys = ("error", "message", "msg", "detail", "errors", "metadata", "raw")
+        words = [each for key in keys for each in _sentences(found.get(key), depth - 1)]
         where = found.get("loc")
-        if isinstance(where, list):
+        if any(words) and isinstance(where, list):
             yield ".".join(str(part) for part in where[:8] if isinstance(part, (str, int)))
-        for key in ("error", "message", "msg", "detail", "metadata", "raw"):
-            yield from _sentences(found.get(key), depth - 1)
+        yield from words
 
 
 class UnconfiguredProvider(ChatProvider):

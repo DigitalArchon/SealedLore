@@ -442,6 +442,13 @@ def test_an_error_dialog_carries_the_endpoints_own_words():
             "Provider returned error: max_tokens is too large",
         ),
         ('{"error":{"message":"[a, b] is no model"}}', "[a, b] is no model"),
+        # AUTOMATIC1111's and Forge's: the exception's name, and what it says.
+        (
+            '{"error":"OutOfMemoryError","detail":"","body":"","errors":"CUDA out of memory."}',
+            "OutOfMemoryError: CUDA out of memory.",
+        ),
+        ('{"errors":[{"message":"No model X"}]}', "No model X"),
+        ('{"detail":[{"loc":["body"],"kind":5}]}', '{"detail":[{"loc":["body"],"kind":5}]}'),
         # What can't be seen, and what turns the words round, goes.
         ('{"error":"no\\u202e credit\\nleft"}', "no credit left"),
     ],
