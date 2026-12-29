@@ -128,8 +128,9 @@ _ROLES = {"player", "storyteller", "supporting", "author"}
 _HEADING_START = re.compile(r"(#{1,3})\s+")
 # A field's name is words with spaces between them, written so that a run of
 # spaces is read once: as `[A-Za-z _-]*?\s*:` the pattern tried every split
-# of the run, and a line of 30,000 spaces with no colon took a second.
-_FIELD = re.compile(r"^\s*[-*]\s+([A-Za-z][A-Za-z_-]*(?: +[A-Za-z_-]+)*)\s*:\s*(.*)$")
+# of the run, and a line of 30,000 spaces with no colon took a second. No
+# setting's name has a digit, but a fact's may (`_FACT_NAME`).
+_FIELD = re.compile(r"^\s*[-*]\s+([A-Za-z][A-Za-z0-9_-]*(?: +[A-Za-z0-9_-]+)*)\s*:\s*(.*)$")
 _FACT_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 _MEANING_SEPARATOR = re.compile(r"\s+(?:—|–|--|-)\s+|—|–")
 _WATCH = re.compile(r"\s*\[watch(?:ed)?\]\s*", re.IGNORECASE)
@@ -822,6 +823,12 @@ class _Parser:
         for number, line in block.lines:
             match = _FIELD.match(line)
             if not match:
+                if line.strip():
+                    self.note(
+                        number,
+                        f"Not a fact, so it was skipped: {_clip(line.strip())} (a fact is "
+                        "`- name: value — what it means`, on one line).",
+                    )
                 continue
             name = _key(match.group(1))
             if not _FACT_NAME.match(name):

@@ -778,3 +778,24 @@ def test_a_placeholder_that_could_be_two_is_noted_on_import():
     assert noted == [
         "A placeholder: {Ruiz} could be Sam Ruiz or Elena Ruiz: write the whole name in it."
     ]
+
+
+# --- facts ------------------------------------------------------------------------
+
+
+def test_a_fact_may_have_a_digit_in_its_name():
+    from sealedlore.engine.plot_file import read_plot_document
+
+    text = KNOCK.replace("- door: open", "- door2: open")
+    text = text.replace("- must happen: yes", "- must happen: yes\n- requires: door2 = open")
+    parsed = parse_plot_markdown(text)
+    assert parsed.ok, [p.describe() for p in parsed.problems]
+    assert [fact.name for fact in parsed.scenario.plot.facts] == ["door2"]
+    assert [fact.name for fact in read_plot_document(text).document.facts] == ["door2"]
+
+
+def test_a_line_among_the_facts_that_is_none_is_said_on_import():
+    text = KNOCK.replace("\n# Timeline", "- 2nd door: open\n  and shut at night\n\n# Timeline")
+    noted = [p for p in parse_plot_markdown(text).problems if "Not a fact" in p.message]
+    lines = text.split("\n")
+    assert [lines[p.line - 1] for p in noted] == ["- 2nd door: open", "  and shut at night"]
