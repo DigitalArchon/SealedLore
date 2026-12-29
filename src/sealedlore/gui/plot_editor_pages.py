@@ -1096,8 +1096,9 @@ class ConditionsEditor(QWidget):
         self.changed.emit()
 
     def _remove(self, row: ConditionRow) -> None:
-        if row.condition in self.conditions:
-            self.conditions.remove(row.condition)
+        # This row's own: `remove` takes the first that says the same, and
+        # what was then typed in that one's row reached no file.
+        self.conditions[:] = [c for c in self.conditions if c is not row.condition]
         self.rows.removeWidget(row)
         row.deleteLater()
         self.changed.emit()
@@ -1197,8 +1198,7 @@ class SetsEditor(QWidget):
         self.changed.emit()
 
     def _remove(self, row: SetRow) -> None:
-        if row.assignment in self.assignments:
-            self.assignments.remove(row.assignment)
+        self.assignments[:] = [a for a in self.assignments if a is not row.assignment]
         self.rows.removeWidget(row)
         row.deleteLater()
         self.changed.emit()

@@ -63,3 +63,27 @@ def test_the_opening_page_shows_a_location_that_begins_one_of_as_a_location(app)
     again.load(document, document)
     assert not again.choose_start.isChecked()
     assert again.location.text() == "One of the sheds behind, The mill"
+
+
+# --- rows alike ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", ["requires", "sets"])
+def test_taking_away_one_of_two_rows_alike_leaves_the_others_to_the_file(app, line):
+    from sealedlore.engine.plot_file import render_plot_markdown
+    from sealedlore.gui.plot_editor_pages import WayPage
+    from sealedlore.models.plot_file import EventDoc, FactDoc, PlotDocument
+
+    facts = [FactDoc(name="door", initial="open"), FactDoc(name="lamp", initial="lit")]
+    document = PlotDocument(facts=facts, events=[EventDoc(title="A knock")])
+    page = WayPage(is_event=True)
+    page.load_way(document.events[0], None, document)
+    editor = getattr(page, line)
+    editor._add()
+    editor._add()
+    first, second = (editor.rows.itemAt(index).widget() for index in range(2))
+    editor._remove(second)
+    fact, value = (first.first, first.second) if line == "requires" else (first.fact, first.value)
+    fact.setCurrentIndex(1)
+    value.setEditText("out")
+    assert f"- {line}: lamp = out\n" in render_plot_markdown(document).text
