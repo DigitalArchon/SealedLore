@@ -37,7 +37,7 @@ from sealedlore.gui.cast_board import ASPECT, Thumbs, shown_in
 from sealedlore.gui.image_jobs import ImageCatalog
 from sealedlore.gui.model_picker import ModelField
 from sealedlore.gui.picture_style import PictureStyleField
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.portraits_dialog import card_name
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.models.config import RECOMMENDED_IMAGE_MODELS
@@ -109,7 +109,7 @@ class RestyleDialog(QDialog):
                 self._thumbs.fill(ref.file, THUMB, int(THUMB * ASPECT), shown_in(picture))
                 words = look_words(ref) or ref.caption
                 name = short(card_name(card))
-                tick = QCheckBox(f"{name}: {short(words)}" if words else name)
+                tick = QCheckBox(literal(f"{name}: {short(words)}" if words else name))
                 tick.setChecked(ref.style != key)
                 tick.toggled.connect(self._sync)
                 prompt = GrowingText(lines=2, most=6)

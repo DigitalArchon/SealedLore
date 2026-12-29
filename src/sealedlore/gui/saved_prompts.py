@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.engine.prompt_edits import texts_in_force
+from sealedlore.gui.plain_text import literal
 from sealedlore.models.config import Config, SavedPrompt
 
 SAVED_LABEL = "Saved prompts"
@@ -162,13 +163,13 @@ class SavedPromptsButton(QToolButton):
         prompts = self._saved.prompts
         built_in = self._saved.built_in()
         if built_in is not None:
-            action = menu.addAction(built_in.name + BUILT_IN_SUFFIX)
+            action = menu.addAction(literal(built_in.name) + BUILT_IN_SUFFIX)
             action.setToolTip(describe(built_in))
             action.triggered.connect(lambda _checked=False, p=built_in: self.use(p))
         elif not prompts:
             menu.addAction("None saved yet").setEnabled(False)
         for prompt in prompts:
-            action = menu.addAction(prompt.name)
+            action = menu.addAction(literal(prompt.name))
             action.setToolTip(describe(prompt))
             action.triggered.connect(lambda _checked=False, p=prompt: self.use(p))
         menu.setToolTipsVisible(True)
@@ -180,7 +181,7 @@ class SavedPromptsButton(QToolButton):
         if prompts:
             forget = menu.addMenu("Forget one")
             for prompt in prompts:
-                forget.addAction(prompt.name).triggered.connect(
+                forget.addAction(literal(prompt.name)).triggered.connect(
                     lambda _checked=False, name=prompt.name: self._forget(name)
                 )
 

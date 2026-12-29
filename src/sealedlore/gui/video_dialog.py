@@ -63,6 +63,7 @@ from sealedlore.gui.picture_style import (
     WRITER_CHOOSES_TIP,
     PictureStyleField,
 )
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.ref_images import PICTURE_FILTER, THUMB, store_reference
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.gui.video_jobs import VideoCatalog
@@ -373,8 +374,7 @@ class VideoDialog(QDialog):
         for param in info.params:
             control = self._control(param)
             self._controls[param.key] = control
-            label = param.label
-            self.settings_form.addRow(label, control)
+            self.settings_form.addRow(literal(param.label), control)
             if param.description:
                 control.setToolTip(param.description)
         self._apply_settings({**info.defaults(), **chosen})

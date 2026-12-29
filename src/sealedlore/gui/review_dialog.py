@@ -40,6 +40,7 @@ from sealedlore.engine.authoring import (
 )
 from sealedlore.engine.session import ReviewSizes
 from sealedlore.gui.model_picker import Browse, ModelField, PrivacyOf
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.sizing import (
     GrowingText,
     enter_only_on_buttons,
@@ -482,7 +483,7 @@ class ReviewResultDialog(QDialog):
         label = describe(change)
         if self._read_only:
             label += "  ·  applied" if applied else "  ·  not applied"
-        box = QCheckBox(label)
+        box = QCheckBox(literal(label))
         # A change with a warning waits for the author to read it.
         box.setChecked(applied if self._read_only else change.warning is None)
         box.setEnabled(not self._read_only)

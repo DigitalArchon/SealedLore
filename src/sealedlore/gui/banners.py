@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.models.summary import Summary
 
 
@@ -248,7 +248,7 @@ class HeldAwayBanner(QFrame):
             f"You are playing {name}, but the scene here doesn't have {name} in it: the "
             f"storyteller is told {name} is elsewhere, and Speaking as can't offer {name}."
         )
-        self.put_back_button.setText(f"Put {short(name)} back in the scene")
+        self.put_back_button.setText(f"Put {literal(short(name))} back in the scene")
         self.put_back_button.setToolTip(
             f"The story moves to where {name} is, as choosing them under Playing does; "
             "the next passage fills in who is with them"

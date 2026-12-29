@@ -11,6 +11,8 @@ from collections.abc import Sequence
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QToolButton, QVBoxLayout, QWidget
 
+from sealedlore.gui.plain_text import literal
+
 CAPTION = "What you might do next: click one to put it in the box"
 # A choice longer than this shows its start, and the whole in its tooltip.
 SHOWN_CHARS = 140
@@ -56,7 +58,7 @@ class ChoicesRow(QWidget):
             text = text.strip()
             if not text:
                 continue
-            button = QPushButton(_shown(text))
+            button = QPushButton(literal(_shown(text)))
             button.setObjectName("choiceButton")
             button.setProperty("choice", text)
             button.setToolTip(text)

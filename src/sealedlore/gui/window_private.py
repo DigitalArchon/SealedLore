@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QCheckBox, QInputDialog, QMessageBox
 from sealedlore.engine.session_plot import SessionNotice
 from sealedlore.engine.session_private import NO_PLACE, UNRECORDED_PLACE
 from sealedlore.gui.markdown_text import forget as forget_drawn_text
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.private_dialogs import FitDialog, PrivateSummaryDialog, chat_words
 from sealedlore.gui.winprivacy import exclude_from_capture
 from sealedlore.gui.worker import as_job
@@ -951,7 +951,7 @@ class PrivateWindow:
             self,
             "Another private model",
             self._say(
-                f"Instead of {retired}, the private scene's messages go to:"
+                f"Instead of {literal(retired)}, the private scene's messages go to:"
                 + ("\n(it writes the scene's summary)" if summarise else "")
             ),
             choices,

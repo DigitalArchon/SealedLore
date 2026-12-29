@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.gui.fields import FormScroll
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.sizing import MOST_OF_SCREEN, may_discard, size_to_screen
 from sealedlore.gui.start_players import StartPlayers
 from sealedlore.gui.start_presence import StartPresence
@@ -220,7 +220,10 @@ class StartDialog(QDialog):
         self.kept: QCheckBox | None = None
         if kept is not None and kept.count:
             self.kept = QCheckBox(
-                f"Add your {kept.count} pictures for {kept.template} (kept from “{kept.kept_from}”)"
+                literal(
+                    f"Add your {kept.count} pictures for {kept.template} "
+                    f"(kept from “{kept.kept_from}”)"
+                )
             )
             self.kept.setChecked(True)
             self.kept.setToolTip(

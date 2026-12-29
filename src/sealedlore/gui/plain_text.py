@@ -116,6 +116,17 @@ def short(text: str, most: int = 60) -> str:
     return text if len(text) <= most else text[: most - 1].rstrip() + "…"
 
 
+def literal(text: str) -> str:
+    """`text` as a button, a menu entry, a tab, a tick box or a label that
+    names a field shows it, character for character. Qt takes an "&" there
+    for the mark before a shortcut's letter: "Hale & Marlow" was shown as
+    "Hale  Marlow" with Alt+Space pressing it. For words from a story, a
+    model, a file or an endpoint, last thing before the label is given them
+    (never the app's own words, whose "&" is meant); a list, a box to choose
+    from and a plain label take their text as it is."""
+    return text.replace("&", "&&")
+
+
 def _label_text(label: QLabel, text: str) -> str:
     """What `label` is given to show. Markup is left as it is: marked inside
     a tag, it would be another tag (whoever makes it marks its words). Text

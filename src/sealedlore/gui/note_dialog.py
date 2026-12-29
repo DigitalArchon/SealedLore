@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 
 RETAKE_TITLE = "Regenerate with a note"
@@ -74,7 +75,7 @@ class NoteDialog(QDialog):
         self._start = text.strip()
         self.setWindowTitle(title)
         layout = QVBoxLayout(self)
-        question = QLabel(asks)
+        question = QLabel(literal(asks))  # it names the box (setBuddy)
         question.setWordWrap(True)
         layout.addWidget(question)
         self.text = GrowingText(lines=4, most=14, fill=True)

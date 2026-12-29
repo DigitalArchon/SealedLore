@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from sealedlore.engine.dice import DIFFICULTY_ORDER
 from sealedlore.engine.response_style import PRESET_ORDER, PRESETS, label_for
 from sealedlore.gui.choices_row import ChoicesRow
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.sizing import GrowingText
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.models.character import Character
@@ -656,7 +657,7 @@ class Composer(QWidget):
         for character in self._cast:
             if character.id not in present_ids or character.id == held_id:
                 continue
-            action = QAction(character.name, self.scope_menu)
+            action = QAction(literal(character.name), self.scope_menu)
             action.setCheckable(True)
             action.setChecked(character.id in self._scope_ids)
             action.setData(character.id)
@@ -678,7 +679,7 @@ class Composer(QWidget):
         selected = self.npc_scope() == "selected" and not getattr(self, "_chat", False)
         self.scope_button.setVisible(selected)
         names = [character.name for character in self._cast if character.id in self._scope_ids]
-        self.scope_button.setText(", ".join(names) if names else "none")
+        self.scope_button.setText(literal(", ".join(names)) if names else "none")
 
     # --- agency and dice ----------------------------------------------------
 

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from PySide6.QtWidgets import QInputDialog, QMessageBox, QWidget
 
+from sealedlore.gui.plain_text import literal
 from sealedlore.models.character import Character
 
 
@@ -45,7 +46,7 @@ def choose_character(
         if move
         else f"Onto whose card does this picture of {source.name} go too? {source.name} keeps it."
     )
-    chosen, ok = QInputDialog.getItem(parent, title, where, labels, 0, False)
+    chosen, ok = QInputDialog.getItem(parent, title, literal(where), labels, 0, False)
     if not ok or chosen not in labels:
         return None
     return others[labels.index(chosen)]

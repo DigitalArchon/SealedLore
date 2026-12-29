@@ -48,7 +48,7 @@ from sealedlore.engine.picture_use import (
 )
 from sealedlore.engine.places import PLACE_CAPTION, place_for, place_title
 from sealedlore.gui.crop_dialog import MIN_SIDE, CropView, shapes
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.ref_images import _encoded, image_of, picture_bytes_of
 from sealedlore.gui.sizing import enter_only_on_buttons, size_to_screen
 from sealedlore.models.character import Character
@@ -218,7 +218,7 @@ class UsePictureDialog(QDialog):
         main = main_words(card) if card is not None else f"the picture of {name}"
         has = bool(card.reference_images) if card is not None else False
         self.keep_main.setText(
-            f"Keep this part as {main}"
+            f"Keep this part as {literal(main)}"
             + (
                 " (shown first on their card)"
                 if person
@@ -226,7 +226,7 @@ class UsePictureDialog(QDialog):
             )
         )
         not_as = "the portrait" if person else "the current one"
-        self.keep_other.setText(f"Keep it among {name}'s pictures, not as {not_as}")
+        self.keep_other.setText(f"Keep it among {literal(name)}'s pictures, not as {not_as}")
         self.keep_other.setEnabled(has)
         self.keep_other.setToolTip(
             "" if has else f"{name} has no picture yet, so this one would be the only one"
@@ -235,7 +235,7 @@ class UsePictureDialog(QDialog):
             self.keep_main.setChecked(True)
         self.keep_draw.setText(
             f"Keep it as a reference, and draw {'a portrait of' if person else 'a picture of'} "
-            f"{name} from it…"
+            f"{literal(name)} from it…"
         )
         self.keep_draw.setToolTip(
             "The picture dialog opens with this part as image 1 and a direction for "

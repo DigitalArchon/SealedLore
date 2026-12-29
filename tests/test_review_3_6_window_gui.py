@@ -5,6 +5,7 @@ Every key, address and story here is made up."""
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -15,14 +16,42 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
+from PySide6.QtGui import QAction  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QAbstractButton,
+    QApplication,
+    QInputDialog,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QTabBar,
+    QWidget,
+)
 
+from sealedlore.engine.branches import Branch  # noqa: E402
+from sealedlore.engine.look_sheet import sheet_for  # noqa: E402
+from sealedlore.engine.part_words import Proposal  # noqa: E402
 from sealedlore.engine.session_plot import SessionNotice  # noqa: E402
 from sealedlore.engine.session_reasoning import ReasoningRuntime  # noqa: E402
-from sealedlore.gui import own_image_server  # noqa: E402
+from sealedlore.gui import own_image_server, people_page  # noqa: E402
+from sealedlore.gui.banners import HeldAwayBanner  # noqa: E402
+from sealedlore.gui.branch_bar import BranchBar  # noqa: E402
+from sealedlore.gui.choices_row import ChoicesRow  # noqa: E402
+from sealedlore.gui.composer import SCOPE_LABELS  # noqa: E402
+from sealedlore.gui.fill_gaps import FillGapsDialog  # noqa: E402
 from sealedlore.gui.main_window import STILL_STOPPING, MainWindow  # noqa: E402
+from sealedlore.gui.note_dialog import NoteDialog  # noqa: E402
+from sealedlore.gui.picture_choose import choose_character  # noqa: E402
+from sealedlore.gui.picture_use import CHARACTER, UsePictureDialog  # noqa: E402
+from sealedlore.gui.placeholder_dialog import ConvertDialog  # noqa: E402
 from sealedlore.gui.plot_editor import PlotEditorWindow  # noqa: E402
+from sealedlore.gui.portraits_dialog import PortraitsDialog  # noqa: E402
+from sealedlore.gui.restyle_dialog import RestyleDialog  # noqa: E402
+from sealedlore.gui.saved_prompts import SavedPrompts, SavedPromptsButton  # noqa: E402
 from sealedlore.gui.settings_dialog import SettingsDialog  # noqa: E402
+from sealedlore.gui.start_players import StartPlayers  # noqa: E402
 from sealedlore.gui.worker import as_job  # noqa: E402
 from sealedlore.gui.workers import still_running  # noqa: E402
 from sealedlore.models.character import Character  # noqa: E402
@@ -31,10 +60,13 @@ from sealedlore.models.config import (  # noqa: E402
     EmbeddingProviderConfig,
     MediaEndpoint,
     ProviderConfig,
+    SavedPrompt,
 )
+from sealedlore.models.image import ImageRef  # noqa: E402
 from sealedlore.models.story import Story  # noqa: E402
 from sealedlore.providers.base import TextDelta  # noqa: E402
 from sealedlore.storage import disk, keychain  # noqa: E402
+from sealedlore.storage.images import write_story_file  # noqa: E402
 from sealedlore.storage.repository import (  # noqa: E402
     StoryBundle,
     copy_config,
@@ -44,7 +76,9 @@ from sealedlore.storage.repository import (  # noqa: E402
     save_config,
     save_story_bundle,
 )
+from tests.conftest import make_exchange  # noqa: E402
 from tests.test_connect import silent  # noqa: E402, F401 - a fixture
+from tests.test_images import PNG  # noqa: E402
 from tests.test_keychain_unlock import KEY, ring  # noqa: E402, F401 - a fixture
 from tests.test_never_freeze_gui import _never_opened_here  # noqa: E402
 
@@ -659,3 +693,154 @@ def test_a_plot_opened_from_a_share_is_saved_elsewhere_without_looking_at_it(
     finally:
         window._set_modified(False)
         window.close()
+
+
+# --- "&" in words from a story, a model or a file ---------------------------------------------
+
+# What a label that holds the last word of one has to show.
+WHOLE = {"Marlow": "Hale & Marlow", "Rye": "Rock & Rye", "scarf": "coat & scarf"}
+
+
+def _drawn(widget: QWidget) -> list[str]:
+    """What Qt draws of every label under `widget` that takes "&" for the mark before a
+    shortcut's letter: buttons, tick boxes, menu entries, tabs, and the labels that name a
+    box to type in."""
+    texts = [button.text() for button in widget.findChildren(QAbstractButton)]
+    texts += [action.text() for action in widget.findChildren(QAction)]
+    if isinstance(widget, QAbstractButton):
+        texts.append(widget.text())
+    if isinstance(widget, QMenu):
+        texts += [action.text() for action in widget.actions()]
+    for bar in widget.findChildren(QTabBar):
+        texts += [bar.tabText(index) for index in range(bar.count())]
+    texts += [label.text() for label in widget.findChildren(QLabel) if label.buddy() is not None]
+    return [re.sub("&(.)", r"\1", text) for text in texts]
+
+
+def _names_in(texts: list[str]) -> list[str]:
+    """The labels that hold one of the names, each checked to show the whole of it."""
+    found = []
+    for text in texts:
+        for last, whole in WHOLE.items():
+            if last in text:
+                assert whole in text, text
+                found.append(text)
+    return found
+
+
+def test_an_ampersand_in_a_name_or_a_choice_is_shown(app, monkeypatch):
+    """Qt took it for a shortcut's mark: "Ask Hale & Marlow" lost it, "Q&A" was "QA", and
+    Alt with the letter after it pressed the button."""
+    row = ChoicesRow()
+    row.set_choices(["Ask Hale & Marlow to wait", "Open with a Q&A"])
+    assert _drawn(row)[-2:] == ["Ask Hale & Marlow to wait", "Open with a Q&A"]
+    assert [button.shortcut().toString() for button in row.buttons] == ["", ""]
+    assert row.options() == ["Ask Hale & Marlow to wait", "Open with a Q&A"], "sent as it is"
+
+    config = Config(chat_prompts=[SavedPrompt(name="Hale & Marlow", text="You are a guide.")])
+    button = SavedPromptsButton(SavedPrompts(config, lambda: None), QPlainTextEdit())
+    button._fill()
+    forget = next(a.menu() for a in button._menu.actions() if a.menu() is not None)
+    assert _names_in(_drawn(button._menu)) and _names_in(_drawn(forget))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    forget.actions()[0].trigger()
+    assert config.chat_prompts == [], "the one named, not its label"
+
+    bar = BranchBar()
+    bar.set_branches([Branch(None, "Hale & Marlow", 1, "n", 4, True, None, 0)])
+    assert len(_names_in(_drawn(bar) + _drawn(bar.menu))) >= 2
+
+    banner = HeldAwayBanner()
+    banner.show_away("Hale & Marlow")
+    assert "Put Hale & Marlow back in the scene" in _drawn(banner)
+
+    card = Character(name="Hale & Marlow")
+    players = StartPlayers([card])
+    assert _names_in(_drawn(players))
+    players.rename(card.id, "Rock & Rye")
+    assert "Rock & Rye" in _drawn(players)
+
+    asks = NoteDialog(title="An answer", asks="What Hale & Marlow say:", button="Keep")
+    assert _names_in(_drawn(asks))
+    proposal = Proposal("Hale & Marlow: summary", 0, 0, 5, "They.", "{Hale:they}.", True)
+    convert = ConvertDialog("Hale & Marlow", None, [proposal], [card])
+    assert _names_in(_drawn(convert))
+
+    asked: list[str] = []
+    monkeypatch.setattr(
+        QInputDialog, "getItem", lambda _parent, _title, label, *_a: asked.append(label) or ("", 0)
+    )
+    choose_character(None, card, [Character(name="Jane Moss")], move=False)
+    question = QInputDialog()
+    question.setLabelText(asked[0])
+    question.show()
+    assert _names_in(_drawn(question))
+    question.close()
+
+
+def test_the_window_shows_the_ampersand_in_its_storys_names(app, tmp_path, monkeypatch):
+    lab = ProviderConfig(name="Rock & Rye", base_url=LOCAL, model="m")
+    main = ProviderConfig(name="Lab", base_url="http://127.0.0.1:11435/v1", model="m")
+    save_config(Config(providers=[main, lab], active_provider_name="Lab"), root=tmp_path)
+    jane = Character(name="Jane Moss", summary="A scout.")
+    pair = Character(
+        name="Hale & Marlow",
+        summary="Two traders.",
+        reference_images=[
+            ImageRef(file="images/refs/one.png", look="coat & scarf"),
+            ImageRef(file="images/refs/two.png", look="coat & scarf", expression="happy"),
+        ],
+    )
+    story = Story(title="Hellsville", held_character_id=jane.id)
+    story.defaults.main_model = "Rock & Rye::m"
+    story.scene.present_character_ids = [jane.id, pair.id]
+    story.scene.present_others = ["Rock & Rye"]
+    nodes = make_exchange(1, speaker_id=jane.id)
+    story.active_leaf_id = nodes[-1].id
+    nodes[-1].meta.looks_wanted = {pair.id: "coat & scarf · sad"}
+    bundle = StoryBundle(story=story, cast=[jane, pair], nodes=nodes)
+    save_story_bundle(bundle, root=tmp_path)
+    for name in ("one", "two"):
+        write_story_file(story.id, f"images/refs/{name}.png", PNG, root=tmp_path)
+    window = MainWindow(root=tmp_path, use_mock=True)
+    try:
+        window.show()
+        window.open_story(story.id)
+        composer = window.composer
+        composer.scope.setCurrentIndex([scope for _label, scope in SCOPE_LABELS].index("selected"))
+        assert _names_in(_drawn(composer.scope_menu))
+        entry = next(a for a in composer.scope_menu.actions() if a.data() == pair.id)
+        entry.setChecked(True)
+        assert composer.scope_button.text() == "Hale && Marlow"
+        assert composer.npc_scope_ids() == (pair.id,)
+        assert "m · Rock & Rye" in _drawn(window.model_button)[-1]
+
+        shown: list[str] = []
+
+        class Menu(QMenu):
+            def exec(self, *_at):
+                for menu in (self, *self.findChildren(QMenu)):
+                    shown.extend(_drawn(menu))
+
+        window.config.image_endpoint.base_url = "https://nano-gpt.com/api/v1"
+        window._build_people()
+        monkeypatch.setattr(people_page, "QMenu", Menu)
+        window.people_page.cards[pair.id]._menu(window.rect().topLeft())
+        named = _names_in(shown)
+        assert "Play as Hale & Marlow" in named
+        assert any(text.startswith("Draw them as coat & scarf") for text in named)
+        window.show_cast_board()
+        assert len(_names_in(_drawn(window))) >= 4
+
+        session = window.session
+        gaps = list(sheet_for(pair).drawable())[:2]
+        for dialog, some in (
+            (RestyleDialog(session, [pair], catalog=None, browse=None), 2),
+            (PortraitsDialog(session, [pair], catalog=None, browse=None), 1),
+            (FillGapsDialog(session, pair, gaps, catalog=None, browse=None), 2),
+            (UsePictureDialog(session, PNG, CHARACTER, preselect=pair.id), 3),
+        ):
+            assert len(_names_in(_drawn(dialog))) >= some, type(dialog).__name__
+            dialog.deleteLater()
+    finally:
+        _shut(app, window)

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.engine.lore_people import FoundPerson, FoundRules, LorePeople, Placement
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.sizing import enter_only_on_buttons, size_to_screen
 
 # What each choice says, by placement, in the order offered.
@@ -195,7 +196,7 @@ class LorePeopleDialog(QDialog):
                 words = f"{rule.title} ({_words(rule.words)} words"
                 words += ", always sent)" if rule.always_on else ")"
                 if story:
-                    box = QCheckBox(f"Move into the style notes: {words}")
+                    box = QCheckBox(f"Move into the style notes: {literal(words)}")
                     self._rules.append(box)
                     layout.addWidget(box)
                 else:

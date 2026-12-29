@@ -36,7 +36,7 @@ from sealedlore.engine.card_link import BOTH, CARD, PORTRAIT, STORY, Change, pic
 from sealedlore.gui import theme
 from sealedlore.gui.cast_board import Thumbs, shown_in
 from sealedlore.gui.picture_cache import FIT
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.sizing import GrowingText, size_to_screen
 from sealedlore.models.collection import PictureMark
 from sealedlore.storage.picture_store import PictureStore
@@ -347,13 +347,13 @@ class CardChangesDialog(QDialog):
         box.setObjectName("changeRow")
         grid = QGridLayout(box)
         grid.setContentsMargins(0, 0, 0, 0)
-        tick = QCheckBox(short(change.label, 100))
+        tick = QCheckBox(literal(short(change.label, 100)))
         # Both sides changed: the story's goes to the card ticked, the card's
         # comes in only when asked.
         tick.setChecked(section == STORY or change.side == CARD)
         if change.side == BOTH:
             tick.setToolTip("Changed on both sides: this side's replaces the other's")
-            tick.setText(f"{change.label} (changed on both sides)")
+            tick.setText(f"{literal(change.label)} (changed on both sides)")
         tick.toggled.connect(lambda _on: self._sync())
         self._ticks[section].append((tick, change))
         grid.addWidget(tick, 0, 0, 1, 2)

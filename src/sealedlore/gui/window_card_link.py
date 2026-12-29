@@ -25,6 +25,7 @@ from sealedlore.engine.card_link import changes, picture_mark
 from sealedlore.gui.card_changes import KEEP, SAVE, TAKE, VERSION, CardChangesDialog
 from sealedlore.gui.collection_picker import CollectionPicker
 from sealedlore.gui.lorebook_pick import LorebookPickDialog
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.save_characters import SaveCharactersDialog
 from sealedlore.gui.tavern_dialog import lore_brought, lore_left_out
 from sealedlore.ids import new_id
@@ -625,8 +626,10 @@ class CardLinkWindow:
         name, ok = QInputDialog.getText(
             self._dialog_parent(),
             "Save as a new version",
-            f"{character.name} as this story has them becomes a new version of {main.name}'s "
-            "card, kept beside it. What is this version called?",
+            literal(
+                f"{character.name} as this story has them becomes a new version of {main.name}'s "
+                "card, kept beside it. What is this version called?"
+            ),
             text=session.story.title,
         )
         if not ok or not name.strip():

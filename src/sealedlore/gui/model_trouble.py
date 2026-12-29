@@ -64,6 +64,7 @@ from sealedlore.engine.speed_test import SpeedResult, SpeedTarget
 from sealedlore.engine.tokens import TokenEstimator
 from sealedlore.gui.bad_hosts import bad_hosts
 from sealedlore.gui.model_hosts import hosts_catalog
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.sizing import adjustable_columns, size_to_screen
 from sealedlore.gui.speed_test import SpeedTests, speed_tests
 from sealedlore.messages import PromptMessage
@@ -666,7 +667,7 @@ class ModelTroubleDialog(QDialog):
                 if answered
                 else "No reply: " + (summary.errors[0] if summary.errors else "nothing came back")
             )
-            self.replies.addTab(view, self._reply_title(index, summary))
+            self.replies.addTab(view, literal(self._reply_title(index, summary)))
         self.verdict.setText(
             "Read them, then pick the one you like best. Reveal hosts shows which is which."
         )
@@ -678,7 +679,7 @@ class ModelTroubleDialog(QDialog):
     def reveal(self) -> None:
         self._revealed = True
         for index, summary in enumerate(self._reply_order):
-            self.replies.setTabText(index, self._reply_title(index, summary))
+            self.replies.setTabText(index, literal(self._reply_title(index, summary)))
         self._sync_actions()
 
     def selected(self) -> Candidate | None:
@@ -722,8 +723,10 @@ class ModelTroubleDialog(QDialog):
             reason, accepted = QInputDialog.getText(
                 self,
                 "Mark as bad",
-                f"Why is {chosen.host.name} bad for {self.current_role().model}? "
-                "(shown beside it in the route dialog)",
+                literal(
+                    f"Why is {chosen.host.name} bad for {self.current_role().model}? "
+                    "(shown beside it in the route dialog)"
+                ),
                 text=suggested or f"checked {date.today().isoformat()}",
             )
             if not accepted:

@@ -106,6 +106,7 @@ from sealedlore.gui.guides import (
 )
 from sealedlore.gui.placeholder_dialog import NO_GENDER, ConvertDialog
 from sealedlore.gui.placeholder_dialog import TITLE as CONVERT_TITLE
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.plot_bring import BringDialog, SourceChoice
 from sealedlore.gui.plot_editor_pages import (
     CharacterPage,
@@ -1428,7 +1429,7 @@ class PlotEditorWindow(QMainWindow):
         title, chosen = QInputDialog.getText(
             self,
             "Save as a new story",
-            f"The new story's title (“{story.title}” stays as it is):",
+            f"The new story's title (“{literal(story.title)}” stays as it is):",
             text=suggested,
         )
         if not chosen or not title.strip():

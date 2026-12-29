@@ -54,7 +54,7 @@ from sealedlore.gui.composer import (
 from sealedlore.gui.fields import line_edit, set_field_text
 from sealedlore.gui.model_picker import BrowseRoute, ModelField, Qualify, RouteEndpoint
 from sealedlore.gui.picture_style import PictureStyleField
-from sealedlore.gui.plain_text import plain_tip, short
+from sealedlore.gui.plain_text import literal, plain_tip, short
 from sealedlore.gui.saved_prompts import SavedPrompts, SavedPromptsButton, saved_prompts_row
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, size_to_screen
 from sealedlore.gui.start_presence import StartPresence
@@ -447,7 +447,7 @@ class SetupDialog(QDialog):
             config.model_profiles, config.providers, config.active_provider_name
         )
         for profile in profiles:
-            action = QAction(profile.name, menu)
+            action = QAction(literal(profile.name), menu)
             action.setToolTip(plain_tip(profile.problem or profile.about or "One of your profiles"))
             action.setEnabled(not profile.problem)
             action.triggered.connect(lambda _on=False, chosen=profile: self._use_profile(chosen))

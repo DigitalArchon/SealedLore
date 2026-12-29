@@ -63,6 +63,7 @@ from sealedlore.gui.character_roles import (
 )
 from sealedlore.gui.expression_set import SET_LABEL
 from sealedlore.gui.picture_cache import WITHIN
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.ref_images import cover, story_key
 from sealedlore.models.character import Character
 from sealedlore.models.scene import SceneState
@@ -530,12 +531,12 @@ class PersonCard(QFrame):
     def _menu(self, at: QPoint) -> None:
         menu = QMenu(self)
         for label, act in self.menu_actions():
-            menu.addAction(label).triggered.connect(act)
+            menu.addAction(literal(label)).triggered.connect(act)
         looks = self.look_actions()
         if looks:
             show_as = menu.addMenu(SHOW_AS)
             for words, shown, act in looks:
-                action = show_as.addAction(words)
+                action = show_as.addAction(literal(words))
                 action.setCheckable(True)
                 action.setChecked(shown)
                 action.triggered.connect(act)
@@ -777,7 +778,7 @@ class PeoplePage(QScrollArea):
             button.setPopupMode(QToolButton.InstantPopup)
             menu = QMenu(button)
             for words, to_cast in card_choices(name):
-                menu.addAction(words).triggered.connect(
+                menu.addAction(literal(words)).triggered.connect(
                     lambda _c=False, n=name, c=to_cast: self.card_requested.emit(n, c)
                 )
             button.setMenu(menu)

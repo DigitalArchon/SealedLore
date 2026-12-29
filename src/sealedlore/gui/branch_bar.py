@@ -16,7 +16,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QLabel, QMenu, QToolButton, QWidget
 
 from sealedlore.engine.branches import Branch
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.wrap_row import WrapRow
 
 
@@ -97,7 +97,7 @@ class BranchBar(QWidget):
         `pending`: a branch named before its first turn (the review's)."""
         self._branches = list(branches)
         current = next((b for b in branches if b.is_current), None)
-        self.button.setText(short(current.name) if current else "—")
+        self.button.setText(literal(short(current.name)) if current else "—")
         self.button.setEnabled(bool(branches))
         self.map_button.setEnabled(bool(branches))
         if pending:
@@ -109,7 +109,9 @@ class BranchBar(QWidget):
             self.hint.setText(f"{len(branches)} branches" if branches else "")
         self.menu.clear()
         for branch in branches:
-            action = self.menu.addAction(("   ↳ " * min(branch.depth, 1)) + branch_line(branch))
+            action = self.menu.addAction(
+                ("   ↳ " * min(branch.depth, 1)) + literal(branch_line(branch))
+            )
             action.setCheckable(True)
             action.setChecked(branch.is_current)
             action.setToolTip((openings or {}).get(branch.start_id, ""))

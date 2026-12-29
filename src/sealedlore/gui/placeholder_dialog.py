@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from sealedlore.engine.part_words import Proposal, placeholder_problems
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.sizing import GrowingText, enter_only_on_buttons, may_discard, size_to_screen
 from sealedlore.models.character import Character
 
@@ -56,7 +57,7 @@ class _Row(QFrame):
         self.setObjectName("placeholderRow")
         self.proposal = proposal
         self._characters = characters
-        self.take = QCheckBox(proposal.label)
+        self.take = QCheckBox(literal(proposal.label))
         self.take.setChecked(proposal.sure)
         was = QLabel(f"Now: “{proposal.before.strip()}”")
         was.setObjectName("hintLabel")

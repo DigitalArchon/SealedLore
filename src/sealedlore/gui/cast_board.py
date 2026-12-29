@@ -99,7 +99,7 @@ from sealedlore.engine.plot_md import PICTURE_SUFFIXES
 from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, PromptTexts
 from sealedlore.gui import text_size, theme
 from sealedlore.gui.picture_cache import COVER, PictureCache
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.ref_images import StoryPictures, fit
 from sealedlore.gui.sheet_labels import HEADING_AND_WORDING, ask_sheet_label
 from sealedlore.gui.wrap_row import WrapRow
@@ -1478,7 +1478,7 @@ class CastBoard(QWidget):
         tile = QSize(width, int(width * ASPECT))
         for card in self._cards:
             sheet = sheet_for(card, self._wanted.get(card.id))
-            name = QPushButton(f"{short(card.name)}    {self._stats(sheet)}")
+            name = QPushButton(f"{literal(short(card.name))}    {self._stats(sheet)}")
             name.setObjectName("boardRowTitle")
             name.setFlat(True)
             name.setCursor(Qt.PointingHandCursor)
@@ -1529,7 +1529,7 @@ class CastBoard(QWidget):
         self._asked_row.addWidget(label)
         for words, count in asked:
             chip = QToolButton()
-            chip.setText(words if count == 1 else f"{words}  ×{count}")
+            chip.setText(literal(words) if count == 1 else f"{literal(words)}  ×{count}")
             chip.setToolTip("A look the story found none of their pictures fitted")
             chip.setPopupMode(QToolButton.InstantPopup)
             menu = QMenu(chip)

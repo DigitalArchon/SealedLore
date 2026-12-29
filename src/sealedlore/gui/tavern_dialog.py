@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from sealedlore.gui.cast_board import Thumbs, shown_in
 from sealedlore.gui.lore_rules import LoreRulesChoice, settings_in_use
 from sealedlore.gui.picture_cache import FIT
-from sealedlore.gui.plain_text import short
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.sizing import GrowingText, size_to_screen
 from sealedlore.models.tavern import CardAsset
 from sealedlore.providers.card_links import LinkError, read_link
@@ -248,7 +248,7 @@ class CardImportDialog(QDialog):
         top.addLayout(heading, 1)
 
         self.as_character = QRadioButton(
-            f"One character, played by the storyteller: {short(card.name)}"
+            f"One character, played by the storyteller: {literal(short(card.name))}"
         )
         self.as_world = QRadioButton("A world, or a narrator for several people")
         self.as_world.setToolTip(

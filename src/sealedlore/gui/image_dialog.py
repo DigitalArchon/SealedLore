@@ -69,7 +69,7 @@ from sealedlore.gui.picture_style import (
     PictureStyleField,
 )
 from sealedlore.gui.picture_words import WORDS_ONLY
-from sealedlore.gui.plain_text import plain_tip
+from sealedlore.gui.plain_text import literal, plain_tip
 from sealedlore.gui.ref_images import (
     PICTURE_FILTER,
     THUMB,
@@ -676,7 +676,7 @@ class ImageDialog(QDialog):
                 continue
             use = choice.use
             label = use.owner_name + (f" — {use.caption}" if use.caption else "")
-            action = menu.addAction(label + ("  (in the scene)" if choice.present else ""))
+            action = menu.addAction(literal(label) + ("  (in the scene)" if choice.present else ""))
             action.triggered.connect(lambda _checked=False, u=use: self._add(u))
         # Any picture can be added, in a story as in a chat: one that belongs
         # to no card (a place, an object, a pose) had no way in. It was a

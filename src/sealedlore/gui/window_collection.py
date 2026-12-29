@@ -62,6 +62,7 @@ from sealedlore.gui.fill_gaps import ask_fill_gaps
 from sealedlore.gui.image_codec import encoded
 from sealedlore.gui.picture_choose import choose_character, given_words
 from sealedlore.gui.picture_labels import edit_labels
+from sealedlore.gui.plain_text import literal
 from sealedlore.gui.ref_images import PICTURE_FILTER, clean_incoming, image_of, store_reference
 from sealedlore.gui.window_saves import CHARACTERS
 from sealedlore.ids import new_id
@@ -861,8 +862,8 @@ class CollectionWindow:
         name, ok = QInputDialog.getText(
             self._dialog_parent(),
             "New version",
-            f"A whole copy of this card, kept with {main.name}'s main card, to change as you "
-            "like. What is this version called?",
+            f"A whole copy of this card, kept with {literal(main.name)}'s main card, to change as "
+            "you like. What is this version called?",
             text="Version " + str(len(collection.family_of(main, self._kept())) + 1),
         )
         if not ok or not name.strip():
@@ -1092,7 +1093,9 @@ class CollectionWindow:
         tag, ok = QInputDialog.getText(
             self._dialog_parent(),
             "Add a tag",
-            f"A tag for {len(mains)} characters ({self._names(mains)}) and their versions:",
+            literal(
+                f"A tag for {len(mains)} characters ({self._names(mains)}) and their versions:"
+            ),
         )
         tag = " ".join(tag.split())
         if not ok or not tag:
@@ -1535,8 +1538,8 @@ class CollectionWindow:
         address, ok = QInputDialog.getText(
             self._dialog_parent(),
             "Add a link",
-            f"The address of a file {card.name}'s card points to (https://…). It is kept as a "
-            "link and never fetched.",
+            f"The address of a file {literal(card.name)}'s card points to (https://…). It is kept "
+            "as a link and never fetched.",
         )
         address = address.strip()
         if not ok or not address:

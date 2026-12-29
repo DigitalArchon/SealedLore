@@ -111,7 +111,7 @@ from sealedlore.gui.new_story_guide import NewStoryGuide
 from sealedlore.gui.paste_start_dialog import PasteStartDialog
 from sealedlore.gui.people_page import PeoplePage, chat_view, people_view
 from sealedlore.gui.phone_status import PhoneStatusButton
-from sealedlore.gui.plain_text import plain_tip, short
+from sealedlore.gui.plain_text import literal, plain_tip, short
 from sealedlore.gui.plot_dialog import WRITE_LABEL
 from sealedlore.gui.plot_editor import PlotEditorWindow
 from sealedlore.gui.plot_panel import ClockDialog, PlotPanel
@@ -5650,7 +5650,7 @@ class MainWindow(
         self._refresh_route_button()
         private = self._private_model_text()
         if private is not None:
-            self.model_button.setText(private)
+            self.model_button.setText(literal(private))
             # Its level's words first, the three levels last (providers/privacy.py).
             lead = self._privacy_lead()
             levels = "\n\n" + PRIVACY_LEVELS if lead else ""
@@ -5683,7 +5683,8 @@ class MainWindow(
         # of the lore, says so, as a model field does; a chat's prompt is its own.
         tuned = bool(model) and not self.in_chat and sent_differently(model, "storyteller")
         mark = " · tuned" if tuned else ""
-        self.model_button.setText(f"{named}{f' · {short(endpoint)}' if endpoint else ''}{mark} ▾")
+        where = f" · {short(endpoint)}" if endpoint else ""
+        self.model_button.setText(f"{literal(named + where)}{mark} ▾")
         shown = model_label(model) if model else "none set"
         if self.session is None or self.in_chat:
             tip = f"Storyteller model: {shown}. Click to choose another."
@@ -5804,7 +5805,7 @@ class MainWindow(
                     else " It is the storyteller's route in every story following "
                     "Settings → Models."
                 )
-            self.route_button.setText(text)
+            self.route_button.setText(literal(text))
             self.route_button.setToolTip(tip)
             self.route_button.setEnabled(not self._busy)
 
