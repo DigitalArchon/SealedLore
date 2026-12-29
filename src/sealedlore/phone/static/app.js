@@ -991,15 +991,26 @@
 
   // A turn of this phone's that didn't go, put back in the box to send
   // again. One written in a private scene is that scene's text: held back,
-  // as its messages are, until its kind is acknowledged.
+  // as its messages are, until its kind is acknowledged. Something typed
+  // since stays, under it: nothing written is dropped.
   function showReturned() {
     const returned = S.returned;
     const text = $("turn");
     if (!returned || !text || hidden(returned.private)) return false;
-    if (!text.value.trim()) text.value = returned.text;
+    text.value = withReturned(text.value, returned.text);
     S.returned = null;
     syncSendButton();
     return true;
+  }
+
+  function withReturned(typed, returned) {
+    return typed.trim() ? returned + "\n\n" + typed : returned;
+  }
+
+  // What stays in the box once a turn has gone: whatever was typed while it
+  // was on its way (over Tor that is seconds), and nothing of the turn.
+  function leftAfter(now, sent) {
+    return now.startsWith(sent) ? now.slice(sent.length).trimStart() : now;
   }
 
   function syncSendButton() {
@@ -1129,8 +1140,8 @@
       await act("/api/stop", {});
       return;
     }
-    const text = $("turn");
-    const words = text.value.trim();
+    const typed = $("turn").value;
+    const words = typed.trim();
     if (!words || !S.composer) return;
     const c = S.composer;
     const body = { text: words, speaker: c.chat ? c.speaker : S.choices.speaker };
@@ -1147,7 +1158,9 @@
     try {
       const answer = await act("/api/turn", body);
       if (answer.status === 202) {
-        text.value = "";
+        // The box as it is now: the form may have been built again meanwhile.
+        const box = $("turn");
+        if (box) box.value = leftAfter(box.value, typed);
         if (answer.data.queued) toast("Your turn goes once the desktop finishes reading the passage.");
       } else {
         toast(messageOf(answer), true);
