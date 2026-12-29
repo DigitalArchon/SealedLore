@@ -42,6 +42,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -52,7 +53,7 @@ import httpx
 
 from sealedlore.models.config import is_local_host, is_loopback_host
 from sealedlore.no_telemetry import strip_fingerprints
-from sealedlore.providers.base import ProviderError
+from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.storage.atomic import outside_json
 from sealedlore.threads import BackgroundThread
 
@@ -141,6 +142,49 @@ def shut_when(
         yield {"trace": trace}
     finally:
         over.set()
+
+
+@contextmanager
+def within(
+    seconds: float,
+    stopped: Callable[[], bool] | None = None,
+    *,
+    trace: Callable[[str, dict[str, Any]], None] | None = None,
+) -> Iterator[dict[str, Any]]:
+    """The extensions for one request held to `seconds` in all, its body
+    included, and ended by a Stop (`stopped`), however its server answers. A
+    client's own timeout is for each read of it, so a reply sent a little at
+    a time was read for as long as the other end cared to send it. Past the
+    time, an `httpx.ReadTimeout`, as for a read that timed out; on a Stop,
+    StreamCancelled. `trace`: the caller's own, called beside this one's.
+    Only the request goes in the block: a reply read in it is whole when it
+    is left (one shut down partway can read as having ended)."""
+    ends = time.monotonic() + seconds
+
+    def over() -> bool:
+        return time.monotonic() >= ends or (stopped is not None and stopped())
+
+    def said(exc: httpx.HTTPError | None) -> None:
+        if stopped is not None and stopped():
+            raise StreamCancelled() from exc
+        if time.monotonic() >= ends:
+            raise httpx.ReadTimeout(f"no whole answer within {seconds:.3g} seconds") from exc
+
+    try:
+        with shut_when(over, even_begun=True) as extensions:
+            if trace is not None:
+                shut = extensions["trace"]
+
+                def both(event_name: str, info: dict[str, Any]) -> None:
+                    trace(event_name, info)
+                    shut(event_name, info)
+
+                extensions = {"trace": both}
+            yield extensions
+    except httpx.HTTPError as exc:
+        said(exc)
+        raise
+    said(None)
 
 
 def is_local(url: str) -> bool:

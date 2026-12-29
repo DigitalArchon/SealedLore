@@ -119,7 +119,7 @@ from sealedlore.providers.chutes_e2ee import (
     seal_request,
 )
 from sealedlore.providers.dcap import since_boot
-from sealedlore.providers.http import REPLY_MAX_BYTES, make_client
+from sealedlore.providers.http import REPLY_MAX_BYTES, make_client, within
 from sealedlore.providers.privacy import CHUTES
 from sealedlore.providers.streaming import (
     StreamingHttpProvider,
@@ -522,8 +522,9 @@ class ChutesE2EEProvider(StreamingHttpProvider):
         **kwargs: Any,
     ) -> tuple[int, httpx.Headers, bytes]:
         """One request: its status, headers and body (a refusal's to 64 KB, any
-        other to REPLY_MAX_BYTES). The key goes only to api.chutes.ai; no
-        redirect is followed, nor read as anything but a refusal."""
+        other to REPLY_MAX_BYTES), all of it within `timeout`. The key goes
+        only to api.chutes.ai; no redirect is followed, nor read as anything
+        but a refusal."""
         headers = dict(kwargs.pop("headers", None) or {})
         if keyed:
             key = self._key()
@@ -531,14 +532,17 @@ class ChutesE2EEProvider(StreamingHttpProvider):
                 raise ProviderError(f"refusing to send the Chutes key to {shown(url)}")
             headers["Authorization"] = f"Bearer {key}"
         try:
-            with client.stream(
-                method,
-                url,
-                headers=headers,
-                timeout=timeout,
-                extensions={"trace": self._trace},
-                **kwargs,
-            ) as response:
+            with (
+                within(timeout, self._was_cancelled, trace=self._trace) as extensions,
+                client.stream(
+                    method,
+                    url,
+                    headers=headers,
+                    timeout=timeout,
+                    extensions=extensions,
+                    **kwargs,
+                ) as response,
+            ):
                 if 300 <= response.status_code < 400:
                     raise self._redirected(url, response)
                 if response.status_code >= 400:

@@ -13,8 +13,18 @@ from pathlib import Path
 import pytest
 
 from sealedlore import threads
-from sealedlore.providers.base import StreamCancelled
-from sealedlore.providers.tee import REATTEST_SECONDS, TeeClient
+from sealedlore.models.config import ProviderConfig
+from sealedlore.providers import tee as tee_module
+from sealedlore.providers.base import ProviderError, StreamCancelled
+from sealedlore.providers.chutes_provider import ChutesE2EEProvider
+from sealedlore.providers.http import make_client
+from sealedlore.providers.tee import (
+    REATTEST_SECONDS,
+    TIMED_OUT,
+    TeeClient,
+    TeeRefused,
+    unreached,
+)
 from tests.test_private import build, enter
 
 # --- servers on this computer ---------------------------------------------------------
@@ -187,3 +197,124 @@ def test_an_attestation_stopped_by_whatever_that_raised_is_a_stop(tmp_path: Path
     with pytest.raises(StreamCancelled):
         session._attest_again(tee)
     assert session.tee_block is None and session.take_reattestation() is None
+
+
+# --- N9: an attestation's time holds however an answer is sent -------------------------
+
+DRIP = 0.05
+
+
+def drips(servers: list) -> str:
+    servers.append(Raw(DRIP))
+    return servers[-1].url
+
+
+def seconds(work: Callable[[], object]) -> tuple[float, BaseException | None]:
+    """How long `work` took, and what it raised."""
+    began = time.monotonic()
+    try:
+        work()
+    except Exception as exc:  # noqa: BLE001 - looked at by the test
+        return time.monotonic() - began, exc
+    return time.monotonic() - began, None
+
+
+def test_an_attestation_whose_answer_drips_is_over_at_its_limit(servers, monkeypatch):
+    """The limit was each read's, so an answer sent a little at a time kept the
+    window "checking…" for as long as it lasted."""
+    monkeypatch.setattr(tee_module, "ATTEMPT_SECONDS", 1.0)
+    tee = TeeClient(drips(servers), "k", "TEE/x")
+    took, exc = seconds(tee.attest)
+    assert took < 4
+    assert isinstance(exc, TeeRefused) and unreached(exc) == TIMED_OUT, exc
+    assert tee.due()
+    tee.close()
+
+
+@pytest.mark.parametrize("whose", ["Intel", "NVIDIA", "NVIDIA's keys"])
+def test_intels_and_nvidias_answers_are_held_to_it_too(servers, monkeypatch, whose: str):
+    """Their fetches cut short by the limit read as a service out of reach,
+    which makes an attestation partial: out of time, it isn't one at all."""
+    url = drips(servers)
+    monkeypatch.setattr(tee_module, "ATTEMPT_SECONDS", 0.6)
+
+    def fetches(*args, **_kwargs):
+        args[-1].get(url, timeout=30)
+
+    if whose == "NVIDIA's keys":
+        monkeypatch.setattr(TeeClient, "_nras_answer", lambda self, payload: {})
+    monkeypatch.setattr(tee_module, "NRAS_URL", url)
+    tee = TeeClient(url, "k", "TEE/x", intel=fetches, nvidia=fetches)
+    check = tee_module._Checks("")
+    gpus = {"evidence_list": ["evidence"]}
+
+    def attesting() -> None:
+        if whose == "Intel":
+            tee._check_quote(b"", check)
+        else:
+            tee._check_gpus(gpus, "n", check, "")
+
+    with tee.attempt(time.monotonic() + 0.6):
+        took, exc = seconds(attesting)
+    assert took < 4
+    assert isinstance(exc, ProviderError) and check.shortfalls == []
+    # And a Stop reaches them.
+    stop = threading.Event()
+    tee.stopped = stop.is_set
+    with tee.attempt(time.monotonic() + 60):
+        threading.Timer(0.3, stop.set).start()
+        took, exc = seconds(attesting)
+    assert took < 3 and isinstance(exc, StreamCancelled)
+    tee.close()
+
+
+def test_a_replys_record_that_drips_is_given_up(servers, monkeypatch):
+    """Looked up after each reply, on the reply's own thread."""
+    monkeypatch.setattr(tee_module, "TIMEOUT_SECONDS", 0.6)
+    monkeypatch.setattr(tee_module, "SESSION_RECORDS", drips(servers) + "/")
+    tee = TeeClient(servers[-1].url, "k", "TEE/m")
+    tee._base = tee.base_url
+    tee.signers = frozenset({"0x1"})
+    took, exc = seconds(lambda: tee.check("r", receipt_id="r"))
+    assert took < 4 and isinstance(exc, ProviderError)
+    session = "a" * 64
+    receipt = {"event_log": [{"type": "upstream.verified", "session_id": session}]}
+    took, _exc = seconds(lambda: tee.served_by(receipt))
+    assert took < 4
+    monkeypatch.setattr(tee_module, "TIMEOUT_SECONDS", 60.0)
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+    began = time.monotonic()
+    assert "stopped" in tee.served_by(receipt, stop=stop).note
+    assert time.monotonic() - began < 3
+    tee.close()
+
+
+def test_a_record_asked_for_after_a_stop_is_waited_for_a_moment(servers):
+    servers.append(Raw())
+    tee = TeeClient(servers[-1].url, "k", "TEE/m")
+    tee._base = tee.base_url
+    tee.signers = frozenset({"0x1"})
+    stop = threading.Event()
+    stop.set()
+    took, exc = seconds(lambda: tee.check("r", receipt_id="r", stop=stop))
+    assert took < 8 and isinstance(exc, ProviderError)
+    tee.close()
+
+
+def test_what_chutes_answers_is_held_to_its_limit(servers):
+    """Its lists, its instances and their evidence: each request's timeout was
+    each read's alone."""
+    chutes = ChutesE2EEProvider(
+        ProviderConfig(name="Chutes", base_url="https://llm.chutes.ai/v1", api_key="k")
+    )
+    url = drips(servers)
+    with make_client(url) as client:
+        took, exc = seconds(lambda: chutes._request(client, "GET", url, timeout=0.6))
+    assert took < 4 and isinstance(exc, ProviderError)
+    # A Stop still reaches it.
+    with make_client(url) as client:
+        threading.Timer(0.3, chutes.cancel).start()
+        took, exc = seconds(lambda: chutes._request(client, "GET", url, timeout=60))
+    assert took < 3 and isinstance(exc, StreamCancelled)
+    chutes.close()

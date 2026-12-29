@@ -1853,7 +1853,7 @@ def test_an_attestation_never_names_a_route_and_a_signature_lookup_does():
 def test_a_provider_that_cant_be_named_leaves_the_mark_as_it_is(monkeypatch):
     client = receipt_client(aci="bound")
 
-    def broken(receipt):
+    def broken(receipt, **_kwargs):
         raise RecursionError("deep")
 
     monkeypatch.setattr(client, "served_by", broken)

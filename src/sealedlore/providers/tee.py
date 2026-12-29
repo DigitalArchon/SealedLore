@@ -78,7 +78,7 @@ from sealedlore.models.private import Attestation, TeeUpstream
 from sealedlore.providers import dcap, nras
 from sealedlore.providers.base import ProviderError, StreamCancelled, checked_key, relay_said
 from sealedlore.providers.ethsig import keccak256, recover_personal
-from sealedlore.providers.http import make_client, reply_json, shut_when
+from sealedlore.providers.http import make_client, reply_json, within
 from sealedlore.storage.atomic import outside_json
 from sealedlore.threads import Stopped, thread_pool
 
@@ -100,6 +100,9 @@ ATTEMPT_SECONDS = 180.0
 # example waits up to about 20 seconds).
 RECEIPT_WAIT_SECONDS = 20.0
 RECEIPT_RETRY_SECONDS = 2.0
+# And one asked for once Stop is pressed: what is ready comes in a fraction of
+# a second, and a Stop gives control back within a few.
+STOPPED_RECORD_SECONDS = 3.0
 # A receipt is this request's only if the gateway served it between the
 # request being sent and now: the response hash alone ties a receipt to a
 # stream, and a relay could hand back an earlier signed stream with its
@@ -441,19 +444,28 @@ def upstream_words(upstream: TeeUpstream) -> str:
     )
 
 
-def _session_record(client: httpx.Client, session_id: str) -> _Record:
+def _session_record(
+    client: httpx.Client, session_id: str, stopped: Callable[[], bool] | None = None
+) -> _Record:
     """RedPill's record of one session, read once a process: from
-    api.redpill.ai, no key, at most SESSION_RECORD_MAX_BYTES, and only if its
-    sha256 is the id the receipt named. Raises ProviderError, in words a
-    tooltip can carry, for what kept it from being read."""
+    api.redpill.ai, no key, at most SESSION_RECORD_MAX_BYTES within
+    TIMEOUT_SECONDS, and only if its sha256 is the id the receipt named.
+    Raises ProviderError, in words a tooltip can carry, for what kept it from
+    being read, a Stop (`stopped`) included."""
     with _records_lock:
         if session_id in _records:
             return _records[session_id]
     body = bytearray()
     try:
-        with client.stream(
-            "GET", SESSION_RECORDS + session_id, timeout=TIMEOUT_SECONDS
-        ) as response:
+        with (
+            within(TIMEOUT_SECONDS, stopped) as extensions,
+            client.stream(
+                "GET",
+                SESSION_RECORDS + session_id,
+                timeout=TIMEOUT_SECONDS,
+                extensions=extensions,
+            ) as response,
+        ):
             if response.status_code != 200:
                 raise ProviderError(f"api.redpill.ai answered HTTP {response.status_code}")
             length = response.headers.get("content-length", "")
@@ -465,6 +477,8 @@ def _session_record(client: httpx.Client, session_id: str) -> _Record:
                 body += chunk
                 if len(body) > SESSION_RECORD_MAX_BYTES:
                     raise ProviderError("its record is more than is read for one reply")
+    except StreamCancelled as exc:
+        raise ProviderError("stopped before RedPill's record was read") from exc
     except httpx.HTTPError as exc:
         raise ProviderError(f"api.redpill.ai couldn't be reached ({type(exc).__name__})") from exc
     try:
@@ -690,6 +704,21 @@ class _Gateway:
     check: _Checks
 
 
+class _HeldClient:
+    """The client as Intel's and NVIDIA's own checks (dcap.py, nras.py) are
+    handed it: each fetch of theirs is held whole to TIMEOUT_SECONDS or what is
+    left of the attestation's time, and ended by its Stop. They limit each read
+    of a reply, which one sent a little at a time never runs out of."""
+
+    def __init__(self, tee: TeeClient) -> None:
+        self._tee = tee
+
+    def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        tee = self._tee
+        with within(tee._left(), tee.stopped) as extensions:
+            return tee._client.get(url, extensions=extensions, **kwargs)
+
+
 class TeeClient:
     def __init__(
         self,
@@ -793,10 +822,13 @@ class TeeClient:
         timeout: float | None = None,
         stopped: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """`path`'s JSON from the first address that has it. `stopped` (or,
-        in an attestation, `self.stopped`) shuts the request's socket down the
-        moment it says so: StreamCancelled. (Said before the request, it is
-        made all the same: a reply's record that is ready is still read.)"""
+        """`path`'s JSON from the first address that has it, its whole answer
+        within `timeout` (TIMEOUT_SECONDS, and in an attestation what is left
+        of its time). `stopped` (or, in an attestation, `self.stopped`) shuts
+        the request's socket down the moment it says so: StreamCancelled.
+        (Said before the request, a reply's record is asked for all the same,
+        for a moment (STOPPED_RECORD_SECONDS): one that is ready is still
+        read.)"""
         stopped = stopped or self.stopped
         headers = (
             {"Authorization": f"Bearer {checked_key(self.api_key, 'nano-gpt')}"}
@@ -809,25 +841,24 @@ class TeeClient:
         last: str = ""
         last_status: int | None = None
         timed_out = False
+        wanted = TIMEOUT_SECONDS if timeout is None else timeout
         for base in [self._base] if self._base else _bases(self.base_url):
+            limit = wanted
             if self._deadline is not None:
                 # Of an attestation: each address waits only for what is left.
-                timeout = self._left(TIMEOUT_SECONDS if timeout is None else timeout)
+                limit = self._left(wanted)
+            elif stopped is not None and stopped():
+                stopped, limit = None, min(wanted, STOPPED_RECORD_SECONDS)
             try:
-                # One of an attestation is never made after a Stop: only a
-                # reply's record is, which costs a moment.
-                attesting = self._deadline is not None
-                with shut_when(stopped, even_begun=attesting) as extensions:
+                with within(limit, stopped) as extensions:
                     response = self._client.get(
                         f"{base}{path}",
                         params=params,
                         headers=headers,
                         extensions=extensions,
-                        **({"timeout": timeout} if timeout is not None else {}),
+                        timeout=limit,
                     )
             except httpx.HTTPError as exc:
-                if stopped is not None and stopped():
-                    raise StreamCancelled() from exc
                 last, last_status = str(exc), None
                 timed_out = timed_out or isinstance(exc, httpx.TimeoutException)
                 continue
@@ -1403,7 +1434,7 @@ class TeeClient:
         once the attempt's time is up (`_left`). (DA Toolkit's.)"""
         self._left()
         try:
-            intel = self._intel(raw, self._client)
+            intel = self._intel(raw, _HeldClient(self))
         except dcap.DcapError as exc:
             raise TeeRefused(
                 f"{self.model}'s Intel TDX quote failed verification: {relay_said(str(exc), 300)}"
@@ -1414,6 +1445,9 @@ class TeeClient:
             raise TeeRefused(
                 f"{self.model}'s Intel TDX quote couldn't be read ({type(exc).__name__})"
             ) from exc
+        # Out of time meanwhile: a fetch it cut short reads as Intel's service
+        # out of reach, which would only make the attestation partial.
+        self._left()
         check.note(*intel.notes)
         check.tcb(intel.status)
         if not intel.collateral:
@@ -1432,13 +1466,15 @@ class TeeClient:
             check.note("no GPU evidence was offered")
             return
         answer = self._nras_answer(payload)
+        self._left()  # as after Intel's: out of time isn't out of reach
         if answer is None:
             check.fall_short(GPUS_UNVERIFIED)
             check.note("NVIDIA's attestation service couldn't be reached")
             return
         try:
-            gpus = self._nvidia(answer, nonce, self._client)
+            gpus = self._nvidia(answer, nonce, _HeldClient(self))
         except nras.KeysUnavailable as exc:
+            self._left()
             # Only NVIDIA's signature is unchecked: nras held everything else
             # to our nonce, its issuer, its time and each GPU's results first,
             # and refused (NrasError) a verdict that says no or was made for
@@ -1467,7 +1503,11 @@ class TeeClient:
         reached. HTTP 4xx is NVIDIA refusing the evidence: that refuses. (It used
         to read "rejected" for an outage too.)"""
         try:
-            response = self._client.post(NRAS_URL, json=payload, timeout=self._left())
+            left = self._left()
+            with within(left, self.stopped) as extensions:
+                response = self._client.post(
+                    NRAS_URL, json=payload, timeout=left, extensions=extensions
+                )
         except httpx.HTTPError:
             return None
         if response.status_code >= 500:
@@ -1588,13 +1628,15 @@ class TeeClient:
                 mark, TeeUpstream(note="its receipt wasn't read under the attested keys")
             )
         try:
-            return ReplyCheck(mark, self.served_by(receipt))
+            return ReplyCheck(mark, self.served_by(receipt, stop=stop))
         except Exception as exc:  # noqa: BLE001 - whatever kept it from being named, the mark stands
             return ReplyCheck(
                 mark, TeeUpstream(note=f"RedPill's record couldn't be read ({type(exc).__name__})")
             )
 
-    def served_by(self, receipt: dict[str, Any]) -> TeeUpstream:
+    def served_by(
+        self, receipt: dict[str, Any], *, stop: threading.Event | None = None
+    ) -> TeeUpstream:
         """Who ran the model of a reply whose receipt held (`check`), by
         RedPill's public record of its gateway's session with that machine:
         named by the receipt, fetched once a session (`_session_record`).
@@ -1622,7 +1664,9 @@ class TeeClient:
         if not (isinstance(session, str) and re.fullmatch(r"[0-9a-f]{64}", session)):
             return TeeUpstream(model=model, note="its receipt names no session")
         try:
-            record = _session_record(self._client, session)
+            record = _session_record(
+                self._client, session, stop.is_set if stop is not None else None
+            )
         except ProviderError as exc:
             return TeeUpstream(model=model, note=str(exc))
         served = receipt.get("served_at")
