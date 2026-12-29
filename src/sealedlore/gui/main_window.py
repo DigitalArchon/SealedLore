@@ -232,7 +232,6 @@ from sealedlore.storage.archive import (
 )
 from sealedlore.storage.atomic import save_problem
 from sealedlore.storage.collection_backup import BACKUP_SUFFIX, is_backup
-from sealedlore.storage.first_turn import first_turn, keep_first_turn
 from sealedlore.storage.formats import NewerStory
 from sealedlore.storage.images import is_video_file, reference_files, without_videos
 from sealedlore.storage.paths import data_home, hidden_by_store_python, samples_dir, story_dir
@@ -1271,7 +1270,7 @@ class MainWindow(
         turn, which waits to be sent (storage/first_turn.py)."""
         text, ooc = self._drafts.get(story_id, ("", None)) if story_id else ("", None)
         if story_id and not text and self.session is not None and not self.session.nodes:
-            text = first_turn(story_id, self.root)
+            text = self.session.bundle.first_turn
         self.composer.set_draft(text, ooc)
         self._draft_of = story_id
 
@@ -5141,13 +5140,8 @@ class MainWindow(
         if not accepted or made is None or sorting is None:
             return
         bundle = bundle_from_scenario(made.scenario)
-
-        def also() -> None:
-            sorting.log(bundle.story.id, root=self.root)
-            if made.opening_turn:
-                keep_first_turn(bundle.story.id, made.opening_turn, self.root)
-
-        if not self._save_new(bundle, also):
+        bundle.first_turn = made.opening_turn
+        if not self._save_new(bundle, lambda: sorting.log(bundle.story.id, root=self.root)):
             return
         self.stories.refresh(selected_id=bundle.story.id)
         self.open_story(bundle.story.id)

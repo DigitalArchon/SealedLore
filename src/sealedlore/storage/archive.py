@@ -44,6 +44,7 @@ from sealedlore.storage.atomic import (
     utf8,
     whole_characters,
 )
+from sealedlore.storage.first_turn import waits
 from sealedlore.storage.formats import STORY_FORMAT
 from sealedlore.storage.image_meta import stripped_or_same
 from sealedlore.storage.images import IMAGES_FILE, RECORD_FILES, VIDEOS_FILE, is_story_file
@@ -108,6 +109,8 @@ def _story_parts(bundle: StoryBundle, exported_at: str) -> dict[str, Any]:
         "asides": [aside.model_dump() for aside in bundle.asides],
         "reviews": [record.model_dump() for record in bundle.reviews],
         "memories": [memory.model_dump() for memory in bundle.memories],
+        # The author's own opening turn, of a story that waits for it.
+        **({"first_turn": bundle.first_turn} if bundle.first_turn and waits(bundle.nodes) else {}),
     }
 
 
@@ -315,6 +318,9 @@ def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, lis
             for error in exc.errors()[:3]
         )
         raise ArchiveError(f"{name} has invalid content — {problems}") from exc
+    waiting = data.get("first_turn")
+    if isinstance(waiting, str) and waits(bundle.nodes):
+        bundle.first_turn = waiting
     # Mended here as well as when a story is opened: a memory-only chat goes
     # from its backup straight into the window.
     mend_messages(bundle.nodes, bundle.notices)

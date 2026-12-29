@@ -56,6 +56,7 @@ from sealedlore.storage.atomic import (
     save_problem,
     sweep_temps,
 )
+from sealedlore.storage.first_turn import first_turn, forget_first_turn, keep_first_turn, waits
 from sealedlore.storage.formats import (
     CONFIG_FORMAT,
     STORY_FORMAT,
@@ -97,6 +98,9 @@ class StoryBundle(BaseModel):
     reviews: list[ReviewRecord] = Field(default_factory=list)
     # What characters played by their own model remember (models/memory.py).
     memories: list[Recollection] = Field(default_factory=list)
+    # The author's opening turn, waiting to be sent (storage/first_turn.py);
+    # emptied by the first save of a story that has been answered.
+    first_turn: str = Field(default="", exclude=True)
     # Image files to write with the bundle (a path relative to the story
     # folder, to its bytes): the pictures an imported archive or scenario, or
     # a restart, brings with it. Written by `save_story_bundle`, then cleared.
@@ -947,6 +951,11 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     write_record(directory / "supporting.json", bundle.supporting.model_dump())
     write_records(directory / "lore.json", bundle.lore)
     write_records(directory / "nodes.json", bundle.nodes, keep_backup=True)
+    if not waits(bundle.nodes):
+        bundle.first_turn = ""
+        forget_first_turn(story_id, root)
+    elif bundle.first_turn:
+        keep_first_turn(story_id, bundle.first_turn, root)
     write_records(directory / "summaries.json", bundle.summaries)
     # Machine data nobody reads by hand, and the story's biggest file (14 MB
     # indented for 500 vectors, 11 compact): written compact. Either reads.
@@ -1052,6 +1061,7 @@ def load_story_bundle(
         memories=[
             Recollection.model_validate(m) for m in read_json(directory / "memories.json", [])
         ],
+        first_turn=first_turn(story_id, root) if waits(nodes) else "",
     )
 
 

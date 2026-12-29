@@ -13,12 +13,15 @@ from sealedlore.engine.plot_md import PLOT_FILE_MOST
 from sealedlore.engine.session import StorySession
 from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.lore import LoreEntry
+from sealedlore.models.node import Node
 from sealedlore.models.story import Story
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import disk, keychain
+from sealedlore.storage.first_turn import first_turn
 from sealedlore.storage.paths import story_dir
 from sealedlore.storage.repository import (
     StoryBundle,
+    copy_story,
     delete_story,
     load_config,
     load_story_bundle,
@@ -490,3 +493,50 @@ def test_a_branch_begun_with_the_same_words_can_be_undone_too(tmp_path: Path):
     assert [entry.location for entry in session.scene_log_on_path()] == [CELLAR]
     assert session.undo_scene_update()
     assert session.story.scene.location == CELLAR and session.scene_log_on_path() == []
+
+
+# --- 10: the opening turn that waits to be sent ------------------------------------------------
+
+
+def waiting_story(root: Path) -> StoryBundle:
+    bundle = StoryBundle(story=Story(title="My own"))
+    bundle.story.defaults.main_model = "m-story"
+    bundle.first_turn = "I knock."
+    save_story_bundle(bundle, root=root)
+    return load_story_bundle(bundle.story.id, root=root)
+
+
+def test_a_copy_of_a_story_not_begun_has_its_opening_turn(tmp_path: Path):
+    bundle = waiting_story(tmp_path)
+    copy = copy_story(bundle.story.id, title="Copy", root=tmp_path)
+    assert first_turn(copy.story.id, tmp_path) == "I knock."
+
+
+def test_a_backup_of_a_story_not_begun_has_its_opening_turn(tmp_path: Path):
+    from sealedlore.storage.archive import import_archive, write_archive
+
+    bundle = waiting_story(tmp_path)
+    path = tmp_path / "b.json"
+    write_archive(path, bundle, [])
+    assert "I knock." in path.read_text(encoding="utf-8")
+    other = tmp_path / "other"
+    restored = import_archive(path, root=other)
+    assert first_turn(restored.story.id, other) == "I knock."
+    # Never in what is made to be shared.
+    assert b"I knock." not in scenario_bytes(scenario_from_bundle(bundle))
+
+
+def test_an_opening_turn_is_gone_once_it_has_been_answered_and_not_before(tmp_path: Path):
+    bundle = waiting_story(tmp_path)
+    story_id = bundle.story.id
+    turn = Node(id="u1", kind="user", speaker_id="ada", content="I knock, twice.")
+    bundle.nodes.append(turn)
+    bundle.story.active_leaf_id = "u1"
+    save_story_bundle(bundle, root=tmp_path)  # sent, and no answer yet
+    assert first_turn(story_id, tmp_path) == "I knock."
+    answer = Node(id="a1", kind="assistant", speaker_id="", parent_id="u1", content="Nobody.")
+    bundle.nodes.append(answer)
+    bundle.story.active_leaf_id = "a1"
+    save_story_bundle(bundle, root=tmp_path)
+    assert first_turn(story_id, tmp_path) == ""
+    assert not (story_dir(story_id, tmp_path) / "first_turn.json").exists()

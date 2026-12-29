@@ -20,12 +20,15 @@ from sealedlore.gui import window_saves
 from sealedlore.gui.main_window import MainWindow
 from sealedlore.gui.plot_editor import PlotEditorWindow
 from sealedlore.providers import images as images_module
+from sealedlore.providers.base import ProviderError
+from sealedlore.storage.first_turn import first_turn
 from sealedlore.storage.images import load_generated_images
 from sealedlore.storage.repository import CONFIG_LOCK, load_config, read_api_log
 from tests.test_chat_gui import app, wait_for  # noqa: F401 - app is a fixture
 from tests.test_images_gui import duellist_request, failed_widgets
 from tests.test_images_gui import window as story_window  # noqa: F401 - a fixture
 from tests.test_review_3_6_network import LINKS, Service
+from tests.test_review_3_6_plots_gui import starting_from_text
 from tests.test_review_3_6_storage_gui import disk_  # noqa: F401 - a fixture
 
 # --- 5: the settings, while another thread is saving them ---------------------------------
@@ -151,3 +154,31 @@ def test_a_plot_the_editor_couldnt_open_again_is_never_written_over_one_it_can(
     editor._set_modified(False)
     editor.close()
     again.close()
+
+
+# --- 10: the opening turn, sent ------------------------------------------------------------------
+
+
+def test_an_opening_turn_that_was_sent_never_comes_back(app, tmp_path, monkeypatch):  # noqa: F811
+    window = MainWindow(root=tmp_path, use_mock=True)
+    turn = starting_from_text(app, monkeypatch, window)
+    story_id = window.session.story.id
+    # No answer: it is still there, whatever becomes of the box.
+    window._current_provider().error = ProviderError("the endpoint is down")
+    monkeypatch.setattr(QMessageBox, "critical", lambda *_a, **_k: None)
+    window.send_turn()
+    wait_for(app, lambda: not window._busy)
+    assert window.session.nodes == [] and window.composer.draft()[0] == turn
+    assert first_turn(story_id, tmp_path) == turn
+    window._current_provider().error = None
+    window.composer.set_draft("I say something else.", None)
+    window.send_turn()
+    wait_for(app, lambda: not window._busy)
+    assert window.session.nodes[0].content == "I say something else."
+    window.session.delete_from(window.session.nodes[0].id)
+    window.close()
+
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.open_story(story_id)
+    assert window.session.nodes == [] and window.composer.draft()[0] == ""
+    window.close()

@@ -13,8 +13,8 @@ import threading
 import time
 import traceback
 import weakref
-from copy import deepcopy
 from collections.abc import Callable, Collection, Generator, Iterator, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -5980,7 +5980,9 @@ class StorySession(
         if self.memory_only:
             return True
         try:
-            save_story_bundle(self.bundle_to_save(), root=self.root)
+            saved = self.bundle_to_save()
+            save_story_bundle(saved, root=self.root)
+            self.bundle.first_turn = saved.first_turn
         except (OSError, ValueError, RecursionError) as exc:
             if self.on_saving is None:
                 raise
