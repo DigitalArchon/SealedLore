@@ -193,3 +193,38 @@ def test_the_drafter_is_told_it_may_set_entries_aside_and_whom_the_author_plays(
     request = authoring.build_generation_messages("A liner in 1926.", characters=[marta])
     text = request[1].parts[0].text
     assert '"lorebook_set_aside"' in text and '"play_as"\nis whoever the premise says' in text
+
+
+def test_a_big_lorebook_is_put_into_a_draft_at_once():
+    """Every drafted entry is held against every entry of the lorebook, on the
+    window's thread: letter by letter, 320 entries took most of a minute."""
+    import random
+    import time
+
+    at = random.Random(4)
+    # Words as a language uses them: a few all the time, most seldom.
+    often = [1 / (rank + 1) for rank in range(3000)]
+
+    def prose() -> str:
+        return " ".join(f"word{n}" for n in at.choices(range(3000), often, k=250))
+
+    texts = [prose() for _ in range(320)]
+    marta = card("Marta", [entry(f"Theirs {n}", text) for n, text in enumerate(texts)])
+    own = [LoreEntry(title=f"Own {n}", content=prose()) for n in range(19)]
+    # One copied but for a word in ten.
+    words = [("other" if n % 10 == 0 else word) for n, word in enumerate(texts[200].split())]
+    copied = LoreEntry(title="The copy", content=" ".join(words))
+    began = time.perf_counter()
+    scenario, warnings, _brought = drafted(marta, lore=[*own, copied], cast=("Marta",))
+    assert time.perf_counter() - began < 5
+    assert [e.title for e in scenario.lore if not e.came_from] == [e.title for e in own]
+    assert len(warnings) == 1 and "says the same in “Theirs 200”" in warnings[0]
+
+
+def test_a_copy_is_told_in_a_script_without_spaces():
+    theirs = "塩の鐘は一日に二度鳴る。誰かが死んだときは三度鳴る。"
+    marta = card("Marta", [entry("The salt bell", theirs)])
+    copied = LoreEntry(title="The bell", content=theirs.replace("三度", "四度"))
+    own = LoreEntry(title="The gate", content="門は日暮れに閉まり、朝まで誰も通れない。")
+    scenario, _warnings, _brought = drafted(marta, lore=[copied, own], cast=("Marta",))
+    assert [e.title for e in scenario.lore] == ["The gate", "The salt bell"]

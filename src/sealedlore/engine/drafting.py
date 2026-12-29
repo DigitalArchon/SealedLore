@@ -9,6 +9,7 @@ other.
 from __future__ import annotations
 
 import base64
+import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict
 from difflib import SequenceMatcher
@@ -287,13 +288,14 @@ def _put_in_lore(
     come (a whole lorebook is the rule; live, a book of 44 lost 24 so).
     And one the draft copied from the book under another title (live, Sonnet
     4.6 copied whole books, once as "The Quiet Deck (lorebook entry)") gives
-    way too: its text is the entry's (`_copied`)."""
+    way too: its text is the entry's (`_CopyCheck`)."""
     book = card.tavern.character_book if card.tavern else None
     if not book:
         return 0, 0
     # {{char}} and {{user}} as written: their {{char}} is the character
     # (`of_character`), filled as each request goes out.
     imported = lore_from_book(book, lambda text: text, their_lorebook(card.name))
+    written = {id(own): _CopyCheck(own.content) for own in scenario.lore if not own.came_from}
     added = off = 0
     for entry in imported.entries:
         entry.of_character = owner
@@ -307,7 +309,7 @@ def _put_in_lore(
         for own in [e for e in scenario.lore if not e.came_from]:
             if own.title.casefold() == title:
                 why = "has one by that name"
-            elif _copied(own.content, entry.content):
+            elif written[id(own)].of(entry.content):
                 why = f"says the same in “{entry.title}”"
             else:
                 continue
@@ -327,18 +329,38 @@ def _put_in_lore(
 
 
 # How alike a drafted entry's text and a lorebook entry's must be for the
-# draft's to be a copy. Over 328 entries drafted around three lorebooks
-# (Nov 15 2026), the copies were 0.8 to 1.0 alike (word for word, or but for
-# a name), the draft's own entries at most 0.40, those that build on one
-# (a gate procedure naming the ledger it writes in) included.
+# draft's to be a copy. Over the entries drafted around three lorebooks
+# (Nov 15 2026), the copies had 0.7 to 1.0 of their words in common, in order
+# (word for word, or but for a name), the draft's own entries at most 0.52,
+# those that build on one (a gate procedure naming the ledger it writes in)
+# included.
 COPIED_RATIO = 0.6
 
+# A word, or one character of a script that puts no spaces between its words.
+_WORD = re.compile(r"[\u3040-\u9fff]|[^\W\u3040-\u9fff]+")
 
-def _copied(drafted: str, theirs: str) -> bool:
-    """Whether a drafted entry's text is a lorebook entry's, near enough."""
-    a, b = (" ".join(text.casefold().split()) for text in (drafted, theirs))
-    matcher = SequenceMatcher(None, a, b, autojunk=False)
-    return matcher.real_quick_ratio() >= COPIED_RATIO and matcher.ratio() >= COPIED_RATIO
+
+class _CopyCheck:
+    """Whether a drafted entry's text is a lorebook entry's, near enough. Word
+    by word, the cheap looks first: every drafted entry is held against every
+    entry of a lorebook that may have hundreds, on the window's thread, and
+    letter by letter that took most of a minute."""
+
+    def __init__(self, drafted: str) -> None:
+        # The matcher keeps what it works out of its second text.
+        self._matcher = SequenceMatcher(None, autojunk=False)
+        self._matcher.set_seq2(_WORD.findall(drafted.casefold()))
+
+    def of(self, theirs: str) -> bool:
+        self._matcher.set_seq1(_WORD.findall(theirs.casefold()))
+        return all(
+            alike() >= COPIED_RATIO
+            for alike in (
+                self._matcher.real_quick_ratio,
+                self._matcher.quick_ratio,
+                self._matcher.ratio,
+            )
+        )
 
 
 def _brought(name: str, in_cast: bool, pictures: int, lore: int, off: int = 0) -> str:
