@@ -18,6 +18,7 @@ import pytest
 from sealedlore import threads
 from sealedlore.engine import session as session_module
 from sealedlore.engine import session_reasoning
+from sealedlore.engine.prompt import ContentPart, PromptMessage
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.ids import utc_now_iso
@@ -27,6 +28,7 @@ from sealedlore.models.node import Usage
 from sealedlore.models.private import Attestation
 from sealedlore.providers import http as http_module
 from sealedlore.providers import images as images_module
+from sealedlore.providers import streaming as streaming_module
 from sealedlore.providers import tee as tee_module
 from sealedlore.providers import videos as videos_module
 from sealedlore.providers.anthropic import AnthropicProvider
@@ -1113,3 +1115,87 @@ def test_a_rebuilt_reply_needs_its_receipt_too():
     client = tee_tests.receipt_client(model="TEE/gemma-4-31b-it", with_receipt=False)
     with pytest.raises(ProviderError, match="no receipt"):
         client.check_reply("req_9", sent_at=tee_tests.SENT, body_hash=tee_tests.streamed())
+
+
+# --- N8: a streamed reply is read so far and no further ----------------------------------
+
+MEGABYTE = 1024 * 1024
+SAID = ChatRequest(model="m", messages=[PromptMessage(role="user", parts=(ContentPart("Hello"),))])
+
+
+def endless_from(kind: str, most: int, piece: bytes, first: bytes = b"") -> tuple:
+    """A client of `kind`, its endpoint sending `first` and then `piece` for as
+    long as it is read (to `most` pieces), and how many were taken."""
+    taken = [0]
+
+    def body() -> Iterator[bytes]:
+        yield first
+        while taken[0] < most:
+            taken[0] += 1
+            yield piece
+
+    made = AnthropicProvider if kind == "anthropic" else OpenAICompatibleProvider
+    provider = made(
+        ProviderConfig(name="x", base_url="https://x.test/v1", api_key="k", model="m"),
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=body()))
+        ),
+    )
+    return provider, taken
+
+
+def sse(event: dict) -> bytes:
+    return b"data: " + json.dumps(event).encode() + b"\n\n"
+
+
+def openai_piece(field: str) -> bytes:
+    return sse({"id": "r", "choices": [{"delta": {field: "a" * MEGABYTE}}]})
+
+
+def claude_piece(kind: str, field: str, text: str) -> bytes:
+    return sse({"type": "content_block_delta", "delta": {"type": kind, field: text}})
+
+
+@pytest.mark.parametrize(
+    ("kind", "first", "piece"),
+    [
+        ("openai", b"", openai_piece("content")),
+        ("openai", b"", openai_piece("reasoning")),
+        ("anthropic", b"", claude_piece("text_delta", "text", "a" * MEGABYTE)),
+        ("anthropic", b"", claude_piece("thinking_delta", "thinking", "a" * MEGABYTE)),
+        # Text kept back until the end, as perhaps a proxy's error.
+        (
+            "anthropic",
+            claude_piece("text_delta", "text", "\u26a0\ufe0f Backend Error"),
+            claude_piece("text_delta", "text", "a" * MEGABYTE),
+        ),
+    ],
+    ids=["text", "reasoning", "claude's text", "claude's thinking", "kept back"],
+)
+def test_a_reply_that_never_ends_is_stopped_at_a_limit(kind, first, piece):
+    """A line was held to a limit and the reply to none: it filled the memory,
+    and a call made in the background has nobody watching to stop it."""
+    provider, taken = endless_from(kind, 80, piece, first)
+    with pytest.raises(ProviderError, match="more than 32 MB in one reply") as said:
+        provider.complete(SAID)
+    assert "no model writes that much" in str(said.value)
+    assert taken[0] <= 34, "nothing more was read"
+
+
+@pytest.mark.parametrize("kind", ["openai", "anthropic"])
+def test_a_stream_of_nothing_but_keep_alives_ends_too(kind):
+    provider, taken = endless_from(kind, 400, b": " + b"." * MEGABYTE + b"\n")
+    with pytest.raises(ProviderError, match="more than 256 MB in one reply"):
+        provider.complete(SAID)
+    assert taken[0] < 300
+
+
+def test_a_sealed_reply_is_held_to_it_too(monkeypatch):
+    chutes = chutes_tests.FakeChutes()
+    chutes.reply = json.loads(json.dumps(chutes_tests.REPLY))
+    chutes.reply["choices"][0]["message"]["content"] = "a" * 2_000
+    text, _done = chutes_tests.provider(chutes).complete(chutes_tests.ask())
+    assert text == "a" * 2_000
+    monkeypatch.setattr(streaming_module, "REPLY_MAX_CHARS", 1_000, raising=False)
+    with pytest.raises(ProviderError, match="in one reply"):
+        chutes_tests.provider(chutes).complete(chutes_tests.ask())

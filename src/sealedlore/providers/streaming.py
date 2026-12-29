@@ -61,6 +61,12 @@ FINAL_REFUSALS = {
 # a few kilobytes, a picture sent inline a few megabytes: a longer one is no
 # reply, and reading on would hold memory for as long as the endpoint sent.
 MAX_LINE_CHARS = 32 * 1024 * 1024
+# One reply, at most: its text with its reasoning, and all its stream carried.
+# The most any model writes is a few megabytes, at some hundreds of bytes on
+# the way for each word of it. An endpoint that never stopped filled the
+# memory, and a call made in the background has nobody watching to stop it.
+REPLY_MAX_CHARS = 32 * 1024 * 1024
+STREAM_MAX_BYTES = 256 * 1024 * 1024
 # A piece of a stream is made text, and looked through for its lines, this
 # many bytes at a time. A piece comes as large as what was received unpacks
 # to (gzip, about a thousandfold: providers/http.py), and made text whole and
@@ -79,7 +85,8 @@ def read_lines(response: httpx.Response, body: Any = None) -> Iterator[str]:
     also fed to `body` (a hash) as it arrives, decoded of any transfer
     encoding. A piece is read `READ_SLICE` at a time and each slice looked
     through once, so a long line costs its length and no more, and a line
-    past MAX_LINE_CHARS is a ProviderError."""
+    past MAX_LINE_CHARS, or a stream past STREAM_MAX_BYTES, is a
+    ProviderError."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     line: list[str] = []  # the line not yet ended, in the pieces it came in
     length = 0
@@ -125,7 +132,11 @@ def read_lines(response: httpx.Response, body: Any = None) -> Iterator[str]:
             )
         line.append(part)
 
+    carried = 0
     for chunk in response.iter_bytes():
+        carried += len(chunk)
+        if carried > STREAM_MAX_BYTES:
+            raise endless(STREAM_MAX_BYTES)
         if body is not None:
             body.update(chunk)
         for start in range(0, len(chunk), READ_SLICE):
@@ -133,6 +144,14 @@ def read_lines(response: httpx.Response, body: Any = None) -> Iterator[str]:
     yield from ended(decoder.decode(b"", final=True), final=True)
     if length:
         yield "".join(line)
+
+
+def endless(most: int) -> ProviderError:
+    """A reply that went on past `most`, as the error to raise."""
+    return ProviderError(
+        f"the endpoint sent more than {most // (1024 * 1024)} MB in one reply and hadn't "
+        "finished: no model writes that much, so it was stopped there"
+    )
 
 
 def read_body(response: httpx.Response, most: int) -> bytes:
@@ -458,9 +477,14 @@ class StreamingHttpProvider(ChatProvider):
             # an early, clean end of the stream; either way it is a stop.
             for attempt in range(RETRY_ATTEMPTS + 1):
                 started = False
+                written = 0
                 try:
                     for event in self._stream(request):
                         started = True
+                        if not isinstance(event, StreamCompleted):
+                            written += len(event.text)
+                            if written > REPLY_MAX_CHARS:
+                                raise endless(REPLY_MAX_CHARS)
                         yield event
                     return
                 except ProviderError as exc:

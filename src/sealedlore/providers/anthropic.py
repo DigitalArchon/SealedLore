@@ -49,7 +49,12 @@ from sealedlore.providers.base import (
 )
 from sealedlore.providers.http import get_within, reply_json
 from sealedlore.providers.privacy import plain_refusal, privacy_for
-from sealedlore.providers.streaming import StreamingHttpProvider, read_lines
+from sealedlore.providers.streaming import (
+    REPLY_MAX_CHARS,
+    StreamingHttpProvider,
+    endless,
+    read_lines,
+)
 from sealedlore.providers.wire import cache_marker
 from sealedlore.storage.atomic import outside_json
 
@@ -333,6 +338,8 @@ class AnthropicProvider(StreamingHttpProvider):
                                 # Perhaps the proxy's error: kept back until
                                 # the stop reason says whether it is.
                                 held = (held or "") + text
+                                if len(held) > REPLY_MAX_CHARS:
+                                    raise endless(REPLY_MAX_CHARS)
                             else:
                                 yield TextDelta(text=text)
                             block_has_text = True
