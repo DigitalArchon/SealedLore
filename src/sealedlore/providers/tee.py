@@ -542,6 +542,10 @@ def _bases(base_url: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _is_json(response: httpx.Response) -> bool:
+    return "json" in response.headers.get("content-type", "").lower()
+
+
 def _error_text(response: httpx.Response) -> str:
     """The provider's message from an error response, or "": nano-gpt's
     gateway's words, never the enclave's, so said on one line and without
@@ -858,6 +862,7 @@ class TeeClient:
             headers["X-TEE-Verification-Route"] = route
         last: str = ""
         last_status: int | None = None
+        said = ""  # nano-gpt's own words beside a 404, which its API answers with too
         timed_out = False
         wanted = TIMEOUT_SECONDS if timeout is None else timeout
         for base in [self._base] if self._base else _bases(self.base_url):
@@ -882,6 +887,7 @@ class TeeClient:
                 continue
             if response.status_code == 404:
                 last, last_status = f"{base}{path}: 404", 404
+                said = _error_text(response) if _is_json(response) else said
                 continue
             if response.status_code >= 400:
                 # nano-gpt's own words, when it gives any: "Unable to reach RedPill
@@ -901,6 +907,8 @@ class TeeClient:
                 raise ProviderError(f"{base}{path} returned {type(body).__name__}")
             self._base = base
             return body
+        if last_status == 404 and said:
+            raise ProviderError(f"nano-gpt answered HTTP 404: {said}", status_code=404, body=said)
         failure = ProviderError(f"no TEE endpoint answered ({last})", status_code=last_status)
         if last_status is None:
             failure.unreached = TIMED_OUT if timed_out else OUT_OF_REACH
@@ -1065,7 +1073,10 @@ class TeeClient:
                 + (f" (nano-gpt: {reason})" if reason else "")
                 + hint
             )
-        if exc.status_code is not None and exc.status_code >= 500:
+        # Live (Dec 29 2026): "RedPill attestation is currently unavailable for
+        # model …" came as a 404.
+        unavailable = exc.status_code == 404 and "unavailable" in reason.lower()
+        if unavailable or (exc.status_code is not None and exc.status_code >= 500):
             refusal = TeeRefused(
                 f"nano-gpt couldn't fetch {self.model}'s attestation just now ({exc}); "
                 "this is on the provider's side, and may pass if tried again"

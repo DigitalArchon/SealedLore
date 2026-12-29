@@ -1433,6 +1433,16 @@ def test_a_slow_attestation_is_asked_again_with_a_new_nonce_then_the_gateway_sta
         (429, {"error": "Rate limit exceeded"}, "couldn't be fetched"),
         (502, {"error": "Bad gateway"}, "provider's side"),
         (503, {"error": "Unable to reach Chutes TEE evidence service"}, "provider's side"),
+        # Live (Dec 29 2026): said "no TEE endpoint answered", as a wrong address is.
+        (
+            404,
+            {
+                "error": "RedPill attestation is currently unavailable for model q.",
+                "code": "redpill_attestation_unavailable",
+            },
+            "currently unavailable for model q.*provider's side",
+        ),
+        (404, {"error": "No such model"}, "couldn't be fetched: .*404: No such model"),
         (200, {}, "shape this app doesn't recognise"),
     ],
 )
