@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story import Story
 from sealedlore.storage import keychain
 from sealedlore.storage.repository import (
@@ -21,6 +22,7 @@ from sealedlore.storage.scenario import (
     scenario_bytes,
     scenario_from_bundle,
 )
+from tests.test_review_3_6_engine import asked_for_a_picture, gate, say
 from tests.test_review_3_6_plots import story, swap
 from tests.test_review_3_6_storage import _full
 
@@ -243,3 +245,42 @@ def test_a_save_stopped_anywhere_leaves_no_key_beside_anothers_address(
         p.name: p.api_key for p in config.providers
     }
     assert all(value in {"sk-old", "sk-new"} for value in map(lambda p: p.api_key, after.values()))
+
+
+# --- 3: lore changed since the turn it was chosen for ------------------------------------
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+@pytest.mark.parametrize("words", ["{{user}} knows STRIKE-THIS", "Ada knows STRIKE-THIS"])
+def test_the_picture_writer_reads_lore_as_it_stands_now(tmp_path: Path, words: str, replaced: bool):
+    session, provider, _ = gate(tmp_path, lore_whole_share=0.0)
+    well = LoreEntry(title="The old well", content=words, keywords=["well"], priority=1)
+    session.bundle.lore.append(well)
+    say(session, "I look down the well.")
+    assert "Ada knows STRIKE-THIS" in asked_for_a_picture(session, provider)
+    if replaced:
+        changed = well.model_copy(update={"content": "KEEP-THIS"})
+        session.bundle.lore[session.bundle.lore.index(well)] = changed
+    else:
+        well.content = "KEEP-THIS"
+    session.save()
+    sent = asked_for_a_picture(session, provider)
+    assert "STRIKE-THIS" not in sent and "KEEP-THIS" in sent
+
+
+def test_the_picture_writer_reads_a_part_of_an_entry_as_the_turn_was_sent_it(tmp_path: Path):
+    """A guard: an entry too long for its room goes as it went with the turn,
+    and once changed, as much of it as has room."""
+    session, provider, _ = gate(tmp_path, lore_whole_share=0.0, lore_limit="tokens")
+    session.config.lore_token_cap = 600
+    long = "\n\n".join(f"Stone {n} of the well has moss on it, and a mark." for n in range(200))
+    well = LoreEntry(title="The old well", content=f"FIRST-WORDS.\n\n{long}", keywords=["well"])
+    session.bundle.lore.append(well)
+    say(session, "I look down the well.")
+    (sent,) = session.last_retrieval.entries
+    assert len(sent.content) < len(well.content)
+    assert sent.content.strip() in asked_for_a_picture(session, provider)
+    well.content = f"OTHER-WORDS.\n\n{long}"
+    after = asked_for_a_picture(session, provider)
+    assert "OTHER-WORDS" in after and "FIRST-WORDS" not in after
+    assert long not in after

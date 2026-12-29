@@ -734,6 +734,8 @@ class StorySession(
         self.last_retrieval: RetrievalReport | None = None
         # The author's turn it was chosen for: its message's id, and its words.
         self._retrieved_for: tuple[str | None, str] = (None, "")
+        # The title and text each entry it holds had then, its names in.
+        self._retrieved_as: dict[str, tuple[str, str]] = {}
         # The author's scene card as they set it, once a read of what Continue
         # added to its passage has moved it on: what Undo goes back to.
         self._card_as_set: _CardAsSet | None = None
@@ -1957,6 +1959,9 @@ class StorySession(
             self._tavern_pending = (turn, report, tuple(trigger) == CONTINUE)
         self.last_retrieval = report
         self._retrieved_for = (turn.turn_node_id, turn.user_text)
+        names, chosen = self.placeholder_names(), {entry.id for entry in report.entries}
+        read = [names.entry(entry) for entry in self.bundle.lore if entry.id in chosen]
+        self._retrieved_as = {entry.id: (entry.title, entry.content) for entry in read}
         return report.entries
 
     # --- turns -------------------------------------------------------------

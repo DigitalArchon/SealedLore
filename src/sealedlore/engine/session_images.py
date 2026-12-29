@@ -30,6 +30,7 @@ from sealedlore.engine.picture_styles import STYLE_REF_ID, picture_words
 from sealedlore.engine.places import newest_picture, place_for, place_title
 from sealedlore.engine.portraits import edit_prompt, restyle_prompt, with_lead
 from sealedlore.engine.prompt import assemble_chat, assemble_question
+from sealedlore.engine.retrieval import fit_lore, render_entry
 from sealedlore.engine.scene_state import log_on_path, scene_at
 from sealedlore.engine.video_prompt import (
     VIDEO_PROMPT_MAX_TOKENS,
@@ -107,15 +108,34 @@ class ImageRuntime:
         back, deleted or edited since, another branch's, an older passage's
         retake. What that one revealed may be held back again here, and went
         to the prompt writer all the same, and on in the picture's prompt.
-        Less any entry no model may see now (switched off since)."""
+        Less any entry no model may see now (switched off since), and each as
+        it stands now: one the author has changed since (or whose names have)
+        was sent as it was, with the words they had taken out."""
         report = self.last_retrieval
         if report is None or path != self.path():
             return None
         turn = next((node for node in reversed(path) if node.kind == "user"), None)
         if turn is None or self._retrieved_for != (turn.id, turn.content):
             return None
-        seen = {entry.id for entry in self.visible_lore() if entry.enabled}
-        return tuple(entry for entry in report.entries if entry.id in seen)
+        names = self.placeholder_names()
+        now = {entry.id: names.entry(entry) for entry in self.visible_lore() if entry.enabled}
+        lore: list[LoreEntry] = []
+        for injection in report.injected:
+            entry = now.get(injection.entry.id)
+            if entry is None:
+                continue
+            if self._retrieved_as.get(entry.id) == (entry.title, entry.content):
+                lore.append(injection.entry)  # whole, or the part of it that was sent
+            elif injection.reason != "in_full":  # (it goes whole now: its short one is of before)
+                tokens = self._count_lore_tokens(render_entry(entry))
+                sent, _left_out = fit_lore(
+                    [replace(injection, entry=entry, tokens=tokens, whole=None)],
+                    self._lore_room(),
+                    query=turn.content,
+                    count_tokens=self._count_lore_tokens,
+                )
+                lore += [each.entry for each in sent]
+        return tuple(lore)
 
     # --- the place the scene is at (engine/places.py) ---------------------------
 
