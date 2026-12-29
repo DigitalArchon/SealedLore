@@ -384,6 +384,24 @@ def test_the_source_installs_folder_is_in_the_data_folder(monkeypatch, tmp_path)
         assert verifier_folder() == tmp_path / "sealedlore" / "tinfoil-v3"
 
 
+def test_a_verifier_that_cannot_be_read_is_said_and_nothing_is_sent(tmp_path, monkeypatch):
+    """Live on Windows (Dec 22 2026): one installed from an administrator's
+    window was the administrators' alone, and the app, run normally, showed a
+    bare "[WinError 5] Access is denied"."""
+
+    def denied(_folder):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(tinfoil_v3, "folder_problem", denied)
+    seen: list = []
+    with pytest.raises(ProviderError) as refused:
+        v3_verify(HOST, ORIGIN, "s", folder=tmp_path / "v3", client=serving(seen=seen))
+    said = str(refused.value)
+    assert "can't be read (Access is denied)" in said and "nothing was sent" in said
+    assert "tools/install_tinfoil_v3.py" in said
+    assert seen == []
+
+
 @pytest.mark.parametrize(
     ("raised", "words"),
     [

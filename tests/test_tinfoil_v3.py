@@ -618,6 +618,22 @@ def test_the_installer_leaves_whatever_is_beside_the_folder_alone(tmp_path, monk
     assert left == ["tinfoil-v3", "tinfoil-v3.new", "tinfoil-v3.old"], "nothing of its own left"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' access lists")
+def test_the_installed_folder_is_the_users_to_read_whatever_window_it_was_made_in(
+    tmp_path, monkeypatch
+):
+    """From a window opened as administrator, pip's own temporary folder and
+    this tool's (mkdtemp) are the administrators' alone: the app, run normally,
+    was refused its own verifier."""
+    from sealedlore.storage import winacl
+
+    target = tmp_path / "tinfoil-v3"
+    _install(monkeypatch, target)
+    for path in (target, *target.rglob("*")):
+        trustees = {entry.rsplit(";", 1)[1] for entry in winacl.entries(path)}
+        assert trustees == {winacl.user_sid(), winacl.SYSTEM_SID}, winacl.folder_sddl(path)
+
+
 def test_the_installer_puts_the_old_install_back_when_the_swap_fails(tmp_path, monkeypatch):
     """The new one goes in by rename, the old kept until it has; a failed
     rename puts the old one back as it was, and the staged one goes."""

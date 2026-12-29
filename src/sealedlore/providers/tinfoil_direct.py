@@ -262,7 +262,15 @@ def v3_verify(
     chosen (post-quantum where offered). The cache secret is the Enclave's
     and isn't the attestation's: nothing is sent with it here."""
     folder = folder if folder is not None else verifier_folder()
-    problem = tinfoil_v3.folder_problem(folder)
+    try:
+        problem = tinfoil_v3.folder_problem(folder)
+    except OSError as exc:
+        # On Windows, one installed from an administrator's window by a tool of
+        # before 3.6.0 can't be read by the app (tools/install_tinfoil_v3.py).
+        raise ProviderError(
+            f"Tinfoil's V3 verifier in {folder} can't be read ({exc.strerror or exc}); nothing "
+            "was sent. In SealedLore's folder, run `python tools/install_tinfoil_v3.py` again"
+        ) from exc
     if problem:
         raise ProviderError(not_installed(folder, problem))
     nonce = tinfoil_v3.new_nonce()

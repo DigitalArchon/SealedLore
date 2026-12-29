@@ -153,6 +153,14 @@ def main() -> int:
     if problem:
         shutil.rmtree(fresh, ignore_errors=True)
         raise SystemExit(f"Nothing was installed: {problem}.")
+    if sys.platform == "win32":
+        # Everything in it readable by the user running this, whatever window it
+        # runs in: from one opened as administrator, what pip and mkdtemp make
+        # is the administrators' alone, and the app, run normally, couldn't read
+        # its own verifier.
+        from sealedlore.storage import winacl
+
+        winacl.restrict_to_owner(fresh)
     place(fresh, folder)
     print(f"Installed in {folder}; the recorded document verified ({facts.code_tag}).")
     if args.folder:
