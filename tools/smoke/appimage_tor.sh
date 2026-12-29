@@ -53,7 +53,7 @@ if service.running():
 sys.exit(0 if reached == "ready" else f"tor reached {reached}, not ready")
 CHECK
 
-sed 's|^exec "$PYTHON" -s -m sealedlore.gui.app "$@"$|exec "$PYTHON" -s "$WORK_CHECK" "$@"|' \
+sed 's|^exec "$PYTHON" -I -m sealedlore.gui.app "$@"$|exec "$PYTHON" -I "$WORK_CHECK" "$@"|' \
     "$ROOT/AppRun" >"$ROOT/AppRun.check"
 grep -q 'WORK_CHECK' "$ROOT/AppRun.check" || { echo "AppRun's last line has changed" >&2; exit 1; }
 chmod +x "$ROOT/AppRun.check"

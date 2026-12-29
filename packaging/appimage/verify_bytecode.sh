@@ -44,7 +44,8 @@ fi
 # settings, Python writes compiled files of its own for whatever it imports.
 sums() { (cd "$ROOT" && find . -name '*.pyc' -type f -print0 | sort -z | xargs -0 -r sha256sum); }
 sums >"$WORK/shipped"
-# The build's settings (build.sh), and nothing of this machine's.
+# The build's settings (build.sh), and nothing of this machine's: with -P below, nor
+# any file of the folder this is run in (`-m`, `-c` and `-` look there first).
 python() { env -i PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 PYTHONNOUSERSITE=1 "$@"; }
 
 STDLIB="$(find "$ROOT/opt" -maxdepth 3 -type d -path '*/lib/python3.*' | head -1)"
@@ -54,7 +55,7 @@ if [ -z "$STDLIB" ] || [ -z "$OWN" ]; then
     exit 2
 fi
 PYTHON="${PYTHON:-$OWN}"
-version() { python "$1" -s -c 'import sys; print(sys.version.split()[0])'; }
+version() { python "$1" -s -P -c 'import sys; print(sys.version.split()[0])'; }
 if [ "$(version "$PYTHON")" != "$(version "$OWN")" ]; then
     echo "$PYTHON is Python $(version "$PYTHON"); the image's is $(version "$OWN")." >&2
     echo "Compiled files differ between versions, so the comparison would mean nothing." >&2
@@ -62,7 +63,7 @@ if [ "$(version "$PYTHON")" != "$(version "$OWN")" ]; then
 fi
 
 # Compiled files with no source beside them, and sources with none.
-python "$PYTHON" -s - "$ROOT" >"$WORK/pairs" <<'CHECK'
+python "$PYTHON" -s -P - "$ROOT" >"$WORK/pairs" <<'CHECK'
 import sys
 from importlib.util import cache_from_source
 from pathlib import Path
@@ -80,7 +81,7 @@ CHECK
 # As the build compiles them (build.sh): hash-checked, named without the
 # folder, one process, a fixed hash seed.
 find "$ROOT" -name '__pycache__' -type d -prune -exec rm -rf {} +
-if ! python "$PYTHON" -s -m compileall -q \
+if ! python "$PYTHON" -s -P -m compileall -q \
     --invalidation-mode checked-hash -s "$ROOT" "$STDLIB" >"$WORK/compile.log" 2>&1; then
     echo "some source files don't compile:" >&2
     head -20 "$WORK/compile.log" >&2

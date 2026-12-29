@@ -55,8 +55,11 @@ if [ -n "${SSL_CERT_FILE:-}" ] && [ -z "${REQUESTS_CA_BUNDLE:-}" ]; then
     export REQUESTS_CA_BUNDLE="$SSL_CERT_FILE"
 fi
 
+# -I: Python looks for the app's code, and its own, inside the AppImage alone.
+# Without it `-m` looks first in the folder the AppImage is started from, so a
+# file there named as a module (a uuid.py in Downloads) ran in its place.
 if [ "${1:-}" = "cli" ]; then
     shift
-    exec "$PYTHON" -s -m sealedlore.cli "$@"
+    exec "$PYTHON" -I -m sealedlore.cli "$@"
 fi
-exec "$PYTHON" -s -m sealedlore.gui.app "$@"
+exec "$PYTHON" -I -m sealedlore.gui.app "$@"

@@ -601,3 +601,46 @@ def test_every_qt_module_the_app_imports_ships():
                 named.update(alias.name for alias in node.names if alias.name.startswith("Qt"))
     assert {"QtCore", "QtGui", "QtWidgets", "QtMultimedia", "QtNetwork"} <= named
     assert named <= _trim_qt().BINDINGS, sorted(named - _trim_qt().BINDINGS)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the AppImage and its AppRun are Linux's")
+@pytest.mark.parametrize("started", [["cli", "--version"], ["--version"]])
+def test_the_folder_the_appimage_is_started_from_gives_it_no_code(tmp_path, started):
+    """`python -m` looks for modules in the current folder first: a uuid.py in
+    Downloads, where an AppImage is often started, ran in place of Python's own.
+    AppRun itself is run here, its Python this one, beside files named as
+    modules the app imports."""
+    here = tmp_path / "app"
+    (here / "opt" / "python3.12" / "bin").mkdir(parents=True)
+    shutil.copy(APPIMAGE / "AppRun", here / "AppRun")
+    python = here / "opt" / "python3.12" / "bin" / "python3.12"
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o755)
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    for name in ("uuid", "json", "argparse", "pydantic", "PySide6", "sealedlore"):
+        (downloads / f"{name}.py").write_text(
+            f"open({str(tmp_path / 'ran')!r}, 'a').write({name!r})\nraise SystemExit(7)\n"
+        )
+    done = subprocess.run(
+        ["sh", str(here / "AppRun"), *started],
+        cwd=downloads,
+        env={**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(downloads)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert not (tmp_path / "ran").exists(), (tmp_path / "ran").read_text()
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_build_and_the_bytecode_check_take_no_code_from_the_current_folder():
+    """The same for the scripts: the bytecode check is run where the download
+    is. `-P` where Python's settings from the environment (the build's fixed
+    hash seed) are needed, which `-I` would ignore."""
+    for name in ("build.sh", "verify_bytecode.sh", "AppRun"):
+        text = (APPIMAGE / name).read_text(encoding="utf-8")
+        launches = re.findall(r'"\$(?:PYTHON|1)" ((?:-[A-Z] |-s )+)(?:-m|-c|-(?= ))', text)
+        assert launches, name
+        for flags in launches:
+            assert {"-I", "-P"} & set(flags.split()), f"{name}: python {flags}"

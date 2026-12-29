@@ -211,7 +211,7 @@ export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0
 unset PYTHONHOME PYTHONPATH
 BIN="$APPDIR/opt/python3.12/bin"
 base_bin="$(ls "$BIN")"
-PIP=("$PYTHON" -s -m pip install --quiet --isolated --disable-pip-version-check
+PIP=("$PYTHON" -s -P -m pip install --quiet --isolated --disable-pip-version-check
      --no-warn-script-location --no-compile --no-deps --only-binary=:all:
      --cache-dir "$CACHE/pip")
 # Every package, by hash; pip refuses anything the lock doesn't name.
@@ -223,13 +223,13 @@ fetch_uv
 "$UV" build --quiet --wheel --python "$PYTHON" --out-dir "$BUILD/wheel" \
     --build-constraints "$SRC/packaging/appimage/build-requirements.lock" --require-hashes "$SRC"
 "${PIP[@]}" "$BUILD"/wheel/sealedlore-"$VERSION"-*.whl
-"$PYTHON" -s -c "import sealedlore.gui.app, PySide6.QtWidgets, tiktoken, numpy, httpx, pydantic"
-SITE="$("$PYTHON" -s -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+"$PYTHON" -s -P -c "import sealedlore.gui.app, PySide6.QtWidgets, tiktoken, numpy, httpx, pydantic"
+SITE="$("$PYTHON" -s -P -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 # --no-deps installs what the lock names and nothing it doesn't, so a package
 # the lock leaves out (lock.sh's NOT_SHIPPED) is one nothing shipped may need:
 # every package's requirements must be installed, at a version they accept,
 # but for the two below.
-"$PYTHON" -s - "$SITE" <<'REQUIRES'
+"$PYTHON" -s -P - "$SITE" <<'REQUIRES'
 import importlib.metadata as md
 import re
 import sys
@@ -292,7 +292,7 @@ TINFOIL_V3="$APPDIR/usr/lib/tinfoil-v3"
 "${PIP[@]}" --require-hashes --target "$TINFOIL_V3" -r "$SRC/packaging/appimage/tinfoil-v3.lock"
 find "$TINFOIL_V3" -path '*.dist-info/direct_url.json' -delete
 sed -i '/\/direct_url\.json,/d' "$TINFOIL_V3"/*.dist-info/RECORD
-"$PYTHON" -s - "$TINFOIL_V3" "$SITE" <<'TINFOIL_V3'
+"$PYTHON" -s -P - "$TINFOIL_V3" "$SITE" <<'TINFOIL_V3'
 import importlib.metadata as md
 import sys
 from pathlib import Path
@@ -324,7 +324,7 @@ QT="$SITE/PySide6"
 # the add-ons' own list of their files (less those Essentials installs too),
 # and a file kept that isn't there
 # stops the build. The add-ons' dist-info stays, for the notices.
-"$PYTHON" -s - "$SITE" <<'ADDONS'
+"$PYTHON" -s -P - "$SITE" <<'ADDONS'
 import csv
 import re
 import sys
@@ -382,7 +382,7 @@ find "$QT" "$SITE/shiboken6" -type d -empty -delete
 # converters): the app only runs a model (providers/local_embeddings.py), and
 # importing onnxruntime loads none of them.
 rm -rf "$SITE"/onnxruntime/{transformers,quantization,tools}
-"$PYTHON" -s -m pip uninstall --quiet --yes pip setuptools wheel 2>/dev/null || true
+"$PYTHON" -s -P -m pip uninstall --quiet --yes pip setuptools wheel 2>/dev/null || true
 # No package that exists to send telemetry ships, in the app's Python or the
 # V3 verifier's folder (no_telemetry.DENIED_DISTRIBUTIONS, the same list
 # tests/test_no_telemetry.py holds every lock to), checked with the module as
@@ -420,12 +420,12 @@ find "$APPDIR" -name "__pycache__" -type d -prune -exec rm -rf {} +
 # this one process: marshal's output can depend on what the process compiled
 # before, so parallel workers (-j) would make it vary. compileall takes each
 # folder's files in sorted order.
-"$PYTHON" -s -m compileall -q --invalidation-mode checked-hash -s "$APPDIR" "$STDLIB" \
+"$PYTHON" -s -P -m compileall -q --invalidation-mode checked-hash -s "$APPDIR" "$STDLIB" \
     "$TINFOIL_V3" >/dev/null
 # None left out (a file that doesn't compile stops the build above), and none
 # without its source: Python runs the compiled file, so one with no source
 # beside it to be checked against is code nobody can read.
-uncompiled="$("$PYTHON" -s - "$APPDIR" <<'CHECK'
+uncompiled="$("$PYTHON" -s -P - "$APPDIR" <<'CHECK'
 import sys
 from importlib.util import cache_from_source
 from pathlib import Path
@@ -474,7 +474,7 @@ log "Tor, for phone access (tor $TOR_VERSION, the Tor Project's Ubuntu 22.04 pac
 # anything else's. Only the program: no service, configuration or geoip files
 # (an onion service needs none).
 TORDIR="$APPDIR/usr/lib/tor"
-read -r -a TOR_LIBS <<<"$("$PYTHON" -s -c \
+read -r -a TOR_LIBS <<<"$("$PYTHON" -s -P -c \
     'from sealedlore.phone.torrc import BUNDLED_LIBRARIES; print(*BUNDLED_LIBRARIES)')"
 rm -rf "$CACHE/tor-x" && mkdir -p "$CACHE/tor-x" "$CACHE/debs" "$TORDIR" "$LICENCES/tor"
 fetch_any "$CACHE/debs/$TOR_DEB" "$TOR_SHA256" "$TOR_URL" "$TOR_FALLBACK_URL"
@@ -511,7 +511,7 @@ install -D -m 644 "$CACHE/o200k_base.tiktoken" \
 # tiktoken finds it there, and fetches nothing: any request would go to a
 # proxy that isn't there, and fail the build.
 HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 NO_PROXY= \
-    TIKTOKEN_CACHE_DIR="$TIKTOKEN_DIR" "$PYTHON" -s -c \
+    TIKTOKEN_CACHE_DIR="$TIKTOKEN_DIR" "$PYTHON" -s -P -c \
     "from sealedlore.engine.tokens import DEFAULT_ENCODING; import tiktoken; tiktoken.get_encoding(DEFAULT_ENCODING)"
 if [ "$(find "$TIKTOKEN_DIR" -type f | wc -l)" != 1 ]; then
     echo "tiktoken wrote a file of its own beside the pinned one:" >&2
@@ -577,11 +577,11 @@ fi
 
 # What was trimmed must not be missed: the app still imports, and nothing left
 # in the Python base needs a library that went.
-"$PYTHON" -s -c "import sealedlore.gui.app, ssl, hashlib, sqlite3, lzma, bz2, ctypes, dbm"
+"$PYTHON" -s -P -c "import sealedlore.gui.app, ssl, hashlib, sqlite3, lzma, bz2, ctypes, dbm"
 # Video: QtMultimedia loads, and its FFmpeg plugin resolves (from the
 # AppImage, or libraries every desktop with sound has: libpulse, X11). QtTest
 # is what the lab walk drives the window with.
-"$PYTHON" -s -c "import PySide6.QtMultimedia, PySide6.QtTest"
+"$PYTHON" -s -P -c "import PySide6.QtMultimedia, PySide6.QtTest"
 missing="$(LD_LIBRARY_PATH="$X11LIB" ldd "$QT/Qt/plugins/multimedia/libffmpegmediaplugin.so" \
     | grep 'not found' || true)"
 if [ -n "$missing" ]; then
@@ -594,7 +594,7 @@ fi
 # own sample model in the model's place), and both then run.
 EMBED="$BUILD/embeddings-check"
 rm -rf "$EMBED" && mkdir -p "$EMBED"
-"$PYTHON" -s - "$EMBED" <<'EMBEDDINGS'
+"$PYTHON" -s -P - "$EMBED" <<'EMBEDDINGS'
 import sys
 from pathlib import Path
 
@@ -623,7 +623,7 @@ rm -rf "$EMBED"
 # and Python, and verifies the recorded document as of when it was received;
 # its post-quantum key loads with the bundled cryptography; and the relay's
 # SDK is still tinfoil 0.15.0.
-"$PYTHON" -s - "$TINFOIL_V3" "$SRC/tests/data/tinfoil" <<'V3CHECK'
+"$PYTHON" -s -P - "$TINFOIL_V3" "$SRC/tests/data/tinfoil" <<'V3CHECK'
 import datetime as dt
 import importlib.metadata as md
 import json
@@ -651,8 +651,8 @@ V3CHECK
 # the bundled tor, run with the environment the app gives it (from one holding
 # AppRun's library path, which tor must not inherit), says it is the version
 # pinned and finds its libraries in its own folder, never the system's.
-"$PYTHON" -s -c "import PySide6.QtNetwork, sealedlore.gui.phone_server, sealedlore.gui.tor_service"
-"$PYTHON" -s - "$TORDIR/tor" "$TOR_VERSION" <<'TOR'
+"$PYTHON" -s -P -c "import PySide6.QtNetwork, sealedlore.gui.phone_server, sealedlore.gui.tor_service"
+"$PYTHON" -s -P - "$TORDIR/tor" "$TOR_VERSION" <<'TOR'
 import re
 import subprocess
 import sys
