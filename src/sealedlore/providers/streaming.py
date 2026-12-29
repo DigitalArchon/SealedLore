@@ -74,6 +74,15 @@ STREAM_MAX_BYTES = 256 * 1024 * 1024
 # split at every line end, a megabyte of compressed line ends was a list of
 # a thousand million empty lines.
 READ_SLICE = 64 * 1024
+# A stream comes in the pieces the endpoint chose to send it in (one for each
+# HTTP chunk, however small), and a piece kept as it came costs some fifty
+# bytes beside its own: a reply sent two bytes at a time was held at about 28
+# times its size, 0.9 GB for one of 32 MB. So what is handed on to be hashed
+# and kept is gathered into pieces of at least GATHER_BYTES, and the line not
+# yet ended is kept in no more loose pieces than LINE_PIECES before they are
+# made one.
+GATHER_BYTES = 64 * 1024
+LINE_PIECES = 4096
 _LINE_ENDS = re.compile(r"[\r\n]+")
 
 
@@ -83,19 +92,26 @@ def read_lines(response: httpx.Response, body: Any = None) -> Iterator[str]:
     blank line ends an event and more of them are nothing, and a stream of
     nothing but line ends (96 KB of gzip is 96 MB of them) is then read at
     the cost of looking through it, with no line built for any. Each byte is
-    also fed to `body` (a hash) as it arrives, decoded of any transfer
-    encoding. A piece is read `READ_SLICE` at a time and each slice looked
-    through once, so a long line costs its length and no more, and a line
-    past MAX_LINE_CHARS, or a stream past STREAM_MAX_BYTES, is a
-    ProviderError."""
+    also fed to `body` (a hash, or one that keeps the bytes too), decoded of
+    any transfer encoding and in the order it came: small pieces gathered
+    into ones of at least GATHER_BYTES first, so that what keeps them holds
+    few, and all of them handed over by the time this ends, however it ends
+    (read to its end, closed by whoever was reading, or an error). So `body`
+    is whole once the lines have been read through, and only then. A piece
+    is read `READ_SLICE` at a time and each slice looked through once, so a
+    long line costs its length and no more, and a line past MAX_LINE_CHARS,
+    or a stream past STREAM_MAX_BYTES, is a ProviderError."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    line: list[str] = []  # the line not yet ended, in the pieces it came in
+    # The line not yet ended: the pieces it came in, the last `loose` of them
+    # as they came and those before made one for every LINE_PIECES.
+    line: list[str] = []
+    loose = 0
     length = 0
     held_cr = False  # a CR at a slice's end may be the first half of a CRLF
     blank = False  # the line last given was an empty one
 
     def ended(text: str, final: bool) -> Iterator[str]:
-        nonlocal length, held_cr, blank
+        nonlocal length, held_cr, blank, loose
         if held_cr:
             text = "\r" + text
         held_cr = not final and text.endswith("\r")
@@ -113,7 +129,7 @@ def read_lines(response: httpx.Response, body: Any = None) -> Iterator[str]:
             if length:
                 yield line[0] if len(line) == 1 else "".join(line)
                 line.clear()
-                length = 0
+                length = loose = 0
                 blank = False
                 ends -= 1
             if ends and not blank:
@@ -124,7 +140,7 @@ def read_lines(response: httpx.Response, body: Any = None) -> Iterator[str]:
             kept(text[at:])
 
     def kept(part: str) -> None:
-        nonlocal length
+        nonlocal length, loose
         length += len(part)
         if length > MAX_LINE_CHARS:
             raise ProviderError(
@@ -132,19 +148,42 @@ def read_lines(response: httpx.Response, body: Any = None) -> Iterator[str]:
                 "with no end; not read"
             )
         line.append(part)
+        loose += 1
+        if loose > LINE_PIECES:
+            # Only the loose ones are made one, never the whole line again:
+            # each character is copied once here and once when the line ends.
+            line[-loose:] = ["".join(line[-loose:])]
+            loose = 0
 
     carried = 0
-    for chunk in response.iter_bytes():
-        carried += len(chunk)
-        if carried > STREAM_MAX_BYTES:
-            raise endless(STREAM_MAX_BYTES)
-        if body is not None:
-            body.update(chunk)
-        for start in range(0, len(chunk), READ_SLICE):
-            yield from ended(decoder.decode(chunk[start : start + READ_SLICE]), final=False)
-    yield from ended(decoder.decode(b"", final=True), final=True)
-    if length:
-        yield "".join(line)
+    waiting = bytearray()  # small pieces not yet handed to `body`
+    try:
+        for chunk in response.iter_bytes():
+            carried += len(chunk)
+            if carried > STREAM_MAX_BYTES:
+                raise endless(STREAM_MAX_BYTES)
+            if body is None:
+                pass
+            elif len(chunk) >= GATHER_BYTES:
+                # Large enough as it is, and never copied: what waited goes
+                # first, for the order.
+                if waiting:
+                    body.update(bytes(waiting))
+                    waiting.clear()
+                body.update(chunk)
+            else:
+                waiting += chunk
+                if len(waiting) >= GATHER_BYTES:
+                    body.update(bytes(waiting))
+                    waiting.clear()
+            for start in range(0, len(chunk), READ_SLICE):
+                yield from ended(decoder.decode(chunk[start : start + READ_SLICE]), final=False)
+        yield from ended(decoder.decode(b"", final=True), final=True)
+        if length:
+            yield "".join(line)
+    finally:
+        if waiting:
+            body.update(bytes(waiting))
 
 
 def endless(most: int) -> ProviderError:
