@@ -452,6 +452,8 @@
 
   async function openStory(id) {
     closeOverlay();
+    // The story open already: there is nothing to ask the desktop for.
+    if (S.state && S.state.story && S.state.story.id === id) return;
     const answer = await call("POST", "/api/stories/" + encodeURIComponent(id) + "/open", {});
     if (!answer.ok) toast(messageOf(answer), true);
     else toast("Opening it on the desktop…");

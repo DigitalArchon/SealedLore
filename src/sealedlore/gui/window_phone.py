@@ -74,6 +74,12 @@ ALREADY_QUEUED = "A turn is already waiting to go."
 NO_ENDPOINT = "Set up an endpoint on the desktop first."
 LEAVING_ASKS = "Leaving this story needs an answer on the desktop."
 NOT_IN_PRIVATE = "That waits until the private scene ends."
+# What the desktop's own Stories list says while a scene is open (its tooltip,
+# gui/window_private.py `_update_private_controls`), with where the button is.
+SCENE_OPEN = (
+    "Paused during a private scene: end it on the desktop, with End private scene beside "
+    "the message box, to switch."
+)
 EDIT_OPEN = "An edit is open on the desktop. Save or cancel it there first."
 NOT_STARTED = "The desktop couldn't start that now."
 NOT_IN_STORY = "That passage isn't in the story as it stands."
@@ -996,12 +1002,23 @@ class _Backend:
             raise Refused(409, BUSY)
         if QApplication.activeModalWidget() is not None:
             raise Refused(409, WAITING_ON_DESKTOP)
-        session = window.session
-        if session is not None and (session.memory_only or window._phone_private_tag() == "memory"):
-            raise Refused(409, LEAVING_ASKS)
         # Opening another asks about an edit left open, a chapter's on Story
         # so far too (`_edit_allows_leave(leaving=True)`).
         window._phone_edit_refusal(leaving=True)
+        session = window.session
+        if session is not None and session.story.id == story_id:
+            # The story open already (the page's menu lists it with the
+            # others): nothing to do. Opened again, it was read from disk, and
+            # what the desktop held of it only in memory was gone unasked (an
+            # ended memory-only scene's messages, the review's Undo).
+            return
+        if session is not None and session.in_private:
+            # As the desktop's own Stories list: switching would leave the
+            # scene behind half open. Only a memory-only scene was refused, a
+            # scene kept on disk was left.
+            raise Refused(409, window._say(SCENE_OPEN))
+        if session is not None and session.memory_only:
+            raise Refused(409, LEAVING_ASKS)
         # Opened once this answer is on its way: the phone hears of it by
         # its events, as it would of the desktop opening one.
         QTimer.singleShot(0, window, lambda: window.open_story(story_id))

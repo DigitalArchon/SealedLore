@@ -6,6 +6,7 @@ guard."""
 from __future__ import annotations
 
 import builtins
+from importlib import resources
 from pathlib import Path
 
 from sealedlore import cli
@@ -21,6 +22,17 @@ from sealedlore.storage.scenario import bundle_from_scenario
 
 REPO = Path(__file__).resolve().parents[1]
 EXTENDED = REPO / "tests" / "data" / "doomsville_extended.md"
+STATIC = resources.files("sealedlore.phone") / "static"
+
+
+def _page_script() -> str:
+    return (STATIC / "app.js").read_text(encoding="utf-8")
+
+
+def _function(script: str, name: str) -> str:
+    """The text of one of the page's functions, to its closing brace."""
+    start = script.index(f"function {name}(")
+    return script[start : script.index("\n  }\n", start)]
 
 
 def _inputs(monkeypatch, lines: list[str]) -> None:
@@ -116,3 +128,15 @@ def test_the_terminal_shows_the_plot_s_people_with_show_plot_on(
     for name in (*HIDDEN_PEOPLE, *HIDDEN_LORE):
         assert f"  {name}" in out
     assert "  speaker: Mara Voss" in out
+
+
+# --- the phones' page ----------------------------------------------------------------------
+# A browser drive of the page is the real check (the kit beside the design
+# notes); these hold the page to the rule by reading it, as tests/test_phone_page.py does.
+
+
+def test_the_page_asks_the_desktop_nothing_for_the_story_already_open():
+    """Its menu lists the open story as a button like the others: tapped, the
+    desktop was asked to open it, and read it again from disk."""
+    opening = _function(_page_script(), "openStory")
+    assert opening.index("S.state.story.id === id") < opening.index('call("POST"')
