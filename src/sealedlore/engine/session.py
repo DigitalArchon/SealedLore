@@ -4159,9 +4159,7 @@ class StorySession(
             self.set_scene(scene)
             return False
         cast_by_id = {c.id: c for c in self.cast}
-        self._close_scene(
-            story.scene, gist=story.scene.situation, node_id=path[-1].id, cast_by_id=cast_by_id
-        )
+        self._close_scene(story.scene, gist=None, node_id=path[-1].id, cast_by_id=cast_by_id)
         self.set_scene(cut_to(story.scene, character, cast=self.cast))
         return True
 
@@ -4175,6 +4173,8 @@ class StorySession(
     ) -> None:
         if not (scene.present_character_ids or scene.present_others or scene.location):
             return
+        # A record of what was: whom {{user}} names in the card is written in.
+        scene = self.placeholder_names().scene(scene)
         self.story.scene_log.append(closed_entry(scene, cast_by_id, gist=gist, node_id=node_id))
         del self.story.scene_log[:-SCENE_LOG_KEPT]
 
@@ -4293,7 +4293,8 @@ class StorySession(
             model=self.scene_model,
             extra_body=self.route_for("scene"),
             messages=build_read_messages(
-                scene=before,
+                # The names in, as the storyteller is sent the card.
+                scene=self.placeholder_names().scene(before),
                 cast=self.visible_cast(pending=True),
                 supporting=self.visible_supporting(),
                 held=self._character(node.meta.controlled_character_id),

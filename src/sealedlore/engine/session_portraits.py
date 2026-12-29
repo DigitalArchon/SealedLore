@@ -156,7 +156,7 @@ class PortraitRuntime:
                         world_bible=names.fill(story.world_bible) or "",
                         title=story.title,
                         image_style=style,
-                        begins=where_it_begins(story),
+                        begins=names.fill(where_it_begins(story)) or "",
                         lore=entries,
                         texts=texts,
                         framing=framing,

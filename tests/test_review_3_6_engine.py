@@ -266,3 +266,58 @@ def test_a_question_asked_right_after_a_private_scene_stands_where_the_page_ends
     expected = last_public if keep == "memory" else ends_on
     assert {aside.anchor_node_id for aside in kept.asides} == {expected}
     assert expected in {node.id for node in kept.nodes}
+
+
+# --- {{user}} and {{char}} in a private scene, and on the scene card (finding 5) --------
+
+
+def private_prompt_sent(session: StorySession) -> str:
+    provider = MockChatProvider(["Whispers."])
+    session.enter_private(keep="disk", provider=provider, model="m-private")
+    say(session, "I whisper through the gate.")
+    return "\n\n".join(message.text for message in provider.requests[-1].messages)
+
+
+@pytest.mark.parametrize("mode", ["compact", "full", "custom"])
+def test_a_private_scenes_rules_go_out_with_the_names_in(tmp_path: Path, mode: str):
+    session, _, _ = gate(tmp_path)
+    session.story.style.notes = "The gate never opens for {{user}}."
+    session.story.private_prompt.mode = mode
+    session.story.private_prompt.notes = "Be gentle with {{user}}."
+    session.story.private_prompt.custom = "Write what {{user}} hears."
+    sent = private_prompt_sent(session)
+    assert "Be gentle with Ada." in sent
+    assert ("Write what Ada hears." in sent) == (mode == "custom")
+    assert ("The gate never opens for Ada." in sent) == (mode != "custom")
+    assert "{{" not in sent
+    # As written in the story itself.
+    assert session.story.private_prompt.notes == "Be gentle with {{user}}."
+
+
+def test_a_hand_edited_style_goes_to_the_private_model_with_the_names_in(tmp_path: Path):
+    session, _, _ = gate(tmp_path)
+    session.story.style.detached = True
+    session.story.style.custom_text = "Stay close to {{user}}."
+    assert "Stay close to Ada." in private_prompt_sent(session)
+
+
+def test_every_model_reads_the_scene_card_with_the_names_in(tmp_path: Path):
+    session, provider, _ = gate(tmp_path)
+    scene = session.story.scene.model_copy(deep=True)
+    scene.situation = "{{user}} is at the door."
+    scene.still_open = ["{{user}} owes the gatekeeper a coin"]
+    session.set_scene(scene)
+    say(session, "I knock.")
+    read = next(text for text in provider.sent_to("m-scene") if "Passage 1." in text)
+    for sent in (provider.sent_to("m-story")[-1], read):
+        assert "Ada is at the door." in sent and "Ada owes the gatekeeper a coin" in sent
+        assert "{{user}}" not in sent
+    assert session.story.scene.situation == "{{user}} is at the door."
+    assert "Ada is at the door." in private_prompt_sent(session)
+
+
+def test_a_story_with_no_placeholder_is_sent_as_it_is(tmp_path: Path):
+    session, _, _ = gate(tmp_path)
+    names = session.placeholder_names()
+    assert names.story(session.story) is session.story
+    assert names.scene(session.story.scene) is session.story.scene

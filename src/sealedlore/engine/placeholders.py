@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from sealedlore.engine.card_condense import fingerprint
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry, TavernEntry, lore_fingerprint
+from sealedlore.models.scene import SceneState
 from sealedlore.models.story import Story
 
 # When the story names nobody for one: never sent as written.
@@ -183,15 +184,51 @@ class Names:
     def entries(self, entries: Sequence[LoreEntry]) -> list[LoreEntry]:
         return [self.entry(entry) for entry in entries]
 
+    def scene(self, scene: SceneState) -> SceneState:
+        """The scene card with its names in: `scene` itself when it has none
+        to fill."""
+        away = scene.offstage_but_nearby
+        texts = (scene.location, scene.time_of_day, scene.situation)
+        if not any(
+            has_placeholders(text) for text in (*texts, *scene.still_open, *(x.note for x in away))
+        ):
+            return scene
+        return scene.model_copy(
+            update={
+                "location": self.fill(scene.location),
+                "time_of_day": self.fill(scene.time_of_day),
+                "situation": self.fill(scene.situation),
+                "still_open": [self.fill(line) for line in scene.still_open],
+                "offstage_but_nearby": [
+                    each.model_copy(update={"note": self.fill(each.note)}) for each in away
+                ],
+            }
+        )
+
     def story(self, story: Story) -> Story:
         """The story's own text with its names in (the world, the notes, the
-        style's): `story` itself when it has none to fill."""
-        style = story.style
-        texts = (story.world_bible, story.storyteller_notes, style.notes, style.custom_text)
-        if not any(has_placeholders(text) for text in texts):
+        style's, a private scene's rules and notes, the scene card): `story`
+        itself when it has none to fill."""
+        style, private, scene = story.style, story.private_prompt, self.scene(story.scene)
+        texts = (
+            story.world_bible,
+            story.storyteller_notes,
+            style.notes,
+            style.custom_text,
+            private.notes,
+            private.custom,
+        )
+        if scene is story.scene and not any(has_placeholders(text) for text in texts):
             return story
         return story.model_copy(
             update={
+                "scene": scene,
+                "private_prompt": private.model_copy(
+                    update={
+                        "notes": self.fill(private.notes),
+                        "custom": self.fill(private.custom),
+                    }
+                ),
                 "world_bible": self.fill(story.world_bible),
                 "storyteller_notes": self.fill(story.storyteller_notes),
                 "style": style.model_copy(
