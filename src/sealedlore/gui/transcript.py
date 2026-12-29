@@ -36,7 +36,7 @@ from sealedlore.gui import theme, user_launch
 from sealedlore.gui.markdown_text import markdown_html, shown_text
 from sealedlore.gui.picture_words import EDIT_LABEL, USE_CHARACTER_LABEL, USE_PLACE_LABEL
 from sealedlore.gui.plain_text import plain_tip
-from sealedlore.gui.ref_images import pixmap_of
+from sealedlore.gui.ref_images import filling, pixmap_of
 from sealedlore.gui.sizing import GrowingText
 from sealedlore.gui.video_view import PendingVideoWidget, VideoItem, VideoMessageWidget
 from sealedlore.models.aside import Aside
@@ -1928,21 +1928,10 @@ class TranscriptView(QScrollArea):
         if self._background is not None:
             rect = self.viewport().rect()
             if self._background_scaled is None or self._background_for != rect.size():
-                self._background_scaled = self._background.scaled(
-                    rect.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-                )
+                self._background_scaled = filling(self._background, rect.width(), rect.height())
                 self._background_for = rect.size()
-            scaled = self._background_scaled
             painter = QPainter(self.viewport())
-            painter.drawPixmap(
-                0,
-                0,
-                scaled,
-                (scaled.width() - rect.width()) // 2,
-                (scaled.height() - rect.height()) // 2,
-                rect.width(),
-                rect.height(),
-            )
+            painter.drawPixmap(0, 0, self._background_scaled)
             painter.fillRect(rect, theme.colour("wash", WASH_ALPHA))
             painter.end()
         super().paintEvent(event)

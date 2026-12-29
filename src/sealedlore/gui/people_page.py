@@ -63,7 +63,7 @@ from sealedlore.gui.character_roles import (
 )
 from sealedlore.gui.expression_set import SET_LABEL
 from sealedlore.gui.picture_cache import WITHIN
-from sealedlore.gui.ref_images import story_key
+from sealedlore.gui.ref_images import cover, story_key
 from sealedlore.models.character import Character
 from sealedlore.models.scene import SceneState
 
@@ -441,11 +441,7 @@ class PersonCard(QFrame):
         if self._pixmap.isNull():
             self.picture.setPixmap(_placeholder(self.person.name, box))
             return
-        scaled = self._pixmap.scaled(box, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-        # A face is near the top of a portrait: cut from the top, centred.
-        x = max(0, (scaled.width() - width) // 2)
-        y = max(0, min((scaled.height() - height) // 6, scaled.height() - height))
-        self.picture.setPixmap(scaled.copy(x, y, width, height))
+        self.picture.setPixmap(cover(self._pixmap, width, height))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt naming
         super().resizeEvent(event)

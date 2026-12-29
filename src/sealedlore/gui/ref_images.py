@@ -176,15 +176,49 @@ def fit(pixmap: QPixmap, width: int, height: int) -> QPixmap:
     return pixmap.scaled(width, height, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
+# A picture scaled to fill a space is at most this many times the space
+# before what doesn't show is cut off.
+FILLED_MOST = 8
+
+
+def filling(pixmap: QPixmap, width: int, height: int, above: int = 2) -> QPixmap:
+    """`pixmap` filling `width` by `height`, its shape kept: what doesn't fit
+    is cut off, across at both sides alike, down with one part in `above` of
+    it from the top (a half: the middle shows).
+
+    Every space a picture fills goes through here. Scaled whole, a picture
+    much longer than the space costs as much memory as its shape says: one
+    20,000 wide and 20 high, a few hundred bytes as a file, was a million
+    across behind the story. Such a picture is cut to the part that shows
+    first, and then scaled."""
+    if pixmap.isNull() or width < 1 or height < 1:
+        return QPixmap()
+    size = pixmap.size()
+    whole = size.scaled(QSize(width, height), Qt.KeepAspectRatioByExpanding)
+    x = max(0, (whole.width() - width) // 2)
+    y = max(0, (whole.height() - height) // above)
+    if whole.width() * whole.height() <= FILLED_MOST * width * height:
+        scaled = pixmap.scaled(
+            width, height, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+        )
+        return scaled.copy(x, y, width, height)
+
+    def shown(start: int, length: int, scaled: int, full: int) -> tuple[int, int]:
+        """The same stretch in the picture's own pixels: at least one."""
+        first = min(start * full // scaled, full - 1)
+        return first, max(1, min(-(-length * full // scaled), full - first))
+
+    left, across = shown(x, width, whole.width(), size.width())
+    top, down = shown(y, height, whole.height(), size.height())
+    part = pixmap.copy(left, top, across, down)
+    return part.scaled(width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+
 def cover(pixmap: QPixmap, width: int, height: int) -> QPixmap:
     """The picture filling `width` by `height`, cut from the top (a face is
-    near the top of a portrait), centred across (the cast board's cells)."""
-    if pixmap.isNull():
-        return QPixmap()
-    scaled = pixmap.scaled(width, height, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-    x = max(0, (scaled.width() - width) // 2)
-    y = max(0, min((scaled.height() - height) // 6, scaled.height() - height))
-    return scaled.copy(x, y, width, height)
+    near the top of a portrait), centred across (the cast board's cells, the
+    People page)."""
+    return filling(pixmap, width, height, above=6)
 
 
 def picture_bytes(source: Path) -> tuple[bytes, str]:

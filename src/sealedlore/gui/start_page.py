@@ -235,14 +235,10 @@ class Card(QFrame):
         from its middle."""
         if self.picture is None or pixmap.isNull():
             return
+        from sealedlore.gui.ref_images import filling
+
         width = max(1, self.picture.width())
-        height = PICTURE.height()
-        scaled = pixmap.scaled(
-            QSize(width, height), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-        )
-        x = max(0, (scaled.width() - width) // 2)
-        y = max(0, (scaled.height() - height) // 2)
-        self.picture.setPixmap(scaled.copy(x, y, width, height))
+        self.picture.setPixmap(filling(pixmap, width, PICTURE.height()))
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt naming
         self._second_click = False  # a new click, whatever came before

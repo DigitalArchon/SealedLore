@@ -99,7 +99,7 @@ from sealedlore.engine.plot_md import PICTURE_SUFFIXES
 from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, PromptTexts
 from sealedlore.gui import text_size, theme
 from sealedlore.gui.picture_cache import COVER, PictureCache
-from sealedlore.gui.ref_images import StoryPictures
+from sealedlore.gui.ref_images import StoryPictures, fit
 from sealedlore.gui.sheet_labels import HEADING_AND_WORDING, ask_sheet_label
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.models.character import Character
@@ -465,7 +465,7 @@ def _picture_drag(source: QWidget, ref_id: str, pixmap: QPixmap | None) -> None:
     drag = QDrag(source)
     drag.setMimeData(mime)
     if pixmap is not None and not pixmap.isNull():
-        drag.setPixmap(pixmap.scaledToWidth(72, Qt.SmoothTransformation))
+        drag.setPixmap(fit(pixmap, 72, 144))
     drag.exec(Qt.MoveAction)
 
 

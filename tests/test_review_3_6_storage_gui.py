@@ -222,3 +222,130 @@ def test_a_picture_linked_from_this_computer_to_a_share_is_outside_its_folder(sh
     assert inside(share, "pictures/john.png") == share / "pictures" / "john.png"
     assert inside(share, "../john.png") is None
     assert inside(share, "/etc/john.png") is None
+
+
+# --- S4: a picture much longer than it is high ---------------------------------------
+
+
+@pytest.fixture
+def scaled_at_most(monkeypatch):
+    """Every picture's scaling watched: more pixels than ten screens' and the
+    test fails there, before anything is made."""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QPixmap
+
+    real, most = QPixmap.scaled, 10 * 1920 * 1080
+
+    def scaled(pixmap, *args):
+        size, rest = (
+            (args[0], args[1:]) if isinstance(args[0], QSize) else (QSize(*args[:2]), args[2:])
+        )
+        whole = pixmap.size().scaled(size, rest[0]) if rest else size
+        assert whole.width() * whole.height() <= most, f"scaled to {whole.toTuple()}"
+        return real(pixmap, *args)
+
+    monkeypatch.setattr(QPixmap, "scaled", scaled)
+    monkeypatch.setattr(QPixmap, "scaledToWidth", lambda *_a: pytest.fail("no limit on its height"))
+
+
+def _striped(width: int, height: int):
+    """Red, green and blue thirds along its longer side."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPainter, QPixmap
+
+    pixmap = QPixmap(width, height)
+    painter = QPainter(pixmap)
+    for third, colour in enumerate((Qt.red, Qt.green, Qt.blue)):
+        if width >= height:
+            painter.fillRect(third * width // 3, 0, width // 3 + 1, height, colour)
+        else:
+            painter.fillRect(0, third * height // 3, width, height // 3 + 1, colour)
+    painter.end()
+    return pixmap
+
+
+THIN = pytest.mark.parametrize("shape", [(30000, 1), (1, 30000), (9000, 3), (3, 9000)])
+
+
+@THIN
+def test_a_long_thin_picture_fills_a_cell_without_being_made_whole(app, scaled_at_most, shape):
+    from sealedlore.gui.ref_images import cover
+
+    cell = cover(_striped(*shape), 150, 200)
+    assert cell.size().toTuple() == (150, 200)
+    # Its middle across; down, a sixth of what is cut off is cut above.
+    middle = cell.toImage().pixelColor(75, 100).name()
+    assert middle == ("#00ff00" if shape[0] > shape[1] else "#ff0000")
+
+
+@THIN
+def test_a_long_thin_picture_stands_behind_the_story_without_being_made_whole(
+    app, scaled_at_most, shape
+):
+    from sealedlore.gui.image_codec import encoded
+    from sealedlore.gui.transcript import TranscriptView
+
+    view = TranscriptView()
+    view.resize(1600, 900)
+    assert view.set_background(encoded(_striped(*shape).toImage(), "PNG"))
+    seen = view.grab().toImage().pixelColor(800, 450)
+    assert seen.green() > max(seen.red(), seen.blue()), "its middle shows, under the wash"
+
+
+@THIN
+def test_a_long_thin_picture_stands_on_a_card_without_being_made_whole(app, scaled_at_most, shape):
+    from sealedlore.gui.people_page import Person, PersonCard
+    from sealedlore.gui.start_page import Card
+
+    picture = _striped(*shape)
+    john = Person(card_id="john", name="John", line="He keeps the farm.", picture="john.png")
+    person = PersonCard(john, max_height=300, can_draw=False, can_play=False)
+    person.resize(300, 500)
+    person.set_pixmap(picture)
+    assert person.picture.pixmap().width() == person.width()
+    card = Card("Doomsville", "Winter.", picture=True)
+    card.resize(300, 300)
+    card.grab()
+    card.set_picture(picture)
+    assert card.picture.pixmap().width() == card.picture.width()
+
+
+def test_a_long_thin_picture_picked_up_on_the_board_stays_small(app, scaled_at_most, monkeypatch):
+    from PySide6.QtGui import QDrag
+    from PySide6.QtWidgets import QWidget
+
+    from sealedlore.gui.cast_board import _picture_drag
+
+    carried = []
+    monkeypatch.setattr(QDrag, "exec", lambda drag, *_a: carried.append(drag.pixmap().size()))
+    source = QWidget()
+    for shape in ((1, 3000), (3000, 1), (80, 120)):
+        _picture_drag(source, "one", _striped(*shape))
+    assert [size.toTuple() for size in carried] == [(1, 144), (72, 1), (72, 108)]
+
+
+@pytest.mark.parametrize("shape", [(832, 1248), (1024, 1024), (1536, 864), (1920, 1080), (90, 60)])
+@pytest.mark.parametrize("space", [(1433, 877), (1919, 700), (132, 176), (301, 160)])
+def test_an_ordinary_picture_fills_a_space_as_it_did(app, shape, space):
+    """Holds what must not change: scaled whole, then cut, pixel for pixel."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QLinearGradient, QPainter, QPixmap
+
+    from sealedlore.gui.ref_images import cover
+
+    picture = QPixmap(*shape)
+    painter = QPainter(picture)
+    slope = QLinearGradient(0, 0, *shape)
+    slope.setColorAt(0, Qt.red)
+    slope.setColorAt(0.5, Qt.cyan)
+    slope.setColorAt(1, Qt.black)
+    painter.fillRect(picture.rect(), slope)
+    painter.setPen(Qt.white)
+    painter.drawEllipse(5, 5, shape[0] - 10, shape[1] - 10)
+    painter.end()
+    width, height = space
+    scaled = picture.scaled(width, height, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    left = (scaled.width() - width) // 2
+    top = min((scaled.height() - height) // 6, scaled.height() - height)
+    before = scaled.copy(left, top, width, height)
+    assert cover(picture, width, height).toImage() == before.toImage()
