@@ -46,7 +46,7 @@ from PySide6.QtWidgets import QMessageBox
 from sealedlore.gui.banners import SavingBanner
 from sealedlore.storage.atomic import is_the_disks, save_problem
 from sealedlore.storage.formats import unread_config_words
-from sealedlore.storage.paths import config_file
+from sealedlore.storage.paths import config_file, has_folder
 from sealedlore.storage.repository import (
     StoryBundle,
     config_unread,
@@ -240,6 +240,15 @@ class SavesWindow:
 
     def _write_waiting(self) -> None:
         """Each tried once: one that still can't be puts itself back."""
+        session = self.session
+        if (
+            self._unwritten
+            and session is not None
+            and not session.memory_only
+            and not has_folder(session.story.id, self.root)
+            and not self._story_in_use()
+        ):
+            session.save()  # its folder was taken away while it was open
         waiting, self._unwritten = self._unwritten, {}
         for write in waiting.values():
             self._go_on_past(write)

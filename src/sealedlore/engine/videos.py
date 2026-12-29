@@ -123,7 +123,9 @@ def submit_video(client: VideoClient, request: VideoRequest, store: PictureStore
     try:
         job = client.submit(payload)
     except Exception as exc:
-        store.log("video_error", {"request_log_ref": log_ref, "error": str(exc)})
+        # (`log_paid`: a disk that won't take the line, or a story deleted
+        # meanwhile, is not what went wrong with the video.)
+        store.log_paid("video_error", {"request_log_ref": log_ref, "error": str(exc)})
         raise
     # Paid for now: a full disk mustn't lose the only word of what to ask for.
     store.log_paid(
@@ -175,7 +177,7 @@ def follow_video(
             # Left pending (the service may yet finish it): followed again later.
             raise StreamCancelled()
         if status.state == "failed":
-            store.log(
+            store.log_paid(
                 "video_error",
                 {"request_log_ref": record.request_log_ref, "error": status.error},
             )

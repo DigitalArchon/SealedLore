@@ -3,8 +3,11 @@ test_review_3_6_again*): each fails on 99031681 but where it says it is a guard.
 
 from __future__ import annotations
 
+import gc
 import json
+import shutil
 import threading
+import weakref
 from pathlib import Path
 
 import pytest
@@ -765,6 +768,22 @@ def test_a_story_whose_folder_was_taken_away_while_open_is_saved_again_whole(tmp
     assert session.save()
     assert load_story_bundle(bundle.story.id, root=tmp_path).story.title == "The Farm"
     assert [e["kind"] for e in read_api_log(bundle.story.id, tmp_path)] == ["turn_request"]
+
+
+def test_what_holds_a_left_storys_pictures_doesnt_keep_the_story(tmp_path: Path):
+    """A picture that failed holds the store until it is dismissed: the story's
+    words, a private scene's among them, aren't kept in memory with it."""
+    bundle = StoryBundle(story=Story(title="The Farm"))
+    save_story_bundle(bundle, root=tmp_path)
+    session = StorySession(bundle, Config(), MockChatProvider([""]), root=tmp_path)
+    store, left = session.pictures, weakref.ref(session)
+    shutil.rmtree(story_dir(bundle.story.id, tmp_path))
+    assert store.alive()  # open: it is written again
+    session.close()
+    assert not store.alive()
+    del session
+    gc.collect()
+    assert left() is None and not store.alive()
 
 
 # --- an opening turn whose file couldn't be taken away ----------------------------------

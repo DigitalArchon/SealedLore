@@ -75,9 +75,16 @@ def file_name(relative: str) -> str:
 class DiskPictures:
     """A story's own folder (`storage.images`), and its API log."""
 
-    def __init__(self, story_id: str, root: Path | None = None) -> None:
+    def __init__(
+        self,
+        story_id: str,
+        root: Path | None = None,
+        *,
+        in_use: Callable[[], bool] | None = None,
+    ) -> None:
         self.story_id = story_id
         self.root = root
+        self._in_use = in_use  # whether the story is open here (`alive`)
         # What the disk had no room for (`keep`, `log_paid`), oldest first.
         # A job adds to its end; the window's thread takes from its front.
         self._waiting: list[Callable[[], object]] = []
@@ -168,7 +175,12 @@ class DiskPictures:
 
     def alive(self) -> bool:
         # Deleted while a picture was drawn: nothing is kept for it. (Nor would
-        # writing it bring the folder back: `paths.kept_folder`.)
+        # writing it bring the folder back: `paths.kept_folder`.) SealedLore
+        # closes a story before it deletes it: one still open whose folder has
+        # gone was taken away from outside, and is saved again from memory, so
+        # what is paid for waits for that.
+        if self._in_use is not None and self._in_use():
+            return True
         return (story_dir(self.story_id, self.root) / "story.json").is_file()
 
     def log(self, kind: str, body: dict[str, Any]) -> str:

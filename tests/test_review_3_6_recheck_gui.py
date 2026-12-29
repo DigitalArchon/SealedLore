@@ -4,6 +4,7 @@ fails on 99031681 but where it says it is a guard."""
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 
 import pytest
@@ -16,16 +17,23 @@ from PySide6.QtWidgets import QMessageBox
 from sealedlore.gui.main_window import MainWindow
 from sealedlore.gui.settings_dialog import SettingsDialog
 from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.image import GeneratedImage
+from sealedlore.models.story import Story
+from sealedlore.models.video import GeneratedVideo
 from sealedlore.storage import keychain, repository
 from sealedlore.storage.first_turn import FIRST_TURN_FILE
 from sealedlore.storage.paths import story_dir
 from sealedlore.storage.repository import (
+    StoryBundle,
     copy_config,
+    delete_story,
     keep_refilled,
     load_config,
     load_config_or_recover,
+    load_story_bundle,
     refill_keys,
     save_config,
+    save_story_bundle,
 )
 from tests.test_chat_gui import app, wait_for  # noqa: F401 - app is a fixture
 from tests.test_keychain_unlock import KEY, ring  # noqa: F401 - ring is a fixture
@@ -190,6 +198,42 @@ def test_a_new_phone_address_behind_a_slow_save_leaves_no_old_key(
     assert not window._unsaved
     assert set(memory_keychain.store.values()) == {"K2"}
     assert load_config(tmp_path).phone.service_id == ""
+    window.close()
+
+
+# --- a story's folder taken away while it is open ----------------------------------------------
+
+
+@pytest.mark.parametrize("what", ["a video", "a picture"])
+def test_what_is_paid_for_waits_for_an_open_storys_folder(app, tmp_path, what):  # noqa: F811
+    """Taken away from outside (a sync, a file manager), not deleted here: the
+    story is written again from memory, and what came meanwhile with it."""
+    bundle = StoryBundle(story=Story(title="The Farm"))
+    save_story_bundle(bundle, root=tmp_path)
+    story_id = bundle.story.id
+    window = MainWindow(root=tmp_path, use_mock=True)
+    window.open_story(story_id)
+    store = window.session.pictures
+    shutil.rmtree(story_dir(story_id, tmp_path))
+    assert store.alive()
+    if what == "a video":
+        record = GeneratedVideo(
+            id="v1", prompt="snow", model="wan", status="pending", api="nanogpt", base_url="x"
+        )
+        window._on_video_accepted(story_id, record, store)
+    else:
+        store.keep("images/one.png", b"x")
+        record = GeneratedImage(file="images/one.png", prompt="snow", model="hidream", size="")
+        window._on_image_finished("job-1", story_id, [record], store)
+    assert "picture or video just made" in window._whats_unsaved()
+    window._try_saving()
+    assert not window._unsaved
+    kept = store.videos() if what == "a video" else store.images()
+    assert [one.id for one in kept] == [record.id]
+    assert load_story_bundle(story_id, root=tmp_path).story.title == "The Farm"
+    window._close_story()
+    delete_story(story_id, root=tmp_path)
+    assert not store.alive()  # closed, then deleted: nothing waits for it
     window.close()
 
 

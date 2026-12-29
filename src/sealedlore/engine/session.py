@@ -5880,7 +5880,17 @@ class StorySession(
         """Where this story's pictures are kept: its folder, or for a chat
         kept in memory only, memory (`storage.picture_store`)."""
         if not self.memory_only:
-            return DiskPictures(self.story.id, self.root)
+            here = weakref.ref(self)
+
+            def open_here() -> bool:
+                """Asked by a store that outlives the story's being open (a
+                picture still being drawn, one that failed), and must not keep
+                a story that has been left in memory, a private scene's words
+                with it."""
+                session = here()
+                return session is not None and not session._closed
+
+            return DiskPictures(self.story.id, self.root, in_use=open_here)
         if self._memory_pictures is None:
             self._memory_pictures = MemoryPictures(self._log)
         return self._memory_pictures

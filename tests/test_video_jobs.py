@@ -31,8 +31,9 @@ from sealedlore.storage.images import (
     is_story_file,
     write_story_file,
 )
+from sealedlore.storage.paths import story_dir
 from sealedlore.storage.picture_store import DiskPictures, MemoryPictures
-from sealedlore.storage.repository import StoryBundle, read_api_log, save_story_bundle
+from sealedlore.storage.repository import StoryBundle, delete_story, read_api_log, save_story_bundle
 from sealedlore.storage.video_meta import strip_video_metadata
 from tests.conftest import make_exchange
 
@@ -162,6 +163,18 @@ def test_a_video_that_fails_is_marked_and_not_counted(tmp_path: Path, saved: Sto
     assert failed.status == "failed" and failed.error == "Content flagged."
     report = usage_report(read_api_log(saved.story.id, root=tmp_path))
     assert "Videos" not in {line.label for line in report.lines}, "NanoGPT refunds a failure"
+
+
+def test_a_video_that_fails_for_a_deleted_story_says_nothing_of_its_log(
+    tmp_path: Path, saved: StoryBundle
+):
+    store = DiskPictures(saved.story.id, tmp_path)
+    videos = client(Endpoint(states=["FAILED"], fail="Content flagged."))
+    pending = submit_video(videos, request(saved), store)
+    delete_story(saved.story.id, root=tmp_path)
+    failed = follow_video(videos, pending, store, poll_seconds=0)
+    assert failed.status == "failed" and failed.error == "Content flagged."
+    assert not story_dir(saved.story.id, tmp_path).exists()
 
 
 def test_stop_waiting_leaves_it_pending_to_be_followed_again(tmp_path: Path, saved: StoryBundle):
