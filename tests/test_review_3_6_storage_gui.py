@@ -21,9 +21,16 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
+from sealedlore.gui.window_phone import NO_TOR, SETTINGS_UNREAD  # noqa: E402
+from sealedlore.models.config import Config, ProviderConfig  # noqa: E402
 from sealedlore.storage import collection, disk  # noqa: E402
 from sealedlore.storage.paths import COLLECTION_ID  # noqa: E402
-from sealedlore.storage.repository import load_story_bundle, read_api_log  # noqa: E402
+from sealedlore.storage.repository import (  # noqa: E402
+    load_config,
+    load_story_bundle,
+    read_api_log,
+    save_config,
+)
 
 
 @pytest.fixture
@@ -515,3 +522,75 @@ def test_a_long_word_is_broken_only_where_it_is_shown(app):
         assert body.source == text, "what is edited, sent and copied by the app is as written"
         # Find's places in the text are the label's own.
         assert shown_text(text).index("Seven") == shown_text("He screams. Seven").index("Seven")
+
+
+# --- S2: a config.json that is there and can't be opened --------------------------------
+
+
+def _settings_out_of_reach(monkeypatch, root: Path) -> bytes:
+    """Settings of the author's in the data folder, that can't be opened."""
+    root.mkdir()
+    farm = ProviderConfig(name="farm", base_url="https://models.example.org/v1", model="farm-1")
+    save_config(Config(providers=[farm], text_scale=1.0, show_dice_rolls=False), root)
+    path = root / "config.json"
+    theirs, read = path.read_bytes(), Path.read_bytes
+
+    def read_bytes(self):
+        if self == path:
+            raise PermissionError(13, "Permission denied", str(self))
+        return read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    return theirs
+
+
+def test_settings_that_cant_be_opened_are_said_and_left_as_they_are(app, tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    with monkeypatch.context() as patched:
+        theirs = _settings_out_of_reach(patched, root)
+        window = MainWindow(root=root, use_mock=True)
+    try:
+        banner = window.saving_banner
+        assert not banner.isHidden() and "couldn't be opened" in banner.message.text()
+        # Everything the window saves by itself, and a page over the whole of it.
+        window.set_show_dice_rolls(not window.config.show_dice_rolls)
+        window.show_collection(True)
+        assert not banner.isHidden()
+        window.show_collection(False)
+        assert window.start_phone_access() in (SETTINGS_UNREAD, NO_TOR)
+        banner.dismiss_button.click()
+        assert banner.isHidden()
+    finally:
+        window.close()
+    assert (root / "config.json").read_bytes() == theirs
+    assert [p.name for p in load_config(root).providers] == ["farm"]
+
+
+def test_saving_settings_over_ones_that_couldnt_be_opened_asks_and_keeps_them(
+    app, tmp_path, monkeypatch
+):
+    root = tmp_path / "data"
+    with monkeypatch.context() as patched:
+        theirs = _settings_out_of_reach(patched, root)
+        window = MainWindow(root=root, use_mock=True)
+    asked: list[str] = []
+    answers = [QMessageBox.Cancel, QMessageBox.Save]
+
+    def question(_parent, title, *_args, **_kwargs):
+        asked.append(title)
+        return answers.pop(0)
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    try:
+        window.config.show_dice_rolls = True
+        window._settings_saved(None, None)
+        assert (root / "config.json").read_bytes() == theirs
+        assert not window.saving_banner.isHidden()
+        window._settings_saved(None, None)
+        assert load_config(root).show_dice_rolls is True
+        assert (root / "config.json.broken").read_bytes() == theirs
+        assert window.saving_banner.isHidden()
+        window._settings_saved(None, None)
+    finally:
+        window.close()
+    assert asked == ["Replace the settings that couldn't be opened?"] * 2

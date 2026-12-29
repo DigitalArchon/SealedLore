@@ -43,6 +43,7 @@ from sealedlore.storage.atomic import (
     parse_jsonl_lines,
     read_json,
     read_jsonl,
+    save_problem,
     sweep_temps,
 )
 from sealedlore.storage.formats import (
@@ -51,6 +52,7 @@ from sealedlore.storage.formats import (
     NewerStory,
     format_of,
     newer_config_words,
+    unread_config_words,
     with_format,
 )
 from sealedlore.storage.images import (
@@ -119,18 +121,21 @@ def save_config(config: Config, root: Path | None = None, *, wait: float | None 
     thread's save (CONFIG_LOCK) is waited for, after which nothing is saved
     this time (the window as it closes, behind a job let go of); without it,
     for as long as that save takes. Whether it was saved (or stood as
-    saved)."""
+    saved). Raises OSError when the file can't be written."""
     if not CONFIG_LOCK.acquire(timeout=-1 if wait is None else max(0.0, wait)):
         return False
     try:
-        if config_newer(root) is not None:
+        if config_newer(root) is not None or config_unread(root) is not None:
             # A newer SealedLore's settings stand until the author says
             # otherwise (`save_over_newer`): written here, what only it knows
+            # would be gone. So do settings that couldn't be opened
+            # (`save_over_unread`): these are the defaults, and all of it
             # would be gone.
             return True
         if let_go_here():
             return False  # a job let go of writes nothing, the keychain included
         ensure_data_home(root)
+        _keep_damaged(root)
         content, keys = _as_written(config, root)
         try:
             atomic_write_json(
@@ -143,7 +148,10 @@ def save_config(config: Config, root: Path | None = None, *, wait: float | None 
         for slot in keys.unneeded:
             keychain.remove(slot, root)
         for field in LISTINGS:
-            _keep_listing(config, root, field)
+            try:
+                _keep_listing(config, root, field)
+            except OSError:
+                pass  # a day's cache, written with a later save: the settings are saved
         return True
     finally:
         CONFIG_LOCK.release()
@@ -168,6 +176,48 @@ def save_over_newer(root: Path | None = None) -> None:
     """The author's yes: from now on the settings are this version's to
     save, and whatever only the newer one knew goes with the next save."""
     _NEWER_CONFIG.pop(_config_key(root), None)
+
+
+# config.json files that were there at the start and couldn't be opened
+# (another account's, held by another program, a disk that reports an error),
+# by path, and why. What is in them isn't known, and the settings in use are
+# the defaults: saved over them, every endpoint, saved prompt and paired phone
+# would be gone, and with them which keys the keychain holds.
+_UNREAD_CONFIG: dict[Path, str] = {}
+
+# Damaged ones whose copy couldn't be written beside them at the start (a full
+# disk), by path, as they were read: kept there before the first save instead.
+_DAMAGED_CONFIG: dict[Path, bytes] = {}
+
+
+def config_unread(root: Path | None = None) -> str | None:
+    """Why this run's config.json couldn't be opened, and so isn't saved
+    over; None when it was read, or there was none."""
+    return _UNREAD_CONFIG.get(_config_key(root))
+
+
+def save_over_unread(root: Path | None = None) -> Path | None:
+    """The author's yes: the file that couldn't be opened is renamed, beside
+    where it was (`config.json.broken`, `_aside_names`), and from now on the
+    settings are saved. The name it has now, None when it has gone meanwhile.
+    Raises OSError, and still holds, when it can't be renamed."""
+    path = config_file(root)
+    aside = next(name for name in _aside_names(path) if not os.path.lexists(name))
+    try:
+        os.rename(path, aside)
+    except FileNotFoundError:
+        aside = None
+    _UNREAD_CONFIG.pop(_config_key(root), None)
+    return aside
+
+
+def _keep_damaged(root: Path | None) -> None:
+    """Before the first save over a damaged config.json that couldn't be
+    copied aside at the start: the copy, or OSError and no save."""
+    raw = _DAMAGED_CONFIG.get(_config_key(root))
+    if raw is not None:
+        _set_aside(config_file(root), raw)
+        del _DAMAGED_CONFIG[_config_key(root)]
 
 
 # The old default of `Config.lore_retrieval_k`, which every config.json saved
@@ -593,10 +643,14 @@ def load_config_or_recover(root: Path | None = None) -> tuple[Config, str | None
     edits, saved prompts and paired phones with it. A file that isn't JSON
     at all (a torn write) starts over from the defaults. Either way the file
     as it was is kept beside it first (`_set_aside`), never over an earlier
-    copy, so what was dropped can be copied back by hand. A keychain that
-    couldn't give the keys back is noted too.
+    copy, so what was dropped can be copied back by hand. A file that can't
+    be opened at all is left alone, and nothing is saved over it this run
+    (`config_unread`). A keychain that couldn't give the keys back is noted
+    too.
     """
     path = config_file(root)
+    _UNREAD_CONFIG.pop(_config_key(root), None)
+    _DAMAGED_CONFIG.pop(_config_key(root), None)
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -604,8 +658,11 @@ def load_config_or_recover(root: Path | None = None) -> tuple[Config, str | None
         _take_listings(config, root)
         return config, _fill_keys(config, root)
     except OSError as exc:
-        reason = _first_line(exc)
-        return Config(), f"Settings couldn't be read ({reason}); starting with the defaults."
+        # Not known to be damaged, only out of reach: left as it is, and
+        # nothing saved over it (`save_config`).
+        reason = save_problem(exc, writing=False)
+        _UNREAD_CONFIG[_config_key(root)] = reason
+        return Config(), unread_config_words(path, reason)
     try:
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
@@ -613,12 +670,12 @@ def load_config_or_recover(root: Path | None = None) -> tuple[Config, str | None
         if nests_deeper(data):
             raise ValueError("nested far deeper than settings ever are")
     except (ValueError, RecursionError) as exc:  # RecursionError: nesting, on 3.11
-        aside = _set_aside(path, raw)
-        if aside is not None:
+        kept = _kept_aside(path, raw, root)
+        if kept:
             path.unlink(missing_ok=True)
         return Config(), (
             f"Settings couldn't be read ({_first_line(exc)}); starting with the defaults."
-            + (f" The old file is kept as {aside.name}." if aside is not None else "")
+            + (f" The old file is kept as {kept}." if kept else "")
         )
     config, dropped = _what_validates(data)
     if config is not None:
@@ -627,8 +684,8 @@ def load_config_or_recover(root: Path | None = None) -> tuple[Config, str | None
     if newer := _note_format(data, root):
         notes.append(newer)
     if dropped:
-        aside = _set_aside(path, raw)
-        kept = f" The file as it was is kept as {aside.name}." if aside is not None else ""
+        name = _kept_aside(path, raw, root)
+        kept = f" The file as it was is kept as {name}." if name else ""
         if config is None:
             notes.append(
                 "Settings couldn't be read (they may be from a newer SealedLore); starting "
@@ -698,13 +755,19 @@ def _drop(data: dict[str, Any], location: tuple[Any, ...]) -> str | None:
     return where
 
 
-def _set_aside(path: Path, raw: bytes) -> Path | None:
+def _aside_names(path: Path) -> Iterator[Path]:
+    """`config.json.broken`, then `.broken-2` and on."""
+    for number in range(1, 1000):
+        yield path.with_name(path.name + (".broken" if number == 1 else f".broken-{number}"))
+
+
+def _set_aside(path: Path, raw: bytes) -> Path:
     """The file's bytes as they were, copied beside it as `config.json.broken`,
     or `.broken-2` and on when that is taken: never over an earlier copy,
     which may hold what another start dropped. A copy already holding these
-    bytes is used again. None when nothing could be written."""
-    for number in range(1, 1000):
-        aside = path.with_name(path.name + (".broken" if number == 1 else f".broken-{number}"))
+    bytes is used again. Raises OSError when nothing could be written, and
+    then leaves no part of a copy."""
+    for aside in _aside_names(path):
         try:
             if aside.read_bytes() == raw:
                 return aside
@@ -717,12 +780,26 @@ def _set_aside(path: Path, raw: bytes) -> Path | None:
             fd = open_private(aside, os.O_WRONLY | os.O_EXCL)
         except FileExistsError:
             continue
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
         except OSError:
-            return None
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(raw)
+            aside.unlink(missing_ok=True)
+            raise
         return aside
-    return None
+    raise FileExistsError(f"too many copies of {path.name} beside it already")
+
+
+def _kept_aside(path: Path, raw: bytes, root: Path | None) -> str:
+    """A damaged config.json copied beside it: the copy's name, or "" when it
+    couldn't be written, and then the first save makes it (`_keep_damaged`)."""
+    try:
+        return _set_aside(path, raw).name
+    except OSError:
+        _DAMAGED_CONFIG[_config_key(root)] = raw
+        return ""
 
 
 def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
@@ -893,8 +970,6 @@ def _take_away(path: Path) -> str:
     author of it. Removed only once its copy is written."""
     try:
         aside = _set_aside(path, path.read_bytes())
-        if aside is None:
-            return ""
         path.unlink()
     except OSError:
         return ""

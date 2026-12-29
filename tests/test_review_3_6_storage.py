@@ -21,11 +21,11 @@ from sealedlore import tree
 from sealedlore.engine.branches import branches
 from sealedlore.engine.usage import usage_report
 from sealedlore.models import node as node_model
-from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.config import Config, ProviderConfig, SavedPrompt
 from sealedlore.models.node import Node, Usage
 from sealedlore.models.story import Story
 from sealedlore.providers import base
-from sealedlore.storage import atomic, collection, disk, keychain
+from sealedlore.storage import atomic, collection, disk, keychain, repository
 from sealedlore.storage.archive import archive_data, read_archive
 from sealedlore.storage.collection_backup import new_log_entries, open_backup, write_backup
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
@@ -36,6 +36,7 @@ from sealedlore.storage.repository import (
     copy_story,
     iter_api_log,
     load_config,
+    load_config_or_recover,
     load_story_bundle,
     read_api_log,
     save_config,
@@ -551,8 +552,6 @@ def test_a_copy_that_cant_be_finished_leaves_nothing_behind(tmp_path, monkeypatc
 
 
 def test_a_new_story_is_saved_whole_or_not_at_all(tmp_path, monkeypatch):
-    from sealedlore.storage import repository
-
     bundle = _doomsville()
     folder = story_dir(bundle.story.id, tmp_path)
     with monkeypatch.context() as patched:
@@ -581,3 +580,176 @@ def test_why_something_wasnt_saved_is_said_in_words(tmp_path):
         "No space left on device"
     )
     assert say(OSError("odd")) == "odd"
+
+
+# --- S2: a config.json that is there and can't be opened --------------------------------
+
+
+def _out_of_reach(monkeypatch, path: Path) -> None:
+    """The file is there, and opening it is refused (another account's, held
+    by another program), whichever way it is read."""
+    read, opened = Path.read_bytes, atomic.__dict__.get("open", open)
+
+    def read_bytes(self):
+        if self == path:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return read(self)
+
+    def open_(file, *args, **kwargs):
+        if Path(file) == path:
+            raise PermissionError(errno.EACCES, "Permission denied", str(file))
+        return opened(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(atomic, "open", open_, raising=False)
+
+
+ADDRESS = "https://models.example.org/v1"
+
+
+def _with_settings(root: Path) -> bytes:
+    """Settings of the author's, their key in the keychain; the file's bytes."""
+    config = Config(providers=[ProviderConfig(name="farm", base_url=ADDRESS, api_key=KEY)])
+    config.chat_prompts = [SavedPrompt(name="Plain", text="Be brief.")]
+    config.phone.shared_stories = ["story-1"]
+    save_config(config, root)
+    return (root / "config.json").read_bytes()
+
+
+def test_settings_that_cant_be_opened_are_never_saved_over(tmp_path, monkeypatch, memory_keychain):
+    theirs = _with_settings(tmp_path)
+    keys = dict(memory_keychain.store)
+    keychain.forget()
+    with monkeypatch.context() as patched:
+        _out_of_reach(patched, tmp_path / "config.json")
+        config, notice = load_config_or_recover(tmp_path)
+    assert config.providers == []
+    assert notice and "couldn't be opened" in notice and "isn't allowed to open it" in notice
+    # What the window does after nearly everything, and as it closes.
+    config.text_scale = 1.5
+    assert save_config(config, tmp_path)
+    assert (tmp_path / "config.json").read_bytes() == theirs
+    assert memory_keychain.store == keys
+    # Opened at the next start, everything is as it was.
+    keychain.forget()
+    config, notice = load_config_or_recover(tmp_path)
+    assert notice is None and config.providers[0].api_key == KEY
+    assert config.chat_prompts[0].name == "Plain" and config.phone.shared_stories == ["story-1"]
+    config.text_scale = 1.25
+    save_config(config, tmp_path)
+    assert load_config(tmp_path).text_scale == 1.25
+
+
+def test_settings_that_couldnt_be_opened_are_kept_when_the_author_replaces_them(
+    tmp_path, monkeypatch, memory_keychain
+):
+    theirs = _with_settings(tmp_path)
+    keys = dict(memory_keychain.store)
+    (tmp_path / "config.json.broken").write_text("an earlier copy", encoding="utf-8")
+    with monkeypatch.context() as patched:
+        _out_of_reach(patched, tmp_path / "config.json")
+        config, _notice = load_config_or_recover(tmp_path)
+        aside = repository.save_over_unread(tmp_path)
+    assert aside == tmp_path / "config.json.broken-2" and aside.read_bytes() == theirs
+    assert repository.config_unread(tmp_path) is None
+    config.text_scale = 1.5
+    save_config(config, tmp_path)
+    assert load_config(tmp_path).text_scale == 1.5
+    assert memory_keychain.store == keys, "the old settings still name them"
+    assert (tmp_path / "config.json.broken").read_text(encoding="utf-8") == "an earlier copy"
+
+
+@pytest.mark.parametrize("what", ["not JSON", "a value it can't use"])
+def test_a_damaged_config_is_copied_before_it_is_saved_over(tmp_path, monkeypatch, what):
+    """The disk full at the start: the copy that couldn't be written then is
+    written before the first save, or nothing is saved."""
+    _with_settings(tmp_path)
+    path = tmp_path / "config.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["recall_k"] = 9_999
+    path.write_text("{torn" if what == "not JSON" else json.dumps(data), encoding="utf-8")
+    theirs = path.read_bytes()
+    with monkeypatch.context() as full:
+        full.setattr(repository, "open_private", lambda *_a: _full_disk())
+        config, notice = load_config_or_recover(tmp_path)
+        assert notice and "is kept as" not in notice
+        with pytest.raises(OSError):
+            save_config(config, tmp_path)
+        assert path.read_bytes() == theirs
+    save_config(config, tmp_path)
+    assert (tmp_path / "config.json.broken").read_bytes() == theirs
+    assert json.loads(path.read_text(encoding="utf-8"))["recall_k"] == Config().recall_k
+    save_config(config, tmp_path)
+    assert not (tmp_path / "config.json.broken-2").exists()
+
+
+def test_half_a_copy_of_a_damaged_config_isnt_left_as_one(tmp_path, monkeypatch):
+    """The disk fills as the copy is written: the start goes on, and no part
+    of a copy is there to be taken for the file."""
+    path = tmp_path / "config.json"
+    path.write_text("{torn", encoding="utf-8")
+    with monkeypatch.context() as full:
+        full.setattr(
+            repository.os,
+            "fdopen",
+            lambda fd, *a, real=os.fdopen: _FullAfter(real(fd, *a)),
+        )
+        _config, notice = load_config_or_recover(tmp_path)
+    assert notice and path.read_text(encoding="utf-8") == "{torn"
+    assert not list(tmp_path.glob("config.json.broken*"))
+
+
+class _FullAfter:
+    """A file the disk has room for one byte of."""
+
+    def __init__(self, handle) -> None:
+        self.handle = handle
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.handle.close()
+
+    def write(self, data: bytes) -> int:
+        self.handle.write(data[:1])
+        self.handle.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_settings_are_saved_though_a_models_listing_cant_be(tmp_path, monkeypatch):
+    """The listing is a day's cache in a file of its own."""
+    config = Config(image_models=[{"id": "hidream"}], text_scale=1.5)
+    write = repository.atomic_write_json
+
+    def full(path, *args, **kwargs):
+        if path.name == "image_models.json":
+            _full_disk()
+        return write(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(repository, "atomic_write_json", full)
+        assert save_config(config, tmp_path)
+    assert load_config(tmp_path).text_scale == 1.5
+    save_config(config, tmp_path)
+    assert load_config(tmp_path).image_models == [{"id": "hidream"}]
+
+
+@pytest.mark.parametrize("what", ["out of reach", "damaged"])
+def test_configure_leaves_settings_it_cant_read_and_says_so(tmp_path, monkeypatch, what):
+    from sealedlore import cli
+
+    monkeypatch.setattr(cli, "no_core_dumps", lambda: None)
+    theirs = _with_settings(tmp_path)
+    path = tmp_path / "config.json"
+    if what == "damaged":
+        theirs = theirs[:-20]
+        path.write_bytes(theirs)
+    command = ["--data-dir", str(tmp_path), "configure", "--api-key", "sk-new-0003"]
+    with monkeypatch.context() as patched:
+        if what == "out of reach":
+            _out_of_reach(patched, path)
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(command)
+    assert "can't be read" in str(stopped.value) and "Nothing was changed" in str(stopped.value)
+    assert path.read_bytes() == theirs

@@ -21,6 +21,7 @@ which every version reads.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 # The key in story.json and config.json. (A backup's and a scenario's own
@@ -72,4 +73,13 @@ def newer_config_words(found: int) -> str:
         f"{CONFIG_FORMAT}). They are used as far as this version understands them, and nothing "
         "is saved over them, so the newer version finds them as it left them: a change made "
         "here lasts until you quit, unless you save Settings and say to."
+    )
+
+
+def unread_config_words(path: Path, why: str) -> str:
+    return (
+        f"SealedLore's settings couldn't be opened ({path}: {why}), so these are the defaults. "
+        "The file is left as it is, and so are the API keys in the keychain: nothing is saved "
+        "over it, and a change made here lasts until you quit. Once the file can be opened "
+        "again, start SealedLore again and your settings are back."
     )

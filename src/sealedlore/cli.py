@@ -139,6 +139,25 @@ Commands
 Anything else is your turn, spoken by the current speaker."""
 
 
+def saved_settings(root: Path | None) -> Config:
+    """config.json, or why it can't be used, in words. Never the defaults in
+    its place: a command that saves would put them over it."""
+    try:
+        return load_config(root=root)
+    except (OSError, ValueError, RecursionError) as exc:
+        why = save_problem(exc, writing=False).splitlines()[0]
+        damaged = (
+            ""
+            if isinstance(exc, OSError)
+            else " Open SealedLore's window: it keeps the file as it is beside a new one, and "
+            "carries on with what can be read."
+        )
+        raise SystemExit(
+            f"The settings can't be read ({config_file(root)}: {why}). Nothing was changed."
+            + damaged
+        ) from exc
+
+
 def build_provider(config: Config, *, mock: bool) -> ChatProvider:
     """The one provider every call goes through: it sends each request to
     the endpoint its model names (providers/endpoints.py)."""
@@ -157,7 +176,7 @@ def cmd_configure(args: argparse.Namespace) -> int:
     it: "Anthropic", reached as "Anthropic::claude-opus-5-5", and made the
     default only with `--make-default` or when it is the first)."""
     root: Path | None = args.data_dir
-    config = load_config(root=root)
+    config = saved_settings(root)
     if (found := config_newer(root)) is not None:
         raise SystemExit(
             f"These settings were saved by a newer SealedLore (format {found}): configure "
@@ -318,7 +337,7 @@ def cmd_new(args: argparse.Namespace) -> int:
 
 def cmd_generate(args: argparse.Namespace) -> int:
     root: Path | None = args.data_dir
-    config = load_config(root=root)
+    config = saved_settings(root)
     provider = build_provider(config, mock=args.mock)
     active = config.active_provider()
     chat_model = active.model if active else None
@@ -1119,7 +1138,7 @@ def build_embeddings(config: Config, root: Path | None = None) -> EmbeddingBacke
 
 def cmd_chat(args: argparse.Namespace) -> int:
     root: Path | None = args.data_dir
-    config = load_config(root=root)
+    config = saved_settings(root)
     provider = build_provider(config, mock=args.mock)
     try:
         session = StorySession.load(

@@ -52,7 +52,7 @@ from sealedlore.storage import keychain
 from sealedlore.storage.atomic import read_json
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import data_home, story_dir
-from sealedlore.storage.repository import save_config
+from sealedlore.storage.repository import config_unread, save_config
 from sealedlore.tree import path_to
 
 if TYPE_CHECKING:
@@ -90,6 +90,12 @@ KEY_MISSING = (
     "The phone address's key is missing from the keychain, so phones can't find this "
     "computer at its address. Make a new address (File → Phone devices… → New address…) "
     "and pair the phones again."
+)
+
+SETTINGS_UNREAD = (
+    "SealedLore's settings couldn't be opened when it started, so this computer's address "
+    "for phones and the phones paired with it aren't known. Start SealedLore again once they "
+    "can be opened."
 )
 
 
@@ -133,6 +139,10 @@ class PhoneWindow:
         tor = find_tor()
         if tor is None:
             return NO_TOR_WINDOWS if sys.platform == "win32" else NO_TOR
+        if config_unread(self.root) is not None:
+            # The address and the paired phones are in the settings: a new
+            # address made now would be nobody's, and gone at the next start.
+            return SETTINGS_UNREAD
         phone = self.config.phone
         if "phone" in self.config.keychain_slots and not phone.onion.api_key:
             # Never a new key over one that can't be read: every paired phone

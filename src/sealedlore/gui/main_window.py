@@ -168,6 +168,7 @@ from sealedlore.gui.window_phone import PhoneWindow
 from sealedlore.gui.window_plot import PlotWindow
 from sealedlore.gui.window_private import REEMBED_PAUSED, PrivateWindow
 from sealedlore.gui.window_retakes import RetakesWindow
+from sealedlore.gui.window_saves import SavesWindow
 from sealedlore.gui.window_story_suggestions import (
     ACTION_TIP as SUGGESTIONS_TIP,
 )
@@ -238,6 +239,7 @@ from sealedlore.storage.prompt_sets import PROMPT_SET_SUFFIX
 from sealedlore.storage.repository import (
     StoryBundle,
     config_newer,
+    config_unread,
     copy_config,
     copy_story,
     iter_api_log,
@@ -457,6 +459,7 @@ class MainWindow(
     TavernFiringWindow,
     AlwaysOnWindow,
     EditsWindow,
+    SavesWindow,
     SwapWindow,
     QMainWindow,
 ):
@@ -583,7 +586,10 @@ class MainWindow(
             # The start's note offers Unlock beside it, and it stays there
             # until the keys are read: a note alone said "restart".
             self.unlock_button.show()
-        if config_notice:
+        # What the status bar would say of settings that couldn't be opened
+        # stays over the window instead.
+        self._sync_saving_banner()
+        if config_notice and config_unread(root) is None:
             self.statusBar().showMessage(config_notice, 30000)
 
     # --- construction ------------------------------------------------------
@@ -638,6 +644,9 @@ class MainWindow(
         # the composer sat on the separators.
         centre_layout.setContentsMargins(CENTRE_MARGIN, 8, CENTRE_MARGIN, 10)
         centre_layout.setSpacing(10)
+        # First, and over a page that takes the whole window too.
+        self._init_saves()
+        centre_layout.addWidget(self.saving_banner)
         # How the open story or chat is set up, always in view (read-only).
         self.session_line = SessionLine()
         centre_layout.addWidget(self.session_line)
@@ -2500,7 +2509,10 @@ class MainWindow(
 
     def _may_save_settings(self) -> bool:
         """Before the author's own save of Settings or the prompts: settings a
-        newer SealedLore saved are written over only if they say so."""
+        newer SealedLore saved, or that couldn't be opened, are written over
+        only if they say so."""
+        if (why := config_unread(self.root)) is not None:
+            return self._may_replace_settings(why)
         found = config_newer(self.root)
         if found is None:
             return True

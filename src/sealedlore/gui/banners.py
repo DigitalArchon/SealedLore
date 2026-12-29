@@ -17,6 +17,38 @@ from sealedlore.gui.plain_text import short
 from sealedlore.models.summary import Summary
 
 
+class SavingBanner(QFrame):
+    """Something of the author's isn't being saved. Above everything in the
+    window's centre, a page that takes the whole window included, and it
+    stays: said once in the status bar, it was gone before it was read."""
+
+    dismissed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("stalenessBanner")
+
+        self.message = QLabel()
+        self.message.setObjectName("stalenessText")
+        self.message.setWordWrap(True)
+
+        self.dismiss_button = QPushButton("Close this note")
+        self.dismiss_button.clicked.connect(self.dismissed)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
+        actions.addWidget(self.dismiss_button)
+        actions.addStretch(1)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+        layout.addWidget(self.message)
+        layout.addLayout(actions)
+        self.hide()
+
+
 class StalenessBanner(QFrame):
     rebuild_requested = Signal()
     dismissed = Signal()

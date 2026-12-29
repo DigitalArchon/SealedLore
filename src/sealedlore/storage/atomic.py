@@ -56,14 +56,22 @@ _WHY = {
 }
 
 
-def save_problem(exc: BaseException) -> str:
-    """Why something couldn't be written, in words for the author."""
+# The same for a file that couldn't be opened to be read.
+_WHY_UNREAD = _WHY | dict.fromkeys(
+    (errno.EACCES, errno.EPERM), "SealedLore isn't allowed to open it"
+)
+
+
+def save_problem(exc: BaseException, *, writing: bool = True) -> str:
+    """Why something couldn't be written (or, not `writing`, read), in words
+    for the author."""
     if isinstance(exc, shutil.Error):
         # A list of (from, to, why), one for each file of a folder's copy.
         first = exc.args[0][0] if exc.args and isinstance(exc.args[0], list) else ()
         return str(first[2]) if len(first) == 3 else "some of its files couldn't be copied"
     if isinstance(exc, OSError):
-        return _WHY.get(exc.errno, exc.strerror or str(exc) or type(exc).__name__)
+        why = _WHY if writing else _WHY_UNREAD
+        return why.get(exc.errno, exc.strerror or str(exc) or type(exc).__name__)
     if isinstance(exc, RecursionError):
         return "something in it is nested too deep"
     return str(exc) or type(exc).__name__
