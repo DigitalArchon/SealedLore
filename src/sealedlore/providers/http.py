@@ -23,6 +23,10 @@ Three things every client here needs and none should have to remember:
   (`_Client`), a refusal's body and a redirect's (one followed included) to
   `ERROR_BODY_BYTES` (`read_redirect_start`). (The DA apps' standard, Nov 14
   2026.)
+- **Every request opens a connection of its own.** A Stop ends a request by
+  shutting its socket down, and sees the socket only as it is opened
+  (`traced_socket`): on a connection kept from the request before, Stop did
+  nothing until the read timed out. One more TLS handshake a request.
 - **A request says nothing of the software but the app's name.** Every one
   goes with `USER_AGENT` ("SealedLore"), whatever headers it was given, and
   none of the headers by which a library describes itself and this computer
@@ -96,13 +100,19 @@ STOP_POLL_SECONDS = 0.1
 
 
 @contextmanager
-def shut_when(stopped: Callable[[], bool] | None) -> Iterator[dict[str, Any]]:
+def shut_when(
+    stopped: Callable[[], bool] | None, *, even_begun: bool = False
+) -> Iterator[dict[str, Any]]:
     """The extensions for one request (httpx's `extensions=`) whose socket is
     shut down as soon as `stopped()` says so, while the block lasts: for a
     request no provider's `cancel` reaches (a TEE reply's record, fetched
     after the reply). Without `stopped`, or with it saying so already as the
-    request begins (it is made all the same, as asked), none."""
-    if stopped is None or stopped():
+    request begins (it is made all the same, as asked), none; with
+    `even_begun`, one it says so of already is shut down as it opens (a Stop
+    pressed in the moment between the caller's look and this one would
+    otherwise never reach it). Its socket is seen as it is opened, so the
+    client must keep none (`make_client`'s don't)."""
+    if stopped is None or (not even_begun and stopped()):
         yield {}
         return
     lock = threading.Lock()
@@ -406,9 +416,11 @@ def says_only_its_name(request: httpx.Request) -> None:
 def make_client(base_url: str, **kwargs: Any) -> httpx.Client:
     """An httpx client for `base_url`: no proxies for a local endpoint, the
     redirect guard, only gzip and deflate, a reply read whole read to
-    REPLY_MAX_BYTES, and the app's own User-Agent (USER_AGENT, whatever
+    REPLY_MAX_BYTES, no connection kept for the next request (so that a Stop
+    reaches every one), and the app's own User-Agent (USER_AGENT, whatever
     `headers` says). `kwargs` go to `httpx.Client` as they are."""
     kwargs.setdefault("trust_env", not is_local(base_url))
+    kwargs.setdefault("limits", httpx.Limits(max_keepalive_connections=0))
     headers = httpx.Headers(kwargs.pop("headers", None))
     headers.setdefault("Accept-Encoding", ACCEPT_ENCODING)
     headers["User-Agent"] = USER_AGENT

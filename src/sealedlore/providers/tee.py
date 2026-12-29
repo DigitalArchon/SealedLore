@@ -814,7 +814,10 @@ class TeeClient:
                 # Of an attestation: each address waits only for what is left.
                 timeout = self._left(TIMEOUT_SECONDS if timeout is None else timeout)
             try:
-                with shut_when(stopped) as extensions:
+                # One of an attestation is never made after a Stop: only a
+                # reply's record is, which costs a moment.
+                attesting = self._deadline is not None
+                with shut_when(stopped, even_begun=attesting) as extensions:
                     response = self._client.get(
                         f"{base}{path}",
                         params=params,
@@ -902,9 +905,14 @@ class TeeClient:
         self._deadline = time.monotonic() + ATTEMPT_SECONDS
         try:
             attestation = self._attest()
-        except (ProviderError, ImportError):  # a refusal already; or no cryptography
-            raise
         except Exception as exc:  # noqa: BLE001 - whatever reading the evidence raised
+            if self.stopped is not None and self.stopped():
+                # A Stop ends it by shutting its request down, and whatever
+                # came of that says nothing of the enclave: no refusal. (One
+                # refused in the same moment is still `due`: checked again.)
+                raise StreamCancelled() from exc
+            if isinstance(exc, (ProviderError, ImportError)):
+                raise  # a refusal already; or no cryptography
             raise TeeRefused(
                 f"{self.model}'s attestation couldn't be read: what its provider sent isn't "
                 f"in the shape it should be ({type(exc).__name__})"
@@ -926,6 +934,8 @@ class TeeClient:
         gateway, unheard = self._attest_gateway()
         try:
             body, nonce = self._fetch_attestation()
+        except StreamCancelled:  # a Stop: no word on the enclave, so no refusal
+            raise
         except ProviderError as exc:
             if gateway is not None and exc.status_code == 504:
                 # nano-gpt's `tee_attestation_upstream_timeout`, asked twice (live, Nov 10
@@ -1037,6 +1047,8 @@ class TeeClient:
         their time."""
         try:
             body, nonce = self._fetch_attestation(aci=True)
+        except StreamCancelled:
+            raise
         except ProviderError as exc:
             # "report=aci is only available for models served through RedPill"
             return None, "" if exc.status_code == 400 else failure_words(exc)[:200]

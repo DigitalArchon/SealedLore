@@ -305,9 +305,14 @@ class PrivateRuntime:
         try:
             if "error" in outcome:
                 exc = outcome["error"]
-                if isinstance(exc, StreamCancelled):
+                if isinstance(exc, StreamCancelled) or stopped():
+                    # Whatever it raised once Stop was pressed is the Stop's
+                    # doing, not a word on the enclave: nothing is blocked,
+                    # and the next request attests it (it is still `due`).
                     self.tee_block = None if self.tee_block == attesting else self.tee_block
-                    raise exc
+                    if isinstance(exc, StreamCancelled):
+                        raise exc
+                    raise StreamCancelled() from exc
                 reason = failure_words(exc)
                 kind = unreached(exc)
                 if kind == "timed out":
