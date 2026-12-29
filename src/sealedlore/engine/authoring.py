@@ -1345,8 +1345,7 @@ def _all_scenes(bundle: StoryBundle) -> Iterator[SceneState]:
     yield bundle.story.scene
     yield bundle.story.setup.starting_scene
     for node in bundle.nodes:
-        if node.meta.scene is not None:
-            yield node.meta.scene
+        yield from node.meta.scene_cards()
 
 
 def _find_lore(bundle: StoryBundle, title: str | None) -> LoreEntry:

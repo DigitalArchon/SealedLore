@@ -87,6 +87,17 @@ class SceneState(BaseModel):
     set_at_node_id: str | None = None
 
 
+class SceneByHand(BaseModel):
+    """The scene card as the author set it at a passage, kept once a read of
+    what Continue added there has moved the passage's own card on: what Undo
+    goes back to, and what stands at another version of the passage, which
+    hasn't got the part that was added."""
+
+    card: SceneState
+    # The scenes on record as ended by this passage when the card was set, by id.
+    ended: list[str] = Field(default_factory=list)
+
+
 class SceneLogEntry(BaseModel):
     """A scene that has ended: where, who was there, and whether it was private.
 

@@ -13,6 +13,7 @@ import threading
 import time
 import traceback
 import weakref
+from copy import deepcopy
 from collections.abc import Callable, Collection, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -267,7 +268,7 @@ from sealedlore.models.node import (
 )
 from sealedlore.models.private import PrivateSpan
 from sealedlore.models.route import ROUTE_ROLES, ModelRoute
-from sealedlore.models.scene import SceneLogEntry, SceneSource, SceneState
+from sealedlore.models.scene import SceneByHand, SceneLogEntry, SceneSource, SceneState
 from sealedlore.models.story import Story
 from sealedlore.models.summary import Summary
 from sealedlore.models.supporting import CharacterSuggestion
@@ -442,7 +443,7 @@ class ReviewSnapshot:
     record_id: str | None
     # A move or a supporting rename rewrites the scene on every node, and a
     # model change becomes the provider's default: both come back too.
-    scenes: dict[str, SceneState | None] = field(default_factory=dict)
+    scenes: dict[str, tuple[SceneState | None, SceneByHand | None]] = field(default_factory=dict)
     provider_model: str | None = None
 
 
@@ -637,20 +638,11 @@ class _SceneRead:
     added: str = ""
 
 
-@dataclass(frozen=True)
-class _CardAsSet:
-    """The scene card as the author set it at a passage, and the scenes on
-    record then, before a read of what was added to the passage."""
-
-    node_id: str
-    card: SceneState
-    logged: Collection[str]
-
-
 # What is read of a passage's text, beside the scene and the plot: kept by a
 # copy of it with the same text (`_carry_state`).
 _READ_OF_THE_TEXT = (
     "scene",
+    "scene_by_hand",
     "scene_read",
     "scene_shortcuts",
     "looks_wanted",
@@ -738,9 +730,6 @@ class StorySession(
         self._retrieved_for: tuple[str | None, str] = (None, "")
         # The title and text each entry it holds had then, its names in.
         self._retrieved_as: dict[str, tuple[str, str]] = {}
-        # The author's scene card as they set it, once a read of what Continue
-        # added to its passage has moved it on: what Undo goes back to.
-        self._card_as_set: _CardAsSet | None = None
         self._decisions_client: DecisionsClient | None = None
         # Spend outside a turn or a summary — character scans — waiting for
         # the window to add it to the session's running cost.
@@ -2421,7 +2410,7 @@ class StorySession(
         if self.story.active_leaf_id == old.id:
             self.story.active_leaf_id = new.id
         if old.children and new.meta.scene is None and new.meta.chronicle is None:
-            self._carry_state(old, new)
+            self._carry_state(old, new, take=True)
         else:
             self._carry_corrections(old, new)
         move_continuation(self.nodes, old, new)
@@ -4207,12 +4196,12 @@ class StorySession(
         scene.source = source
         if source == "author":
             scene.changes = []
-        self._card_as_set = None
         path = self.path()
         scene.set_at_node_id = path[-1].id if path else None
         self.story.scene = scene
         if path:
             path[-1].meta.scene = scene.model_copy(deep=True)
+            path[-1].meta.scene_by_hand = None  # this is the author's card now
         elif not self.nodes:
             # Not begun: this is where it will begin (`sync_unstarted_scene`),
             # and whoever is ticked here is pinned present.
@@ -4263,16 +4252,16 @@ class StorySession(
         if card is None or new.meta.scene is not None:
             return
         logged = {entry.id for entry in self.story.scene_log}
-        if self._card_as_set is not None and self._card_as_set.node_id == old.id:
+        if old.meta.scene_by_hand is not None:
             # As the author set it, without what the read found in the part
             # that Continue added, which this version hasn't got.
-            card, logged = self._card_as_set.card, self._card_as_set.logged
+            card, logged = old.meta.scene_by_hand.card, set(old.meta.scene_by_hand.ended)
         card = card.model_copy(deep=True)
         card.set_at_node_id, card.changes = new.id, []
         new.meta.scene = card
         self._carry_log(old, new, logged)
 
-    def _carry_state(self, old: Node, new: Node, *, same: bool = False) -> None:
+    def _carry_state(self, old: Node, new: Node, *, same: bool = False, take: bool = False) -> None:
         """The story stands at `new`, which nothing has read, where it stood at
         `old`: a branch begun from a passage, or a take put in the place of
         one the story went on from. Left with nothing, `new` had the story
@@ -4283,7 +4272,9 @@ class StorySession(
         gets, and no model is asked. But its text may say otherwise, so its
         card keeps the id of the message it was set at, by which the next turn
         sent from `new` has it read first (`_read_if_unread`). `same`: the text
-        is `old`'s own, and so is all that was read of it."""
+        is `old`'s own, and so is all that was read of it. `take`: `new` is
+        another take, without what Continue added to `old`, so the author's own
+        card stands there as it was set."""
         kept = old.meta.model_copy(deep=True)
         if new.meta.looks is None:
             new.meta.looks = kept.looks
@@ -4292,6 +4283,13 @@ class StorySession(
         if new.meta.lore_picks is None:
             new.meta.lore_picks = kept.lore_picks
         new.meta.chronicle = kept.chronicle
+        by_hand = kept.scene_by_hand
+        if take and by_hand is not None:
+            card = by_hand.card
+            card.set_at_node_id, card.changes = new.id, []
+            new.meta.scene = card
+            self._carry_log(old, new, set(by_hand.ended))
+            return
         if same:
             for name in _READ_OF_THE_TEXT:
                 setattr(new.meta, name, getattr(kept, name))
@@ -4305,17 +4303,26 @@ class StorySession(
                 if path[index] is not old:
                     card.set_at_node_id = card.set_at_node_id or path[index].id
                 new.meta.scene = card
-        self._carry_log(old, new, {entry.id for entry in self.story.scene_log})
+        ids = self._carry_log(old, new, {entry.id for entry in self.story.scene_log})
+        if same and new.meta.scene_by_hand is not None:
+            copy = new.meta.scene_by_hand
+            copy.ended = [ids[i] for i in copy.ended if i in ids]
+            if copy.card.set_at_node_id == old.id:
+                copy.card.set_at_node_id = new.id
 
-    def _carry_log(self, old: Node, new: Node, logged: Collection[str]) -> None:
-        """The scenes among `logged` that ended at `old` ended at `new` too."""
+    def _carry_log(self, old: Node, new: Node, logged: Collection[str]) -> dict[str, str]:
+        """The scenes among `logged` that ended at `old` ended at `new` too.
+        The id of each one's copy, by its own."""
         log: list[SceneLogEntry] = []
+        ids: dict[str, str] = {}
         for entry in self.story.scene_log:
             log.append(entry)
             if entry.closed_at_node_id == old.id and entry.id in logged:
-                copied = {"id": new_id(), "closed_at_node_id": new.id}
+                ids[entry.id] = new_id()
+                copied = {"id": ids[entry.id], "closed_at_node_id": new.id}
                 log.append(entry.model_copy(update=copied))
         self.story.scene_log = log[-SCENE_LOG_KEPT:]
+        return ids
 
     def _read_if_unread(self, history: Sequence[Node]) -> Iterator[SessionNotice]:
         """Before a turn's own work: the reads of the passage it follows, when
@@ -4615,13 +4622,15 @@ class StorySession(
         if added:
             # Still the author's card, with what came after it: the next read
             # of this passage starts from it too. Undo goes back to it as set.
-            kept = self._card_as_set
-            if kept is None or kept.node_id != node.id:
-                logged = {entry.id for entry in self.story.scene_log}
-                kept = self._card_as_set = _CardAsSet(node.id, before, logged)
+            kept = node.meta.scene_by_hand
+            if kept is None:
+                ended = [e.id for e in self.story.scene_log if e.closed_at_node_id == node.id]
+                kept = SceneByHand(card=before.model_copy(deep=True), ended=ended)
             after.source = "author"
             after.changes = diff(kept.card, after, cast_by_id, how=delta.how)
-        node.meta.scene = after
+        else:
+            kept = None
+        node.meta.scene, node.meta.scene_by_hand = after, kept
         node.meta.scene_read = True
         # A read that can't point at the sentence it accuses doesn't get to.
         node.meta.scene_shortcuts = earlier + [
@@ -4664,8 +4673,7 @@ class StorySession(
         card = path[-1].meta.scene if path else None
         if card is None or card.source == "story":
             return card is not None
-        kept = self._card_as_set
-        return kept is not None and kept.node_id == path[-1].id and bool(card.changes)
+        return path[-1].meta.scene_by_hand is not None and bool(card.changes)
 
     def undo_scene_update(self) -> bool:
         """Take back what the read did at the leaf; the scene before it stands
@@ -4674,10 +4682,9 @@ class StorySession(
         if not self.scene_changed_here():
             return False
         leaf = self.path()[-1]
-        kept = self._card_as_set if leaf.meta.scene.source == "author" else None
-        self._card_as_set = None
-        leaf.meta.scene = kept.card.model_copy(deep=True) if kept is not None else None
-        logged = kept.logged if kept is not None else ()
+        kept, leaf.meta.scene_by_hand = leaf.meta.scene_by_hand, None
+        leaf.meta.scene = kept.card if kept is not None else None
+        logged = kept.ended if kept is not None else ()
         self.story.scene_log = [
             entry
             for entry in self.story.scene_log
@@ -4935,7 +4942,7 @@ class StorySession(
                 f"You are playing {card.name} in a private scene: who is played stays as "
                 "it is until the scene ends."
             )
-        snapshots = [node.meta.scene for node in self.nodes if node.meta.scene is not None]
+        snapshots = [card for node in self.nodes for card in node.meta.scene_cards()]
         self.forget_review_undo()  # it would bring them back
         take_out_character(self.bundle, card, scenes=snapshots)
         # A chat's people, set aside or shown in a look of theirs, by id.
@@ -4947,8 +4954,7 @@ class StorySession(
     def _all_scenes(self) -> Iterator[SceneState]:
         yield self.story.scene
         for node in self.nodes:
-            if node.meta.scene is not None:
-                yield node.meta.scene
+            yield from node.meta.scene_cards()
 
     # --- competence (§2.3, §4.1) -------------------------------------------
 
@@ -5520,8 +5526,7 @@ class StorySession(
             lore=[e.model_copy(deep=True) for e in self.bundle.lore],
             record_id=record.id if record else None,
             scenes={
-                node.id: node.meta.scene.model_copy(deep=True) if node.meta.scene else None
-                for node in self.nodes
+                node.id: deepcopy((node.meta.scene, node.meta.scene_by_hand)) for node in self.nodes
             },
             provider_model=provider.model if provider is not None else None,
         )
@@ -5577,7 +5582,7 @@ class StorySession(
         self.bundle.lore[:] = snapshot.lore
         for node in self.nodes:
             if node.id in snapshot.scenes:
-                node.meta.scene = snapshot.scenes[node.id]
+                node.meta.scene, node.meta.scene_by_hand = snapshot.scenes[node.id]
         provider = self.config.active_provider()
         if (
             provider is not None

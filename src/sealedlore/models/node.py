@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 from sealedlore.ids import new_id, utc_now_iso
 from sealedlore.models.plot import Chronicle, Direction
 from sealedlore.models.private import TeeUpstream
-from sealedlore.models.scene import SceneShortcut, SceneState
+from sealedlore.models.scene import SceneByHand, SceneShortcut, SceneState
 
 NodeKind = Literal["user", "assistant"]
 AgencyMode = Literal["fiat", "plausible", "contested", "dice"]
@@ -109,6 +109,10 @@ class NodeMeta(BaseModel):
     # leaf. The scene at any point is the nearest snapshot above it, so it
     # follows branches, retakes and deletions with no bookkeeping.
     scene: SceneState | None = None
+    # The author's own card for this passage, once `scene` holds what a read
+    # of the part Continue added made of it. Read through `scene_cards` by
+    # whatever changes every card of the story (a rename, a removal).
+    scene_by_hand: SceneByHand | None = None
     # A scene read was made on this passage, so presence was judged by it
     # rather than by the pattern checks in engine/validators.py.
     scene_read: bool = False
@@ -246,6 +250,11 @@ class NodeMeta(BaseModel):
     # the sha256 of. Edited since, the whole passage counts again.
     seen_parts: dict[str, list[int]] | None = None
     seen_parts_of: str | None = None
+
+    def scene_cards(self) -> list[SceneState]:
+        """Every scene card kept here, for what changes them all alike."""
+        kept = self.scene_by_hand.card if self.scene_by_hand is not None else None
+        return [card for card in (self.scene, kept) if card is not None]
 
 
 class Reaction(BaseModel):

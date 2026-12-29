@@ -21,6 +21,7 @@ from sealedlore.storage.repository import (
     StoryBundle,
     delete_story,
     load_config,
+    load_story_bundle,
     read_api_log,
     save_config,
     save_story_bundle,
@@ -31,7 +32,7 @@ from sealedlore.storage.scenario import (
     scenario_bytes,
     scenario_from_bundle,
 )
-from tests.test_review_3_6_engine import asked_for_a_picture, gate, say
+from tests.test_review_3_6_engine import CALLED, CELLAR, asked_for_a_picture, by_hand, gate, say
 from tests.test_review_3_6_plots import story, swap
 from tests.test_review_3_6_storage import _full
 
@@ -397,3 +398,95 @@ def test_a_file_past_its_limit_isnt_read_to_the_end(tmp_path: Path, monkeypatch)
     assert read and sum(read) <= PLOT_FILE_MOST + 1
     assert len(disk.read_bytes(path)) == 4 * PLOT_FILE_MOST  # with no limit, all of it
     assert len(disk.read_bytes(right, limit=PLOT_FILE_MOST)) == PLOT_FILE_MOST
+
+
+# --- 9: the card the author set, after the story is opened again -----------------------------
+
+
+def reopened(session: StorySession, provider, root: Path) -> StorySession:
+    session.save()
+    return StorySession(
+        load_story_bundle(session.story.id, root=root),
+        session.config,
+        provider,
+        root=root,
+        estimator=session.estimator,
+        learn_corrections=False,
+    )
+
+
+@pytest.mark.parametrize("again", [False, True])
+@pytest.mark.parametrize("way", ["undo", "regenerate", "change"])
+def test_what_continue_moved_is_put_back_after_a_reload_too(tmp_path: Path, way: str, again: bool):
+    session, provider, script = gate(tmp_path, plot=CALLED)
+    say(session, "I walk up the road.")
+    by_hand(session)
+    script.scene = {"scene_closed": True, "gist": "Ada waited.", "location": "The road"}
+    list(session.continue_passage())
+    script.scene = {"location": "The road again"}
+    list(session.continue_passage())
+    assert session.story.scene.location == "The road again"
+    assert [entry.location for entry in session.scene_log_on_path()] == [CELLAR]
+    if again:
+        session = reopened(session, provider, tmp_path)
+    script.scene = {}
+    assert session.scene_changed_here()
+    if way == "undo":
+        assert session.undo_scene_update()
+    elif way == "regenerate":
+        list(session.regenerate())
+    else:
+        list(session.revise_passage(session.path()[-1].id, "shorter"))
+    assert session.story.scene.location == CELLAR
+    assert session.scene_log_on_path() == []
+    assert not session.scene_changed_here()
+
+
+def moved_on(tmp_path: Path):
+    """A passage whose card the author set, then carried on to another place
+    and past the end of a scene."""
+    session, provider, script = gate(tmp_path, plot=CALLED)
+    say(session, "I walk up the road.")
+    by_hand(session)
+    script.scene = {"scene_closed": True, "gist": "Ada waited.", "location": "The road"}
+    list(session.continue_passage())
+    script.scene = {}
+    return session, provider
+
+
+def test_the_card_as_set_follows_what_changes_every_card(tmp_path: Path):
+    session, _ = moved_on(tmp_path)
+    session.path()[-1].meta.scene_by_hand.card.present_others = ["Bram Hollis"]
+    ada = session.cast[0]
+    session.remove_character(ada.id)
+    assert session.undo_scene_update()
+    assert session.story.scene.location == CELLAR
+    assert ada.id not in session.path()[-1].meta.scene.present_character_ids
+
+
+def test_another_take_with_the_story_gone_on_stands_where_the_author_set_it(tmp_path: Path):
+    session, provider = moved_on(tmp_path)
+    passage = session.path()[-1]
+    say(session, "I wait.")
+    list(session.regenerate(passage.id))
+    session = reopened(session, provider, tmp_path)
+    taken = session.path()[-3]
+    assert taken.id != passage.id and taken.meta.scene.location == CELLAR
+    session.delete_from(session.path()[-2].id)
+    assert session.story.scene.location == CELLAR
+    assert session.scene_log_on_path() == []
+    # The first take is as it was, with what was added to it.
+    session.switch_take(taken.id, -1)
+    assert session.story.scene.location == "The road"
+    assert session.undo_scene_update() and session.story.scene.location == CELLAR
+
+
+def test_a_branch_begun_with_the_same_words_can_be_undone_too(tmp_path: Path):
+    session, provider = moved_on(tmp_path)
+    passage = session.path()[-1]
+    list(session.rewrite_from(passage.id, passage.content, name="The same"))
+    session = reopened(session, provider, tmp_path)
+    assert session.path()[-1].id != passage.id
+    assert [entry.location for entry in session.scene_log_on_path()] == [CELLAR]
+    assert session.undo_scene_update()
+    assert session.story.scene.location == CELLAR and session.scene_log_on_path() == []
