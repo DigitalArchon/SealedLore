@@ -190,8 +190,9 @@ def story_texts(bundle: StoryBundle, leave_out: Collection[str] = ()) -> dict[st
     """Every text of the story that may name someone, by a key that holds
     while the names in it change (ids, not titles: "world", "card <id>:
     description", "event <id>: tell"), but the cards in `leave_out` (a
-    swapped-in character's words are theirs). Lore and place titles aren't texts here:
-    the plot names its places by them."""
+    swapped-in character's words are theirs; what part they have is the
+    story's). Lore and place titles aren't texts here: the plot names its
+    places by them."""
     texts: dict[str, Text] = {}
     story = bundle.story
     for key, owner, name in (
@@ -204,12 +205,14 @@ def story_texts(bundle: StoryBundle, leave_out: Collection[str] = ()) -> dict[st
         texts[key] = _field(owner, name)
     for where, scene in (("starting scene", story.setup.starting_scene), ("scene", story.scene)):
         texts[f"{where}: location"] = _field(scene, "location")
+        texts[f"{where}: time"] = _field(scene, "time_of_day")
         texts[f"{where}: situation"] = _field(scene, "situation")
         for index in range(len(scene.still_open)):
             texts[f"{where}: still open {index + 1}"] = _item(scene.still_open, index)
         for index, offstage in enumerate(scene.offstage_but_nearby):
             texts[f"{where}: nearby {index + 1}"] = _field(offstage, "note")
     for card in (*bundle.cast, *bundle.supporting.characters):
+        texts[f"card {card.id}: part"] = _field(card, "part")
         if card.id in leave_out:
             continue
         # (A condensed version is of the text before: out of date now, it is
@@ -244,6 +247,7 @@ CARD_FIELDS = (
     ("description", "full_description"),
     ("voice", "voice_notes"),
     ("personality", "personality"),
+    ("canon", "canon"),
 )
 
 
@@ -367,6 +371,8 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
     finders: dict[tuple[str, bool], _Finder] = {}
 
     def marked(which: str, key: str, text: str) -> str:
+        if key.endswith(": canon"):
+            return text  # a work's title: a name in it is no one's to change
         location = key.endswith(": location")
         if (which, location) not in finders:
             finders[which, location] = {

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from sealedlore.engine.chronicle import time_of_day_minutes
-from sealedlore.engine.part_words import left_plain, placeholder_problems
+from sealedlore.engine.part_words import has_placeholders, left_plain, placeholder_problems
 from sealedlore.engine.picture_styles import read_style
 from sealedlore.engine.plot_lint import gendered_near, hidden_named
 from sealedlore.engine.start_reach import StartReport, start_reports, starts_named
@@ -85,6 +85,12 @@ _CHARACTER_FIELDS = {
     "picture",
 }
 _PLACE_FIELDS = {"keywords", "always", "hidden", "picture"}
+# The sections whose headings are names a plot goes by, and what each is.
+_NAMED_ITEMS = {
+    "characters": "a character's name",
+    "places": "a place's title",
+    "lore": "a lore entry's title",
+}
 # The settings that may be given more than once: a line per picture.
 PICTURE = "picture"
 REPEATED = frozenset({PICTURE})
@@ -828,6 +834,8 @@ class _Parser:
             if not initial:
                 self.error(number, f"`{name}` needs a starting value: `- {name}: no — …`.")
                 continue
+            if has_placeholders(" ".join((initial, *values))):
+                self.note(number, f"A placeholder in the values of `{name}` isn't filled in.")
             if not values and initial in (YES, NO):
                 values = [YES, NO]
             if values and initial not in values:
@@ -1342,11 +1350,36 @@ class _Parser:
                         "placeholders, in the plot editor) or write the name.",
                     )
 
-    def placeholders_named(self, sections: dict[str, _Block], people: list[Character]) -> None:
+    def placeholders_named(
+        self,
+        front: dict[str, tuple[int, str]],
+        sections: dict[str, _Block],
+        people: list[Character],
+    ) -> None:
         """A placeholder that names nobody, or a pronoun role that isn't one
-        (engine/part_words.py): noted, since it would reach the story as
+        (engine/part_words.py), or one where none is filled (a title, a name,
+        a picture's caption): noted, since it would reach the story as
         written, braces and all. So is a name left plain in a text that has a
         placeholder for it: a swap changes only the placeholders there."""
+
+        def unfilled(line: int, what: str, text: str) -> None:
+            if has_placeholders(text):
+                self.note(
+                    line,
+                    f"A placeholder in {what} (“{_clip(text)}”) isn't filled in: it stays as "
+                    "written, braces and all. Write the name itself.",
+                )
+
+        for key, what in (("title", "the title"), ("picture_style", "the picture style")):
+            line, text = front.get(key, (0, ""))
+            unfilled(line, what, text)
+        for section, what in _NAMED_ITEMS.items():
+            for child in sections[section].children if section in sections else ():
+                unfilled(child.line, what, child.title)
+                for line, text in child.lines:
+                    setting = _FIELD.match(text)
+                    if setting is not None and _key(setting.group(1)) in ("aliases", PICTURE):
+                        unfilled(line, f"`{_key(setting.group(1))}`", setting.group(2))
         for name, block in sections.items():
             paragraphs = _paragraphs(block)
             for line, paragraph in paragraphs:
@@ -1479,7 +1512,7 @@ class _Parser:
         titles = [entry.title for entry in lore]
         self.names_like_places(cast + supporting, titles)
         self.gendered_parts(sections, cast, supporting)
-        self.placeholders_named(sections, cast + supporting)
+        self.placeholders_named(front, sections, cast + supporting)
         notes = self.storyteller_notes(
             sections.get("storyteller"),
             cast + supporting,

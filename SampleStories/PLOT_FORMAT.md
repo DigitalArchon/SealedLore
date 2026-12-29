@@ -183,8 +183,10 @@ notes one left plain beside a placeholder. A "she" not made one stays a
 and pronouns throughout and lists each sentence with them made, for you to
 change and keep, and **Link to a character…** (right-click a selection in any
 long text box) makes one placeholder of whatever words you choose, "your" or
-"the player" included, showing the sentence as it will read. A placeholder that names nobody, or a pronoun role that
-isn't one, is noted on import: it would reach the story as written. The importer
+"the player" included, showing the sentence as it will read. A placeholder that
+names nobody, or a pronoun role that isn't one, is noted on import: it would
+reach the story as written. So is one in a title, a character's name, an alias
+or a picture's caption, where none are filled in. The importer
 notes a he or she in a sentence that names a swappable character (or follows
 a sentence that does), unless it also names someone who can't be swapped,
 whose word it probably is.

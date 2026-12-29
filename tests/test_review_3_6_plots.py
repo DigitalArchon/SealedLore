@@ -566,3 +566,100 @@ def test_a_plot_written_with_the_model_has_its_placeholders_filled(tmp_path, est
     assert tell(session).startswith("Elena opens her door to Nils. ")
     assert card(session.bundle, "Nils").full_description == "her patient."
     assert session.bundle.lore[-1].content == "Where Elena sleeps."
+
+
+# --- where a placeholder is filled, and where it isn't -----------------------------
+
+
+EVERYWHERE = """---
+title: The night of {John}
+description: "{John} comes home."
+---
+
+# World
+A valley.
+
+# Opening
+- location: The cabin
+- time: the hour {John} wakes
+
+Dawn.
+
+# Characters
+## John
+- role: player
+- gender: male
+
+A man.
+
+## Elena Ruiz
+- role: supporting
+- swap: yes
+- part: John's oldest friend, who taught {John:them} to read
+- canon: The Songs of John, as {John} knows them
+- aliases: Ellie, {John}'s friend
+
+A doctor.
+- picture: pictures/a.png | {John} and Elena
+
+# Places
+## The cabin
+- keywords: the place where {John} lives
+
+One room.
+
+## {John}'s farm
+
+Fields.
+
+# Facts
+- fear: nobody ({John}, nobody) — whom the valley fears
+"""
+
+
+def test_a_part_a_works_title_and_the_hour_have_their_placeholders_filled():
+    bundle = story(EVERYWHERE)
+    elena = card(bundle, "Elena Ruiz")
+    assert elena.part == "John's oldest friend, who taught him to read"
+    assert elena.canon == "The Songs of John, as John knows them"
+    assert bundle.story.setup.starting_scene.time_of_day == "the hour John wakes"
+    # A swapped-in character's words are theirs, but the part is the story's.
+    swap(bundle, "Elena Ruiz", Character(name="Orin Vale", canon="John's own songs"))
+    swap(bundle, "John", Character(name="Mara Voss", gender="female"))
+    orin = card(bundle, "Orin Vale")
+    assert orin.part == "Mara's oldest friend, who taught her to read"
+    assert orin.canon == "John's own songs"
+    assert bundle.story.setup.starting_scene.time_of_day == "the hour Mara wakes"
+
+
+def test_the_canon_is_a_works_title_and_is_not_renamed():
+    bundle = story(EVERYWHERE)
+    swap(bundle, "John", Character(name="Mara Voss", gender="female"))
+    # Only its placeholder is John's: the songs are still John's.
+    assert card(bundle, "Elena Ruiz").canon == "The Songs of John, as Mara knows them"
+
+
+def test_a_part_named_in_plain_words_follows_a_swap():
+    bundle = story(EVERYWHERE.replace(", who taught {John:them} to read", ""))
+    swap(bundle, "John", Character(name="Mara Voss"))
+    assert card(bundle, "Elena Ruiz").part == "Mara's oldest friend"
+
+
+def test_a_placeholder_where_none_is_filled_is_noted_on_import_and_in_the_editor():
+    from sealedlore.engine.plot_file import check_plot_document, read_plot_document
+
+    parsed = parse_plot_markdown(EVERYWHERE)
+    lines = EVERYWHERE.split("\n")
+    noted = {
+        lines[p.line - 1]: p.message for p in parsed.problems if "isn't filled in" in p.message
+    }
+    assert set(noted) == {
+        "title: The night of {John}",
+        "- aliases: Ellie, {John}'s friend",
+        "- picture: pictures/a.png | {John} and Elena",
+        "## {John}'s farm",
+        "- fear: nobody ({John}, nobody) — whom the valley fears",
+    }
+    assert "“{John}'s farm”" in noted["## {John}'s farm"]
+    _parsed, problems = check_plot_document(read_plot_document(EVERYWHERE).document)
+    assert len([p for p in problems if "isn't filled in" in p.message]) == 5
