@@ -6710,7 +6710,9 @@ class MainWindow(
         closeEvent), none of them let go until all are answered; then pictures
         and videos still being made, which stop as soon as they are answered
         (window_images, window_videos)."""
-        if running and self._queued is not None and not self._may_lose_queued():
+        # Whether or not a job is `running`: one whose thread has just ended,
+        # before the window has heard, has still to send the turn.
+        if self._queued is not None and not self._may_lose_queued():
             return False
         if not self._private_may_close():
             return False
@@ -6859,6 +6861,10 @@ class MainWindow(
             self.statusBar().showMessage("Not closed. What was being written was stopped.", 8000)
             QTimer.singleShot(0, self, self._offer_what_came)
             return
+        # A job that has only just ended isn't to send it from a closed window.
+        self._queued = None
+        self._queued_text = None
+        self._queued_origin = "desktop"
         # From here on it closes, and every step is taken whatever another
         # raises: a full disk used to stop it at the first save, with phone
         # access and tor still running and the rest never kept.

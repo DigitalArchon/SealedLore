@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
 from sealedlore.storage.repository import StoryBundle, save_story_bundle  # noqa: E402
+from tests.conftest import hold_replies  # noqa: E402
 
 
 @pytest.fixture
@@ -43,8 +44,7 @@ def test_a_turn_sent_during_the_reads_waits_for_them(app, tmp_path: Path, story,
     session = window.session
     session.story.held_character_id = "char-serrik"
     provider = MockChatProvider(["The door gives.", "{}", "The hall is dark.", "{}"])
-    # Slow enough that the scene read is still running when we look.
-    provider.delay = 0.02
+    reads = hold_replies(provider)
     window._provider = provider
     window._refresh_composer()
 
@@ -65,6 +65,7 @@ def test_a_turn_sent_during_the_reads_waits_for_them(app, tmp_path: Path, story,
     assert not window.composer.input.isEnabled()
     assert window.composer.text() == ""
 
+    reads.set()
     wait_for(app, lambda: not window._busy and window._queued is None and len(session.path()) == 4)
     wait_for(app, lambda: not window._busy)
     assert [node.content for node in session.path() if node.kind == "user"] == [
@@ -81,7 +82,7 @@ def test_stopping_the_reads_gives_the_queued_turn_back(app, tmp_path: Path, stor
     window.open_story(story.id)
     window.session.story.held_character_id = "char-serrik"
     provider = MockChatProvider(["The door gives.", "{}"])
-    provider.delay = 0.05
+    hold_replies(provider)
     window._provider = provider
     window._refresh_composer()
 
@@ -164,6 +165,13 @@ def _send(window: MainWindow, text: str) -> None:
     window.composer.select_speaker("char-serrik")
     window.composer.input.setPlainText(text)
     window.send_turn()
+
+
+def _end_unheard(window: MainWindow) -> None:
+    """The job's thread has ended, told to as the window tells it once the job
+    is done, and the window is yet to hear that it has."""
+    window._thread.quit()
+    assert window._thread.wait(20_000)
 
 
 def test_a_turn_whose_passage_never_came_goes_back_to_the_composer(
@@ -249,7 +257,7 @@ def test_closing_with_a_queued_turn_asks_first(app, tmp_path: Path, story, cast,
     window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}", "Up.", "{}"])
     window.show()
     provider = window._provider
-    provider.delay = 0.05
+    reads = hold_replies(provider)
     session = window.session
     _send(window, "I go up.")
     wait_for(app, lambda: window._background)
@@ -259,11 +267,19 @@ def test_closing_with_a_queued_turn_asks_first(app, tmp_path: Path, story, cast,
     monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     window.close()
     assert window.isVisible() and window._queued is not None and not window._close_when_idle
+    # Nor is it lost once the reads are over and the window hasn't heard yet:
+    # no job ran then, so nothing was asked and the window closed (Dec 2026).
+    reads.set()
+    _end_unheard(window)
+    assert window._queued is not None
+    window.close()
+    assert window.isVisible() and window._queued is not None and not window._close_when_idle
     wait_for(app, lambda: not window._busy and window._queued is None and len(session.path()) == 4)
     wait_for(app, lambda: not window._busy)
     assert [n.content for n in session.path() if n.kind == "user"][-1].startswith("MY QUEUED")
 
     # Chosen to lose it: the queue is cleared knowingly and the window closes.
+    reads.clear()
     provider.responses = ["Again.", "{}"]
     _send(window, "I wait.")
     wait_for(app, lambda: window._background)
@@ -275,6 +291,30 @@ def test_closing_with_a_queued_turn_asks_first(app, tmp_path: Path, story, cast,
     assert not window._can_queue()
     wait_for(app, lambda: not window.isVisible(), timeout=30)
     assert len(session.nodes) == nodes_before
+
+
+def test_a_turn_lost_on_purpose_as_the_reads_end_is_never_sent(
+    app, tmp_path: Path, story, cast, monkeypatch
+):
+    """Closed between the reads' end and the window hearing of it: the turn
+    was sent, and paid for, from the closed window."""
+    window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}", "Up.", "{}"])
+    window.show()
+    reads = hold_replies(window._provider)
+    _send(window, "I go up.")
+    wait_for(app, lambda: window._background)
+    _send(window, "Lost on purpose.")
+    reads.set()
+    _end_unheard(window)
+    monkeypatch.setattr(window, "_may_lose_queued", lambda: True)
+    started: list = []
+    monkeypatch.setattr(window, "_start", lambda *job, **_how: started.append(job))
+    window.close()
+    assert not window.isVisible()
+    wait_for(app, lambda: not window._busy)
+    for _ in range(20):  # a turn waiting goes a moment after the job is done with
+        app.processEvents()
+    assert started == []
 
 
 def test_take_back_cancels_by_default_and_keeps_the_starting_scene(

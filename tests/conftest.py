@@ -4,6 +4,7 @@ import ipaddress
 import os
 import shutil
 import socket
+import threading
 import uuid
 from pathlib import Path
 
@@ -66,12 +67,21 @@ def _wheel_guard_style_first(_qts_settings_of_their_own):
     _delete_widgets(app.topLevelWidgets())
 
 
+# Windows a test that failed left with a job still running (`_delete_widgets`).
+_LEFT_RUNNING: list = []
+
+
 def _delete_widgets(widgets) -> None:
-    from PySide6.QtCore import QEvent
+    from PySide6.QtCore import QEvent, QThread
     from PySide6.QtWidgets import QApplication
 
     for widget in widgets:
-        widget.deleteLater()
+        if any(thread.isRunning() for thread in widget.findChildren(QThread)):
+            # Qt aborts the whole run when a thread is deleted running: the one
+            # test's failure took every test after it along (Fedora, Dec 2026).
+            _LEFT_RUNNING.append(widget)
+        else:
+            widget.deleteLater()
     QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
@@ -591,6 +601,24 @@ def pictures_read(widget, timeout: float = 20.0) -> None:
     while any(t.isActive() and t.interval() == 0 for t in widget.findChildren(QTimer)):
         assert time.monotonic() < deadline, "pictures still being read"
         app.processEvents()
+
+
+def hold_replies(provider, starting: str = "{") -> threading.Event:
+    """`provider`'s replies that start so (the reads after a passage, which
+    are JSON) held until the event returned is set, or a Stop. A test that
+    acts while a reply is being written holds it: slowed by a fraction of a
+    second, it was in before the test had acted wherever the machine was busy."""
+    let_go = threading.Event()
+    stream = provider.stream
+
+    def held(request):
+        reply = provider.responses[provider._call_count % len(provider.responses)]
+        while reply.startswith(starting) and not provider._cancelled and not let_go.wait(0.01):
+            pass
+        yield from stream(request)
+
+    provider.stream = held
+    return let_go
 
 
 def make_exchange(count: int, *, speaker_id: str = "char-serrik") -> list[Node]:
