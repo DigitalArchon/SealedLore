@@ -38,6 +38,7 @@ from sealedlore.engine.part_words import (
     as_named_now,
     by_first_names,
     by_key,
+    by_names_now,
     fill,
     for_document,
     forms_of,
@@ -259,12 +260,15 @@ def players(bundle: StoryBundle) -> list[Player]:
     and the name and gender of whoever plays it (the original's gender when
     theirs isn't said, so the story's words stay whole)."""
     first: dict[str, Character] = {}
+    was: dict[str, str | None] = {}
     for record in bundle.story.swaps:
         first.setdefault(record.original.id, record.original)
+        was[record.original.id] = dict(record.renamed).get(record.original.name.strip())
     found = []
     for card in (*bundle.cast, *bundle.supporting.characters):
         original = first.get(card.id, card)
-        found.append(Player(original, card.name, card.gender or original.gender, card.aliases))
+        gender = card.gender or original.gender
+        found.append(Player(original, card.name, gender, card.aliases, was.get(card.id)))
     return found
 
 
@@ -362,8 +366,9 @@ def settle_plot(bundle: StoryBundle, people: Sequence[Character] = ()) -> None:
 def as_written(bundle: StoryBundle) -> StoryBundle:
     """The story with its placeholders back in every text that still reads
     as it was filled (one the author has changed since is theirs), for a plot
-    file made of it: its parts then follow whoever plays them there too. The
-    story itself is left alone."""
+    file made of it: its parts then follow whoever plays them there too. What
+    the story shows its author nowhere names everyone as they are called now.
+    The story itself is left alone."""
     templates = bundle.story.part_templates
     if not templates:
         return bundle
@@ -377,6 +382,8 @@ def as_written(bundle: StoryBundle) -> StoryBundle:
             "lore": [entry.model_copy(deep=True) for entry in bundle.lore],
         }
     )
+    follow_unseen(written)
+    written.story.setup.set_aside = set_aside_now(bundle)
     for key, (read, write) in story_texts(written).items():
         template = templates.get(key)
         if template is not None and fill(template, who) == read():
@@ -398,6 +405,8 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
     first = {player.original.id: player.original for player in who}
     swapped = {record.original.id for record in bundle.story.swaps}
     kept = [card for card in cards if card.id not in swapped]
+    others = [first[i] for i in swapped if i in first]
+    others += [card for card in cards if card.id in swapped]
     finders: dict[tuple[str, bool], _Finder] = {}
 
     def marked(which: str, key: str, text: str) -> str:
@@ -407,10 +416,9 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
         if (which, location) not in finders:
             finders[which, location] = {
                 # A template a swap has marked, or one just filled: only
-                # someone not swapped can still be named in its own words.
-                "kept": lambda: _Finder(
-                    bundle, kept, [first[i] for i in swapped if i in first], location=location
-                ),
+                # someone not swapped can still be named in its own words, and
+                # not by a name someone swapped had, or has.
+                "kept": lambda: _Finder(bundle, kept, others, location=location),
                 # A text of its own: whoever plays each part now.
                 "now": lambda: _Finder(bundle, cards, location=location),
                 # One renamed before swaps marked anything (3.6.0rc2 and
@@ -428,9 +436,7 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
         if not text:
             continue
         template = bundle.story.part_templates.get(key)
-        # The card a part was written with is shown nowhere for the author to
-        # change: where its words differ, someone they name was renamed by hand.
-        if template is not None and (key.startswith("part ") or fill(template, who) == text):
+        if template is not None and fill(template, who) == text:
             found[key] = marked("kept", key, template)
             continue
         if template is not None and swapped:
@@ -443,6 +449,84 @@ def _as_templates(bundle: StoryBundle, texts: dict[str, Text]) -> dict[str, str]
     return found
 
 
+def texts_kept(bundle: StoryBundle) -> dict[str, str]:
+    """What each text that has a template says now, for `rewritten`."""
+    texts = story_texts(bundle)
+    return {k: texts[k][0]() or "" for k in bundle.story.part_templates if k in texts}
+
+
+def rewritten(bundle: StoryBundle, before: dict[str, str]) -> None:
+    """The author has changed the story's texts in the plot editor. The
+    templates of those that say something else than `before` (`texts_kept`),
+    and no longer have their words, go; and a plot's texts without one (an
+    event's key is made of its title) are marked again, as a plot's just given
+    to the story are (`settle_plot`): nothing in the story shows them, so whom
+    they name is followed for the author."""
+    who, now = players(bundle), texts_kept(bundle)
+    templates = bundle.story.part_templates
+    for key, was in before.items():
+        if key in templates and now.get(key) != was and fill(templates[key], who) != now.get(key):
+            del templates[key]
+    if bundle.story.swaps:
+        texts = story_texts(bundle)
+        new = {k: texts[k] for k in texts if k.startswith(_PLOT_TEXTS) and k not in templates}
+        found = _as_templates(bundle, new)
+        templates.update((key, marked) for key, marked in found.items() if TOKEN.search(marked))
+
+
+def _out_of_sight(key: str) -> bool:
+    """Whether the text is shown nowhere in the story for its author to change:
+    a plot's, what part a character has, and the card a part was written with."""
+    return key.startswith(("part ", *_PLOT_TEXTS)) or key.endswith(": part")
+
+
+def _follow_names(bundle: StoryBundle, texts: dict[str, Text]) -> None:
+    """Each of `texts` that has fallen behind only by a name, since the author
+    renamed someone's card by hand, says the name they have now."""
+    who = players(bundle)
+    for key, (read, write) in texts.items():
+        template = bundle.story.part_templates.get(key)
+        text = read() or ""
+        if template is None or not text:
+            continue
+        said = by_names_now(template, text, who)
+        if said is not None and said != text:
+            write(said)
+
+
+def follow_unseen(bundle: StoryBundle) -> None:
+    """`_follow_names`, in all the story shows its author nowhere."""
+    texts = story_texts(bundle)
+    _follow_names(bundle, {key: text for key, text in texts.items() if _out_of_sight(key)})
+
+
+def called_now(bundle: StoryBundle) -> None:
+    """Each swap's record says the names the story's words have now, which have
+    just been filled with them: what tells a text left behind by a later rename
+    from one the author has written over (`by_names_now`). None of someone taken
+    out of the story since."""
+    cards = _cards(bundle)
+    for record in bundle.story.swaps:
+        playing = next((card for card in cards if card.id == record.original.id), None)
+        others = [card for card in cards if card.id != record.original.id]
+        record.renamed = name_pairs(record.original, playing, others) if playing else []
+
+
+def set_aside_now(bundle: StoryBundle) -> list[Character]:
+    """Copies of whoever a "play one of these" set aside, as they come back for
+    another playthrough: they were out of the author's sight meanwhile, and
+    name everyone as they are called now."""
+    cards = [card.model_copy(deep=True) for card in bundle.story.setup.set_aside]
+    back = StoryBundle(
+        story=bundle.story, cast=[*bundle.cast, *cards], supporting=bundle.supporting
+    )
+    theirs = tuple(f"card {card.id}: " for card in cards)
+    if theirs:
+        texts = story_texts(back)
+        _follow_names(back, {key: texts[key] for key in texts if key.startswith(theirs)})
+    return cards
+
+
 def make_shareable(bundle: StoryBundle) -> None:
     """The story's templates, in a copy of it made to be shared, as the file may
     carry them: each says what its text says now and no more, by the names
@@ -450,19 +534,18 @@ def make_shareable(bundle: StoryBundle) -> None:
     words they took out; where someone has been swapped in, whose names the new
     words say is marked in its place, as the next swap would. A name found in a
     text is kept beside whose it is, and stayed as it was when the author
-    renamed the card by hand, though the text said the new one."""
+    renamed the card by hand, though the text said the new one. A text they
+    aren't shown (`_out_of_sight`) couldn't be changed with it, and says the
+    name in the file."""
     story = bundle.story
     texts, who = story_texts(bundle), players(bundle)
+    follow_unseen(bundle)
     kept: dict[str, str] = {}
     stale: dict[str, Text] = {}
     for key, template in story.part_templates.items():
         if key not in texts:
             continue
-        read, write = texts[key]
-        said = fill(template, who)
-        if key.startswith("part ") and said != (read() or ""):
-            write(said)  # as `_as_templates` takes it: by the names they have now
-        if said == (read() or ""):
+        if fill(template, who) == (texts[key][0]() or ""):
             kept[key] = template
         else:
             stale[key] = texts[key]
@@ -471,6 +554,7 @@ def make_shareable(bundle: StoryBundle) -> None:
         kept.update((key, found) for key, found in marked.items() if TOKEN.search(found))
     named = {key: only_named_now(template, who) for key, template in kept.items()}
     story.part_templates = {key: found for key, found in named.items() if found is not None}
+    called_now(bundle)
 
 
 def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
@@ -513,6 +597,14 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
         # A supporting card has no skills, as one moved there has none.
         newcomer.competence.tiers = {}
     settle_templates(bundle)
+    # What the author isn't shown names everyone as they are called now, the
+    # card going out of sight with this swap among it.
+    unseen = {
+        key: text
+        for key, text in story_texts(bundle).items()
+        if _out_of_sight(key) or key.startswith(f"card {original.id}: ")
+    }
+    _follow_names(bundle, unseen)
     story = bundle.story
     others = [card for card in _cards(bundle) if card.id != original.id]
     record = Swap(original=first.model_copy(deep=True), renamed=name_pairs(first, newcomer, others))
@@ -544,6 +636,7 @@ def swap_in(bundle: StoryBundle, original_id: str, newcomer: Character) -> Swap:
             story.part_templates[key] = as_named_now(template, who)
         else:
             story.part_templates.pop(key, None)
+    called_now(bundle)
     if cards is supporting:
         # On the roster by name: their place there is the newcomer's.
         keep = {card.name.strip().casefold() for card in others if card.name.strip()}

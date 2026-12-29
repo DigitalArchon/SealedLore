@@ -35,7 +35,7 @@ from sealedlore.engine.placeholders import Names
 from sealedlore.engine.plot_file import UNNAMED, one_line, render_plot_markdown
 from sealedlore.engine.plot_md import _norm, parse_plot_markdown
 from sealedlore.engine.start_reach import without_start_places
-from sealedlore.engine.swap import as_written
+from sealedlore.engine.swap import as_written, follow_unseen, rewritten, texts_kept
 from sealedlore.ids import new_id
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef
@@ -1027,6 +1027,8 @@ def apply_document(
     scenario = parsed.scenario
     story, setup = bundle.story, bundle.story.setup
     notes: list[str] = []
+    follow_unseen(bundle)  # as the document was read (`as_written`)
+    said = texts_kept(bundle)
     if setup.starting_scene == SceneState():
         # As the document was read: a story whose starting scene was never
         # set begins where it is.
@@ -1137,5 +1139,6 @@ def apply_document(
     story.plot_schedule = {}
     if setup.starting_scene != SceneState():
         story.scene = setup.starting_scene.model_copy(deep=True)
+    rewritten(bundle, said)
     _drop_unused_files(bundle)
     return notes

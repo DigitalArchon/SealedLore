@@ -221,6 +221,8 @@ class Player:
     name: str
     gender: str | None
     aliases: Sequence[str] = ()
+    # The name the story's words last had for them, where a swap put it in.
+    was: str | None = None
 
     def says(self, form: str, how: str) -> str:
         """What the story's words say of them where they said `form`."""
@@ -346,6 +348,57 @@ def fill(text: str, players: Sequence[Player], *, others_later: bool = False) ->
         return player.says(key, player.how(key))
 
     return TOKEN.sub(one, text)
+
+
+def _said_then(mark: re.Match, players: Sequence[Player], lookup: dict[str, Player]) -> set[str]:
+    """What the story's words can say where `mark` is, if its author has left
+    them as they were filled: the name last put in, or any pronoun."""
+    found, _how, form, key, role = mark.groups()
+    if found is not None:
+        return {form}  # kept as it was last said (`as_named_now`)
+    if role is not None:
+        if role.casefold() not in ROLES:
+            return set()
+        at = ROLES.index(role.casefold())
+        return {_capitalised(words[at], role) for words in (ROLES, *WORDS.values())}
+    player = lookup.get(key.strip().casefold())
+    if player is None:
+        return {key.strip()}  # of someone renamed who was never swapped
+    if player.was is None:
+        return set()
+    how = player.how(key.strip())
+    return {_says(player.was, names, key.strip(), how) for names in ((), tuple(player.aliases))}
+
+
+def by_names_now(template: str, text: str, players: Sequence[Player]) -> str | None:
+    """`text`, which is `template` as it was last filled, before someone in it
+    was renamed by hand, with the names people have now; None when it is
+    anything else. Never told by the words around the names alone: an author who
+    wrote "Married to Sam, who owes her money." over "Married to Sam." had the
+    end of it taken for a name, and lost it. A pronoun stays as it says, and so
+    does the name of someone the story can no longer tell."""
+    marks = list(TOKEN.finditer(template))
+    if not marks:
+        return text if template == text else None
+    at = marks[0].start()
+    if text[:at] != template[:at]:
+        return None
+    lookup = by_key(players)
+    now = [text[:at]]
+    for mark, following in zip(marks, [*marks[1:], None], strict=True):
+        words = template[mark.end() : following.start() if following else len(template)]
+        filled = fill(mark.group(0), players)
+        for said in sorted(_said_then(mark, players, lookup) | {filled}, key=len, reverse=True):
+            ends = at + len(said)
+            goes_on = text.startswith(words, ends) if following else text[ends:] == words
+            if text.startswith(said, at) and goes_on:
+                break
+        else:
+            return None
+        # (Unfilled: it names nobody now.)
+        now += [said if mark.group(5) or filled == mark.group(0) else filled, words]
+        at = ends + len(words)
+    return "".join(now)
 
 
 def by_first_names(text: str, players: Sequence[Player]) -> str:

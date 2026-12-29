@@ -30,6 +30,7 @@ from sealedlore.storage.repository import (
     save_config,
     save_story_bundle,
 )
+from sealedlore.storage.scenario import fresh_playthrough
 from tests.test_review_3_6_again import A, B, C, endpoint, shared, waiting_story
 from tests.test_review_3_6_plots import story, swap
 
@@ -374,6 +375,284 @@ def test_an_entry_brought_by_a_card_isnt_shared_under_a_name_nobody_has():
         "the lorebook Farms.json",
     ]
     assert lore[0].came_from == their_lorebook("Annette Hollis")
+
+
+# The parts of a story its author is shown nowhere in it.
+TOLD = FARM.replace(
+    "- role: player\n\nA medic", "- role: player\n- choose: start\n\nA medic"
+).replace(
+    "# Opening",
+    """## Ben Reed
+- role: player
+- choose: start
+
+Ben owes John and is afraid of him.
+## Sam Ward
+- role: supporting
+- part: John's oldest friend
+
+Sam hunts.
+
+# Facts
+- trust: yes (yes, no) — whether John trusts Sam
+
+# Optional Events
+## John comes home
+- trigger: John is at the barn.
+- tell: John Reed comes in from the cold and Sam pours him a drink.
+## The barn burns
+- trigger: John is in the barn.
+- tell: The barn burns.
+
+# Opening""",
+)
+
+
+def test_what_the_author_isnt_shown_says_the_name_they_gave(tmp_path: Path):
+    from sealedlore.models.character import Character
+
+    bundle = story(TOLD)
+    ben = next(card for card in bundle.cast if card.name == "Ben Reed")
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    bundle.cast.remove(ben)  # Elena is played: he is set aside (`set_aside_unchosen`)
+    bundle.story.setup.set_aside.append(ben)
+    renamed_by_hand(bundle, "Annette", "Mae")
+    own = bundle.model_dump_json()
+    raw, theirs = shared(bundle)
+    assert "Annette" not in raw
+    assert bundle.model_dump_json() == own  # the story's own is left alone
+    event = theirs.story.plot.events[0]
+    assert event.title == "Mae comes home"
+    assert event.tell == "Mae Hollis comes in from the cold and Sam pours him a drink."
+    assert theirs.story.plot.facts[0].meaning == "whether Mae trusts Sam"
+    assert next(c for c in theirs.supporting.characters).part == "Mae's oldest friend"
+    ben = next(card for card in theirs.cast if card.name == "Ben Reed")
+    assert ben.full_description == "Ben owes Mae and is afraid of him."
+    # And whoever plays the part next is who they all name.
+    swap(theirs, "Mae Hollis", Character(name="Tom Vale"))
+    assert event.trigger == "Tom is at the barn."
+    assert ben.full_description == "Ben owes Tom and is afraid of him."
+    # Another playthrough of the story has him back in the cast as well.
+    again = fresh_playthrough(bundle, "The Farm")
+    ben = next(card for card in again.cast if card.name == "Ben Reed")
+    assert ben.full_description == "Ben owes Mae and is afraid of him."
+
+
+def test_a_part_swapped_after_a_rename_by_hand_is_followed_out_of_sight_too():
+    from sealedlore.models.character import Character
+
+    bundle = story(TOLD)
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    renamed_by_hand(bundle, "Annette", "Mae")
+    swap(bundle, "Mae Hollis", Character(name="Tom Vale"))
+    assert bundle.story.plot.events[0].trigger == "Tom is at the barn."
+
+
+def test_the_plots_words_from_the_plot_editor_are_shared_and_followed(tmp_path: Path):
+    """Those the author wrote there, a word beside a name among them, not the
+    ones the swap had filled; and a card renamed after it is followed in them."""
+    from sealedlore.engine.story_plot import apply_document, document_from_story
+    from sealedlore.models.character import Character
+
+    bundle = story(TOLD)
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    before = document_from_story(bundle, whole=True)
+    document = before.model_copy(deep=True)
+    event = next(e for e in document.events if e.title == "The barn burns")
+    event.trigger = "Annette Hollis is in the barn."
+    assert apply_document(document, bundle, before=before) == []
+    renamed_by_hand(bundle, "Hollis", "Vane")
+    _raw, theirs = shared(bundle)
+    assert theirs.story.plot.events[1].trigger == "Annette Vane is in the barn."
+    assert theirs.story.plot.events[0].title == "Annette comes home"
+    assert "Annette Vane comes in" in theirs.story.plot.events[0].tell
+
+
+@pytest.mark.parametrize(
+    ("template", "text", "now"),
+    [
+        ("{@1:given:Annette} waits.", "Annette waits.", "Mae waits."),
+        (
+            "{John} waits for {John Reed}.",
+            "Annette waits for Annette Hollis.",
+            "Mae waits for Mae Hollis.",
+        ),
+        ("{Ben:They} and {@1:whole:Annette Hollis}", "He and Annette Hollis", "He and Mae Hollis"),
+        ("{Sam} and {John}, {John:they}", "Sam and Annette, he", "Sam and Mae, he"),
+        ("{Sam} and {John}, {Ben}", "Sam and Mae, Ben", "Sam and Mae, Ben"),
+        ("{John}{@1:family:Hollis} waits.", "AnnetteHollis waits.", "MaeHollis waits."),
+        ("No one waits.", "No one waits.", "No one waits."),
+        # The author's own words, where a name was or beside one.
+        ("Married to {John}.", "Married to Annette, who owes her money.", None),
+        ("Married to {John}.", "Married to nobody.", None),
+        ("Married to {John}.", "Married to John.", None),
+        ("Married to {Ben}.", "Married to Sam, and then to Ben.", None),
+        ("{John} waits.", "Annette quietly waits.", None),
+        ("{John} waits.", "Annette waits. He sits.", None),
+        ("So {John} waits.", "And Annette waits.", None),
+        ("{Ben:They} and {John}", "Nobody and Annette", None),
+        ("{John} waits.", " waits.", None),
+        ("No one waits.", "Nobody waits.", None),
+    ],
+)
+def test_a_text_behind_only_by_its_names_catches_up(template: str, text: str, now: str | None):
+    """Whoever `{Sam}` was is called something else now, and was never swapped."""
+    from sealedlore.engine.part_words import Player, by_names_now
+    from sealedlore.models.character import Character
+
+    mae = Player(Character(id="1", name="John Reed"), "Mae Hollis", "female", was="Annette Hollis")
+    ben = Player(Character(id="2", name="Ben Ward"), "Ben Ward", "male")
+    assert by_names_now(template, text, [mae, ben]) == now
+
+
+WRITTEN = [
+    "Ben owes John, who has forgotten it, and is afraid of him.",
+    "Ben owes nobody and is afraid of him.",
+    "Ben owes John and is afraid of him. He hides it well.",
+]
+
+
+@pytest.mark.parametrize("words", WRITTEN)
+def test_words_the_author_wrote_over_a_name_are_never_put_back(words: str):
+    """In a card out of sight since Start, one swapped out, and the plot."""
+    from sealedlore.models.character import Character
+
+    def ben_of(told: StoryBundle):
+        return next(card for card in told.cast if card.name == "Ben Reed")
+
+    placeholders = TOLD.replace("Ben owes John", "Ben owes {John}")
+    aside = story(placeholders)
+    card = ben_of(aside)
+    assert card.full_description == "Ben owes John and is afraid of him."
+    card.full_description = words
+    aside.cast.remove(card)
+    aside.story.setup.set_aside.append(card)
+    assert ben_of(fresh_playthrough(aside, "The Farm")).full_description == words
+    assert ben_of(shared(aside)[1]).full_description == words
+
+    out = story(placeholders)
+    ben_of(out).full_description = words
+    swap(out, "Ben Reed", Character(name="Zoe Quinn"))
+    assert out.story.swaps[0].original.full_description == words
+
+    plot = story(
+        TOLD.replace("- tell: The barn burns.", "- tell: Ben owes {John} and is afraid of him.")
+    )
+    event = plot.story.plot.events[1]
+    event.tell = words  # as 3.6.0rc2's plot editor left it, its template as it was
+    assert f"event {event.id}: tell" in plot.story.part_templates
+    assert shared(plot)[1].story.plot.events[1].tell == words
+    swap(plot, "John Reed", Character(name="Tom Vale"))
+    assert plot.story.plot.events[1].tell == words.replace("John", "Tom")
+
+
+def test_the_plot_editors_new_story_names_people_as_they_are_called_now():
+    from sealedlore.engine.story_plot import apply_document, document_from_story
+    from sealedlore.models.character import Character
+
+    bundle = story(TOLD)
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    renamed_by_hand(bundle, "Annette", "Mae")
+    own = bundle.model_dump_json()
+    before = document_from_story(bundle, whole=True)
+    assert before.events[0].title == "Mae comes home"  # what the editor shows
+    sam = next(card for card in before.characters if card.name == "Sam Ward")
+    assert sam.part == "Mae's oldest friend"
+    new = fresh_playthrough(bundle, "The Farm")
+    assert apply_document(before.model_copy(deep=True), new, before=before) == []
+    assert new.story.plot.events[0].title == "Mae comes home"
+    assert new.supporting.characters[0].part == "Mae's oldest friend"
+    raw, _theirs = shared(new)
+    assert "Annette" not in raw
+    assert bundle.model_dump_json() == own
+
+
+def test_the_plot_editor_shows_someone_set_aside_as_the_new_story_has_them():
+    from sealedlore.engine.story_plot import document_from_story
+    from sealedlore.models.character import Character
+
+    bundle = story(TOLD)
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    ben = next(card for card in bundle.cast if card.name == "Ben Reed")
+    bundle.cast.remove(ben)
+    bundle.story.setup.set_aside.append(ben)
+    renamed_by_hand(bundle, "Annette", "Mae")
+    shown = document_from_story(bundle, whole=True).characters
+    assert next(c for c in shown if c.name == "Ben Reed").description.startswith("Ben owes ")
+    assert "Annette" not in str(shown)
+
+
+def test_someone_taken_out_of_the_story_leaves_no_name_in_the_shared_file():
+    from sealedlore.models.character import Character
+
+    bundle = story(FARM)
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    renamed_by_hand(bundle, "Annette", "Mae")
+    bundle.cast[:] = [card for card in bundle.cast if card.name != "Mae Hollis"]
+    assert "Annette" not in shared(bundle)[0]
+
+
+def test_a_name_changed_by_hand_twice_and_in_an_opened_scenario_is_followed():
+    from sealedlore.models.character import Character
+
+    bundle = story(TOLD.replace("John is in the barn", "{John} is in the barn"))
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    for was, now in (("Annette", "Mae"), ("Mae", "Ivy")):
+        renamed_by_hand(bundle, was, now)
+        swap(bundle, "Elena Ruiz", Character(name=f"Zoe {now}son"))
+        bundle.cast[1].name = "Elena Ruiz"
+        assert bundle.story.plot.events[1].trigger == f"{now} is in the barn."
+    raw, theirs = shared(bundle)
+    assert "Annette" not in raw and "Mae" not in raw.replace("Maeson", "")
+    renamed_by_hand(theirs, "Ivy", "Una")
+    raw, again = shared(theirs)
+    assert "Ivy" not in raw.replace("Ivyson", "")
+    assert again.story.plot.events[1].trigger == "Una is in the barn."
+
+
+def test_a_card_swapped_out_of_sight_says_the_name_the_author_gave_another():
+    """Found by random histories: its words, seen until then, went out of sight
+    with the name the author had taken out of the other card."""
+    from sealedlore.models.character import Character
+
+    bundle = story(FARM)
+    swap(bundle, "John Reed", Character(name="Annette Hollis"))
+    next(card for card in bundle.cast if card.name == "Annette Hollis").name = "Mae"
+    swap(bundle, "Elena Ruiz", Character(name="Zoe Quinn"))
+    elena = next(s.original for s in bundle.story.swaps if s.original.name == "Elena Ruiz")
+    assert elena.full_description == "A medic who trusts Mae."
+
+
+def test_a_surname_someone_swapped_in_has_too_isnt_taken_for_anothers():
+    """Found by random histories: the shared copy, whose templates had been made
+    again, took "Reed" for John's though Elena's part is played by a Reed."""
+    from sealedlore.models.character import Character
+
+    bundle = story(FARM)
+    swap(bundle, "Elena Ruiz", Character(name="Jo Reed"))
+    bundle.story.world_bible = "Reed keeps chickens."
+    _raw, theirs = shared(bundle)
+    for told in (bundle, theirs):
+        told.story.part_templates["world"] = "Reed keeps chickens."
+        swap(told, "John Reed", Character(name="Tom Vale"))
+        assert told.story.world_bible == "Reed keeps chickens."
+
+
+def test_a_lorebook_of_nobody_known_isnt_named_in_the_shared_file():
+    from sealedlore.models.lore import LoreEntry
+
+    bundle = story(FARM)
+    bundle.lore = [
+        LoreEntry(title="A", content="a", came_from="Annette Hollis's lorebook"),
+        LoreEntry(title="B", content="b", came_from="Elena Ruiz's lorebook"),
+        LoreEntry(title="C", content="c", came_from="the lorebook Smith's lorebook"),
+    ]
+    _raw, theirs = shared(bundle)
+    assert [entry.came_from for entry in theirs.lore] == [
+        "",
+        "Elena Ruiz's lorebook",
+        "the lorebook Smith's lorebook",
+    ]
 
 
 # --- a write that comes too late for a story that is gone ----------------------------------------

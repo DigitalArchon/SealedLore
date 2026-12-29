@@ -55,12 +55,12 @@ def scenario_from_bundle(
     # A story whose starting scene was never set: the one it is in now is
     # the best guess at where it began.
     starting = setup.starting_scene if not _is_empty(setup.starting_scene) else story.scene
-    cast = [
-        character.model_copy(deep=True)
-        # Whoever wasn't picked from a "play one of these" choice is back in
-        # the cast, so the next playthrough gets the choice again.
-        for character in [*bundle.cast, *setup.set_aside]
-    ]
+    # The story's own rule for it, which is built on this package.
+    from sealedlore.engine.swap import set_aside_now  # noqa: PLC0415
+
+    # Whoever wasn't picked from a "play one of these" choice is back in the
+    # cast, so the next playthrough gets the choice again.
+    cast = [*(card.model_copy(deep=True) for card in bundle.cast), *set_aside_now(bundle)]
     # Vectors are cached per endpoint and model, so the importer re-embeds.
     lore = [entry.model_copy(update={"embedding_hash": None}, deep=True) for entry in bundle.lore]
     supporting = [character.model_copy(deep=True) for character in bundle.supporting.characters]
@@ -261,10 +261,14 @@ def _first_swaps(swaps: Sequence[Swap]) -> list[Swap]:
     """Each swapped part as the story was written with it, and no more: a
     story from before 3.6.0rc3 also kept each of the player's own characters
     a later swap took out of the part, whole and shown nowhere, with their
-    name among the names changed."""
+    name among the names changed. The name the story's words last had for the
+    part stays (`by_names_now`); a file says the one they have in it."""
     first: dict[str, Swap] = {}
     for swap in swaps:
-        first.setdefault(swap.original.id, Swap(original=swap.original))
+        whole = swap.original.name.strip()
+        part = first.setdefault(swap.original.id, Swap(original=swap.original))
+        said = dict(swap.renamed).get(whole)
+        part.renamed = [(part.original.name.strip(), said)] if said else []
     return list(first.values())
 
 
@@ -297,11 +301,14 @@ def _as_it_reads(entry: LoreEntry) -> None:
 def _from_whom_now(entry: LoreEntry, names: Mapping[str, str]) -> None:
     """An entry about to be shared that came in a character's own lorebook says
     so by the name they have now (`names`, by card), not one the author has
-    changed since; of someone no longer in the story, nothing."""
-    if entry.of_character is None or not entry.came_from.endswith(their_lorebook("")):
+    changed since; of someone no longer in the story, nothing, and so of
+    whoever isn't known (one brought in before 3.1.0b16 says nobody's)."""
+    if entry.came_from.startswith("the lorebook ") or not entry.came_from.endswith(
+        their_lorebook("")
+    ):
         return
     if entry.came_from not in {their_lorebook(name) for name in names.values()}:
-        name = names.get(entry.of_character, "").strip()
+        name = names.get(entry.of_character or "", "").strip()
         entry.came_from = their_lorebook(name) if name else ""
 
 
@@ -348,6 +355,13 @@ def scenario_bytes(scenario: Scenario) -> bytes:
     told = bundle_from_scenario(shared.model_copy(update={"reference_files": {}}))
     make_shareable(told)
     shared.part_templates, shared.swaps = told.story.part_templates, told.story.swaps
+    if shared.plot is not None and told.story.plot is not None:
+        # (Where it begins is the scenario's own to say.)
+        begins = {"start_place": shared.plot.start_place}
+        shared.plot = told.story.plot.model_copy(update=begins)
+    parts = {card.id: card.part for card in (*told.cast, *told.supporting.characters)}
+    for card in (*shared.cast, *shared.supporting):
+        card.part = parts[card.id]
     data = shared.model_dump()
     data["reference_files"] = files
     return utf8(json.dumps(data, indent=2, ensure_ascii=False))

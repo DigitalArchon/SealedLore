@@ -14,8 +14,8 @@ class Swap(BaseModel):
     # so everything the story ties to the part (an event that brings them,
     # a condition on where they are) is theirs now.
     original: Character
-    # The names the story's words were changed from and to, in the order
-    # they were looked for.
+    # The names the story's words were changed from, and to what: as they were
+    # called when the words were last filled (engine/swap.py `called_now`).
     renamed: list[tuple[str, str]] = Field(default_factory=list)
     # How many of the story's texts had a name changed.
     texts_changed: int = 0
