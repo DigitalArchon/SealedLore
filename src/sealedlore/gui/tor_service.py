@@ -116,6 +116,13 @@ class TorService(QObject):
         self._retry = QTimer(self)
         self._retry.setSingleShot(True)
         self._retry.timeout.connect(self._launch)
+        # From the connection to tor's first word on how far it has got: a tor
+        # that takes the connection and never answers. How long it then takes
+        # to connect to the network has no limit (it says how far it is).
+        self._answer = QTimer(self)
+        self._answer.setSingleShot(True)
+        self._answer.setInterval(CONTROL_WAIT_MS)
+        self._answer.timeout.connect(lambda: self._failed("tor didn't answer."))
         self._kill = QTimer(self)
         self._kill.setSingleShot(True)
         self._kill.timeout.connect(self._kill_ending)
@@ -202,12 +209,13 @@ class TorService(QObject):
             self._set("waiting", "Waiting for the last tor to stop…")
             return
         self._held = False
-        make_folders(self.paths)
-        self.paths.control.unlink(missing_ok=True)  # a socket a dead tor left
-        with os.fdopen(open_private(self.paths.torrc, os.O_WRONLY | os.O_TRUNC), "w") as torrc:
-            torrc.write(render_torrc(self.paths, os.getpid()))
-        with os.fdopen(open_private(self.paths.defaults, os.O_WRONLY | os.O_TRUNC), "w"):
-            pass
+        try:
+            self._write_settings()
+        except OSError as exc:
+            # A full disk: said, and tried again as a tor that stopped is. It
+            # left "Starting it again in 2 s." standing, with nothing to do it.
+            self._failed(f"its settings couldn't be written ({exc.strerror or exc}).")
+            return
         process = QProcess(self)
         environment = QProcessEnvironment()
         for name, value in tor_environment(self.tor).items():
@@ -229,6 +237,14 @@ class TorService(QObject):
         )
         self._poll_left = CONTROL_WAIT_MS // self._poll.interval()
         self._poll.start()
+
+    def _write_settings(self) -> None:
+        make_folders(self.paths)
+        self.paths.control.unlink(missing_ok=True)  # a socket a dead tor left
+        with os.fdopen(open_private(self.paths.torrc, os.O_WRONLY | os.O_TRUNC), "w") as torrc:
+            torrc.write(render_torrc(self.paths, os.getpid()))
+        with os.fdopen(open_private(self.paths.defaults, os.O_WRONLY | os.O_TRUNC), "w"):
+            pass
 
     def _try_control(self) -> None:
         self._poll_left -= 1
@@ -278,6 +294,7 @@ class TorService(QObject):
     def _login(self) -> None:
         # What goes wrong from here on ends the connection (`_on_control_gone`).
         self._control.errorOccurred.disconnect(self._on_no_control)
+        self._answer.start()
         self._send("PROTOCOLINFO 1", self._on_protocolinfo)
 
     def _on_protocolinfo(self, reply: Reply) -> None:
@@ -308,6 +325,7 @@ class TorService(QObject):
             raise ControlError(f"tor refused: {reply.text()}")
 
     def _on_phase(self, reply: Reply) -> None:
+        self._answer.stop()
         self._expect_ok(reply)
         self._bootstrap(tor_control.bootstrap_of(reply.text()))
 
@@ -381,6 +399,7 @@ class TorService(QObject):
             self._failed("tor closed its control connection.")
 
     def _close_control(self) -> None:
+        self._answer.stop()
         control, self._control = self._control, None
         if control is not None:
             control.disconnected.disconnect(self._on_control_gone)

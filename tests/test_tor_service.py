@@ -280,6 +280,40 @@ def test_a_socket_tor_isnt_listening_on_yet_is_tried_again(app, place):
     stopped(app, service)
 
 
+def test_a_tor_that_never_answers_is_given_up_on(app, place, monkeypatch):
+    """It took the connection and "Connecting to tor…" stood for good."""
+    monkeypatch.setattr(tor_service_module, "RESTART_SECONDS", ())
+    service, _, log = run(app, place, "mute")
+    service._answer.setInterval(300)
+    wait_for(app, lambda: service.step == "failed", timeout=10)
+    assert "didn't answer" in service.words and commands(log) == ["PROTOCOLINFO"]
+    wait_for(app, lambda: not service.running())
+
+
+def test_tor_is_started_again_once_there_is_room_for_its_settings(app, place, monkeypatch):
+    """A full disk as tor was to be started again: "Starting it again in 2 s."
+    stood for good, and turning it on raised out of the click."""
+    monkeypatch.setattr(tor_service_module, "RESTART_SECONDS", (0, 0, 0))
+    real, left = tor_service_module.open_private, [2]
+
+    def full_twice(*args, **how):
+        if left[0]:
+            left[0] -= 1
+            raise OSError(28, "No space left on device")
+        return real(*args, **how)
+
+    monkeypatch.setattr(tor_service_module, "open_private", full_twice)
+    said: list[str] = []
+    tor, _ = fake_tor(place)
+    service = TorService(tor, phone_paths(place / "data"), key=None)
+    _STARTED.append(service)
+    service.changed.connect(lambda _step, words: said.append(words))
+    service.start()
+    assert "its settings couldn't be written (No space left on device)" in said[0]
+    wait_for(app, lambda: service.step == "ready")
+    stopped(app, service)
+
+
 def test_tor_is_started_logged_into_and_publishes_the_onion(app, place):
     service, seen, log = run(app, place)
     wait_for(app, lambda: service.step == "ready")

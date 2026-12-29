@@ -152,8 +152,11 @@ class PhoneWindow:
         from sealedlore.gui.tor_service import TorService
 
         paths = phone_paths(self.root or data_home())
-        make_folders(paths)
-        self.start_phone_server(paths.http, "")
+        try:
+            make_folders(paths)
+            self.start_phone_server(paths.http, "")
+        except OSError as exc:
+            return f"What phone access needs couldn't be written ({exc.strerror or exc})."
         self._phone_told_outdated = False
         service = TorService(tor, paths, key=phone.onion.api_key or None, parent=self)
         service.changed.connect(self._on_tor_changed)
