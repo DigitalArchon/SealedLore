@@ -3407,11 +3407,13 @@ Settings has now: change the endpoint there first if you like), **Edit…**
 (the picture dialog with the request filled in, to change the prompt, model or
 pictures) and **Dismiss**. A picture that timed out may still have been made
 and charged for by the service, so look in your account there before you
-retry. A picture can be set as the transcript's background (from
-its ⋯ menu, or any picture file with View → Background picture…). Pictures
-are kept even when their passage is deleted; only their own Delete removes
-them, since they cost money. The Media page shows every picture and video in
-the story in one place: **Cast** (every picture on every character's card),
+retry. One the service had made, but whose download failed for two minutes,
+says so: **Retry** then fetches that one, and nothing is drawn or charged
+again (for a card's picture or a background, the app asks). A picture can be
+set as the transcript's background (from its ⋯ menu, or any picture file with
+View → Background picture…). Pictures are kept even when their passage is
+deleted; only their own Delete removes them, since they cost money. The Media
+page shows every picture and video in the story in one place: **Cast** (every picture on every character's card),
 **Lore** (the same for lore entries, the pictures of places among them) and
 **Story** (the background first, then the story's own pictures and videos,
 newest first). A picture drawn for a card shows under its

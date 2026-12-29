@@ -4,21 +4,27 @@ takes the window: each fails on 676fa5c but where it says it is a guard."""
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QLabel, QMessageBox
 
 from sealedlore.models.config import ProviderConfig
+from sealedlore.providers import images as images_module
 from sealedlore.providers.base import StreamCancelled
 from sealedlore.providers.chutes_provider import ChutesE2EEProvider
+from sealedlore.storage.images import load_generated_images
 from sealedlore.storage.repository import StoryBundle, save_story_bundle
 from tests.conftest import make_exchange
 from tests.test_chat_gui import app, make_chat, wait_for  # noqa: F401 - app is a fixture
 from tests.test_chutes_wiring import MODEL, NANO, chutes, chutes_record
+from tests.test_images_gui import duellist_request, failed_widgets
+from tests.test_images_gui import window as story_window  # noqa: F401 - a fixture
+from tests.test_review_3_6_network import LINKS, Service
 
 
 def test_a_stop_pressed_for_a_turn_isnt_the_windows_own_check(
@@ -88,3 +94,58 @@ def test_a_chutes_messages_tooltip_says_how_the_reply_came():
 
     tip = tee_tip("encrypted", None, "chutes", "ab12cd34")
     assert "whole" not in tip and "each sealed piece in its place" in tip
+
+
+# --- N7: a picture made, whose download dropped -------------------------------------------
+
+
+def lost_link(monkeypatch) -> Service:
+    """A service whose picture comes as a link that can't be fetched."""
+    monkeypatch.setattr(images_module, "AGAIN_SECONDS", 0.0)
+    monkeypatch.setattr(images_module, "PATIENCE_SECONDS", 0.0)
+    return Service({"cost": 0.04, "data": [{"url": LINKS + "a.png"}]}, drops=10_000)
+
+
+def test_retry_fetches_a_picture_that_was_made(app, story_window, monkeypatch):  # noqa: F811
+    """It sent the request again, and paid for another."""
+    window, service = story_window, lost_link(monkeypatch)
+    monkeypatch.setattr(window.session, "image_client", service.client)
+    window.image_jobs.start(duellist_request(window), service.client())
+    wait_for(app, lambda: not window.image_jobs.pending())
+    (widget,) = failed_widgets(app, window)
+    said = " ".join(label.text() for label in widget.findChildren(QLabel))
+    assert "was made, but couldn't be fetched" in said
+    assert "nothing more is drawn, or charged" in said
+    service.drops = 0
+    window.transcript.failed_picture_action.emit(widget.job_id, "retry")
+    wait_for(app, lambda: not window.image_jobs.pending())
+    assert service.paid == 1 and not failed_widgets(app, window)
+    (record,) = load_generated_images(window.session.story.id, window.root)
+    assert record.cost == 0.04 and record.anchor_node_id == "a0"
+
+
+def test_a_card_or_background_picture_not_fetched_is_asked_about(
+    app,  # noqa: F811
+    story_window,  # noqa: F811
+    monkeypatch,
+):
+    """It has no place in the story for a Retry: it was a notice, and gone."""
+    window, service = story_window, lost_link(monkeypatch)
+    monkeypatch.setattr(window.session, "image_client", service.client)
+    request = duellist_request(window, anchor_node_id=None, background=True)
+    for _ in range(2):
+        window.image_jobs.start(request, service.client())
+    wait_for(app, lambda: not window.image_jobs.pending())
+    (box,) = window.findChildren(QMessageBox)
+    assert box.isVisible() and box.text() == "2 pictures were asked for, but couldn't be fetched."
+    service.drops = 0
+    next(b for b in box.buttons() if b.text() == "Fetch again").click()
+    wait_for(app, lambda: not window.image_jobs.pending())
+    assert service.paid == 2, "once each, and never again"
+    assert len(load_generated_images(window.session.story.id, window.root)) == 2
+    assert not window._unfetched
+    wait_for(app, lambda: not window.findChildren(QMessageBox))
+    # A chat kept in memory only takes its pictures with it: nothing to ask.
+    window._unfetched = [SimpleNamespace(store=SimpleNamespace(alive=lambda: False))]
+    window._ask_to_fetch()
+    assert not window._unfetched and not window.findChildren(QMessageBox)

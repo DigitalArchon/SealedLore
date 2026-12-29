@@ -66,6 +66,9 @@ class ImagesWindow:
         self.image_jobs.failed.connect(self._on_image_failed)
         self.image_jobs.changed.connect(self._on_image_jobs_changed)
         self._images: list[GeneratedImage] = []
+        # Pictures made for cards or as a background that couldn't be fetched,
+        # still to be asked about (`_ask_to_fetch`).
+        self._unfetched: list[FailedPicture] = []
         # The transcript's pictures, faces and video posters as shown, kept
         # across its rebuilds; emptied as a story closes.
         self.shown_pictures = PictureCache()
@@ -273,11 +276,15 @@ class ImagesWindow:
         for job in self.image_jobs.pending(story_id):
             if job.request.anchor_node_id == anchor and not _passage_less(job.request):
                 model = job.request.model.rsplit("/", 1)[-1]
+                doing = (
+                    f"Fetching the picture {model} made"
+                    if job.request.made is not None
+                    else f"Drawing a picture with {model}"
+                )
                 items.append(
                     PendingPicture(
                         job.id,
-                        f"Drawing a picture with {model} ({job.request.size})… "
-                        "Play on; it appears here when it's done.",
+                        f"{doing} ({job.request.size})… Play on; it appears here when it's done.",
                     )
                 )
         for failure in self.image_jobs.failed_for(story_id):
@@ -725,6 +732,7 @@ class ImagesWindow:
     def _on_image_jobs_changed(self) -> None:
         count = len(self.image_jobs.pending())
         self.status_strip.set_pictures(count)
+        self._ask_to_fetch()
 
     def _on_image_finished(
         self, job_id: str, story_id: str, records: list, store: PictureStore
@@ -777,7 +785,10 @@ class ImagesWindow:
         in_story = failure is not None and not _passage_less(failure.request)
         if failure is not None and not in_story:
             # A card's picture or a background has no place in the story to
-            # be marked in: the notice is all there is.
+            # be marked in: the notice is all there is, but for one that was
+            # made already, which is asked about.
+            if failure.request.made is not None:
+                self._unfetched.append(failure)
             self.image_jobs.dismiss(job_id)
         if self.session is not None and self.session.story.id == story_id:
             self._refresh_story_cost()
@@ -792,11 +803,60 @@ class ImagesWindow:
                 f"No picture came back within {_waited()}. The image service may still "
                 "finish it and charge for it."
             )
+        elif failure is not None and failure.request.made is not None:
+            text = f"{_not_fetched(failure)}: {message}."
         else:
             text = f"The picture failed: {message}"
         if in_story:
             text += " It's marked in the story, with Retry, Edit… and Dismiss."
         self.statusBar().showMessage(text, 30000)
+
+    def _ask_to_fetch(self) -> None:
+        """Pictures for cards or a background that were made, and are paid for,
+        but couldn't be fetched: asked about in one box, once nothing is being
+        drawn any more, and never waited on."""
+        if not self._unfetched or self.image_jobs.pending():
+            return
+        left = [failure for failure in self._unfetched if failure.store.alive()]
+        self._unfetched = []
+        if not left:
+            return  # a memory-only chat's, closed since
+        count = len(left)
+        box = QMessageBox(self)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Pictures not fetched")
+        box.setText(
+            f"{count} pictures were asked for, but couldn't be fetched."
+            if count > 1
+            else f"{_not_fetched(left[0])}."
+        )
+        box.setInformativeText(
+            f"{left[0].message}\n\nFetch {'them' if count > 1 else 'it'} again? Nothing is drawn "
+            "or charged again. The service keeps them for a while only."
+        )
+        again = box.addButton("Fetch again", QMessageBox.AcceptRole)
+        box.addButton("Let them go" if count > 1 else "Let it go", QMessageBox.RejectRole)
+        box.setDefaultButton(again)
+
+        def answered(_code: int) -> None:
+            if box.clickedButton() is again:
+                self._fetch_again(left)
+
+        box.finished.connect(answered)
+        box.open()
+
+    def _fetch_again(self, failures: list[FailedPicture]) -> None:
+        session = self.session or self._collection_session()
+        for failure in failures:
+            client = session.image_client()
+            if client is None:
+                self._unfetched += failures
+                self._no_picture_endpoint()
+                return
+            if failure.store.alive():
+                self.image_jobs.start(failure.request, client, failure.store)
+        self.statusBar().showMessage("Fetching again in the background.", 8000)
 
     def _failed_picture_action(self, job_id: str, action: str) -> None:
         """Retry, Edit… or Dismiss on a picture that failed, in the story."""
@@ -816,7 +876,8 @@ class ImagesWindow:
                 return
             self.image_jobs.dismiss(job_id)
             self.image_jobs.start(failure.request, client, failure.store)
-            self.statusBar().showMessage("Drawing the picture again in the background.", 8000)
+            doing = "Fetching" if failure.request.made is not None else "Drawing"
+            self.statusBar().showMessage(f"{doing} the picture again in the background.", 8000)
             self._refresh_image_views()
         elif action == "edit":
             request = failure.request
@@ -1272,9 +1333,25 @@ def _waited() -> str:
     return f"{IMAGE_TIMEOUT_SECONDS / 60:.0f} minutes"
 
 
+def _not_fetched(failure: FailedPicture) -> str:
+    """What became of a picture that is paid for and hasn't come."""
+    one = "One of the pictures" if failure.partly else "The picture"
+    if failure.request.made.charged:
+        return f"{one} was made, but couldn't be fetched"
+    return f"{one} was asked for, but whether it is made couldn't be learned"
+
+
 def _failed_item(failure: FailedPicture) -> FailedPictureItem:
     request = failure.request
     model = request.model.rsplit("/", 1)[-1]
+    if request.made is not None:
+        return FailedPictureItem(
+            failure.job_id,
+            f"{_not_fetched(failure)} ({model}, {request.size}).",
+            f"{failure.message}. Retry asks for the same one again: nothing more is drawn, "
+            "or charged. The service keeps it for a while only.",
+            retry_tip="Fetch the picture that was made. Nothing is drawn or charged again.",
+        )
     if failure.timed_out:
         detail = (
             f"No picture came back within {_waited()}, so SealedLore stopped waiting. "
