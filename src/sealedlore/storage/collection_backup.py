@@ -39,6 +39,7 @@ from sealedlore.storage.atomic import (
     CONTAINERS_MOST,
     CONTAINERS_USUAL,
     VALUES_USUAL,
+    TooManyItems,
     loads,
     nests_deeper,
     whole_characters,
@@ -540,6 +541,10 @@ def _json(
         # them: either way it is the nesting, and says so. First: it is a
         # RuntimeError, which _DAMAGED holds.
         raise BackupError(f"its {member} is nested far deeper than any backup's.") from exc
+    except TooManyItems as exc:
+        raise BackupError(
+            f"its {member} holds far more lists, objects or values than any backup's."
+        ) from exc
     except (*_DAMAGED, json.JSONDecodeError) as exc:
         raise BackupError(f"its {member} is damaged.") from exc
     if nests_deeper(data):

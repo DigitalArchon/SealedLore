@@ -715,7 +715,7 @@ def test_a_backups_characters_of_millions_of_empty_lists_are_refused_unparsed(mo
     manifest = json.dumps({"format": "sealedlore-characters", "version": 1}).encode("utf-8")
     bomb = b"[" + b"[]," * 4_100_000 + b"[]]"
     data = _backup_with(manifest, bomb)
-    with pytest.raises(collection_backup.BackupError, match="characters can't be read|damaged"):
+    with pytest.raises(collection_backup.BackupError, match="holds far more lists"):
         with collection_backup.open_backup(Path("theirs.zip"), data):
             pass
     assert all(size < 1_000_000 for size in parsed), "the characters were never parsed"

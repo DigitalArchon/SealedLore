@@ -597,7 +597,7 @@ def test_every_reader_says_so_in_its_own_words(tmp_path: Path):
     prompts = file(
         "big.sealedlore-prompts.json", _long('{"format": "sealedlore-prompts", "x": LONG}')
     )
-    assert archive.file_format(backup) is None
+    assert archive.file_format(backup) == archive.ARCHIVE_FORMAT  # told by its first words
     with pytest.raises(archive.ArchiveError, match="digits"):
         archive.read_archive(backup)
     with pytest.raises(scenario_files.ScenarioError, match="digits"):

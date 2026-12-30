@@ -50,6 +50,7 @@ from sealedlore.models.tavern import CardAsset, TavernFields
 from sealedlore.storage.atomic import (
     VALUES_USUAL,
     NestedTooDeep,
+    TooManyItems,
     json_for_others,
     nests_deeper,
     outside_json,
@@ -408,6 +409,10 @@ def _charx_card(source: BinaryIO, name: str) -> TavernCard:
             parsed = outside_json(card.decode("utf-8-sig"), values=VALUES_USUAL)
         except NestedTooDeep as exc:
             raise _too_deep(name) from exc
+        except TooManyItems as exc:
+            raise CardError(
+                f"{name}'s card.json holds far more lists, objects or values than any card."
+            ) from exc
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise CardError(f"{name}'s card.json isn't valid JSON.") from exc
         except RecursionError as exc:

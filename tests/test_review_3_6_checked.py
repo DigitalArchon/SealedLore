@@ -1,0 +1,125 @@
+"""What the check of the review by kind of fault found (Dec 30 2026), outside
+the video cleaner (test_review_3_6_checked_video.py): the backup of a long
+story is one again, a file refused for how much it holds says so, and tests
+for four fixes that none noticed being taken out."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from sealedlore.messages import ContentPart, PromptMessage
+from sealedlore.models.node import Node
+from sealedlore.models.story import Story
+from sealedlore.providers.wire import to_wire_messages
+from sealedlore.storage import (
+    archive,
+    atomic,
+    prompt_sets,
+    scenario,
+    tavern_cards,
+    tavern_lore,
+)
+from sealedlore.storage.repository import StoryBundle
+
+# More lists than any card, lorebook or scenario may hold, in 3 MB.
+LISTS = "[" + "[]," * (atomic.CONTAINERS_USUAL + 10) + "[]]"
+
+
+def _values(most: int) -> str:
+    """A list of more values than that: what a reader told how many counts too."""
+    return "[" + "1," * (most + 10) + "1]"
+
+
+def _requests(count: int, turns: int):
+    """Requests as the API log keeps them, of a story played on Claude."""
+    said = "She set the lantern down by the door and listened to the wind outside. " * 3
+    messages = [PromptMessage(role="system", parts=[ContentPart(text=said * 4)])]
+    for _ in range(turns):
+        messages.append(PromptMessage(role="user", parts=[ContentPart(text=said[:80])]))
+        messages.append(PromptMessage(role="assistant", parts=[ContentPart(text=said)]))
+    wire = to_wire_messages(messages, use_cache_control=True, ttl="1h")
+    for number in range(count):
+        yield {"id": f"r{number}", "kind": "request", "model": "m", "messages": wire}
+
+
+def _backup(path: Path, log) -> Path:
+    story = Story(title="A long story")
+    node = Node(role="user", kind="user", content="Hello.", speaker_id="director")
+    story.active_leaf_id = node.id
+    archive.write_archive(path, StoryBundle(story=story, nodes=[node]), log, {})
+    return path
+
+
+def test_a_long_storys_backup_is_a_backup_however_much_its_log_holds(tmp_path, monkeypatch):
+    """Told by reading it whole at a card's limits, the backup of a story of
+    a thousand turns was no backup: Import… took it for a scenario, and said
+    it wasn't valid JSON. And its own reader held it to a fixed most."""
+    path = _backup(tmp_path / "long.sealedlore-archive.json", _requests(40, 30))
+    text = path.read_text(encoding="utf-8")
+    holds = text.count("[") + text.count("{")
+    # The same, with the limits as far under it as they were under theirs.
+    monkeypatch.setattr(archive, "CONTAINERS_USUAL", holds // 4)
+    monkeypatch.setattr(archive, "CONTAINERS_MOST", holds // 2)
+    assert archive.file_format(path) == archive.ARCHIVE_FORMAT
+    bundle, log = archive.read_archive(path)
+    assert (bundle.story.title, len(log)) == ("A long story", 40)
+
+
+def test_a_backup_written_again_in_another_order_is_still_told(tmp_path):
+    path = _backup(tmp_path / "a.sealedlore-archive.json", _requests(2, 2))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    kind = data.pop("format")
+    last = json.dumps(data)[:-1] + f', "format": "{kind}"}}'
+    assert archive.format_of(last.encode()) == archive.ARCHIVE_FORMAT
+    longer = last[:-1] + f', "more": {LISTS}}}'
+    assert archive.format_of(longer.encode()) == archive.ARCHIVE_FORMAT
+    # And one that isn't ours is nothing of ours, whatever it holds.
+    assert archive.format_of(f'{{"entries": {LISTS}}}'.encode()) is None
+    quoted = json.dumps({"text": '"format": "sealedlore-archive"'})[:-1]
+    assert archive.format_of(f'{quoted}, "more": {LISTS}}}'.encode()) is None
+
+
+def test_a_file_of_nothing_but_lists_is_no_backup_a_reader_takes(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "CONTAINERS_MOST", 100_000)
+    path = tmp_path / "bomb.sealedlore-archive.json"
+    path.write_text(f'{{"format": "sealedlore-archive", "version": 1, "x": {LISTS}}}')
+    with pytest.raises(archive.ArchiveError, match="far more lists and objects than any story"):
+        archive.read_archive(path)
+
+
+@pytest.mark.parametrize("kind", ["lists", "values"])
+def test_a_file_refused_for_how_much_it_holds_says_so(tmp_path, kind):
+    """ "It isn't valid JSON" sent the author looking for a mistake in a file
+    that has none. The limit on values: each reader's own."""
+
+    def held(most: int) -> str:
+        return LISTS if kind == "lists" else _values(most)
+
+    def file(name: str, text: str) -> Path:
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    usual = held(atomic.VALUES_USUAL)
+    many = "holds far more lists, objects or values than any"
+    with pytest.raises(scenario.ScenarioError, match=f"{many} scenario"):
+        text = f'{{"format": "sealedlore-scenario", "x": {held(4 * atomic.VALUES_USUAL)}}}'
+        scenario.read_scenario(file("s.json", text))
+    with pytest.raises(tavern_lore.LorebookError, match=f"{many} lorebook"):
+        tavern_lore.open_lorebook(file("l.json", f'{{"entries": {{}}, "x": {usual}}}'))
+    card = tmp_path / "c.charx"
+    with zipfile.ZipFile(card, "w", zipfile.ZIP_DEFLATED) as zipped:
+        zipped.writestr("card.json", f'{{"spec": "chara_card_v3", "data": {{"x": {usual}}}}}')
+    with pytest.raises(tavern_cards.CardError, match=f"card.json {many} card"):
+        tavern_cards.read_card(card)
+
+
+def test_a_prompt_set_of_nothing_but_lists_says_so(tmp_path):
+    path = tmp_path / "p.sealedlore-prompts.json"
+    path.write_text(f'{{"format": "sealedlore-prompts", "version": 1, "x": {LISTS}}}')
+    with pytest.raises(prompt_sets.PromptSetError, match="far more lists and objects than any"):
+        prompt_sets.read_prompt_set(path)

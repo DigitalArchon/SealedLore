@@ -23,6 +23,7 @@ from sealedlore.models.prompt_edit import (
 from sealedlore.storage.atomic import (
     NestedTooDeep,
     NumberTooLong,
+    TooManyItems,
     atomic_write_bytes,
     outside_json,
     utf8,
@@ -72,6 +73,10 @@ def read_prompt_set(path: Path, raw: bytes | None = None) -> PromptSet:
     except NumberTooLong as exc:
         raise PromptSetError(
             f"{name} holds a whole number of thousands of digits, so it can't be read."
+        ) from exc
+    except TooManyItems as exc:
+        raise PromptSetError(
+            f"{name} holds far more lists and objects than any prompt set, so it can't be read."
         ) from exc
     except json.JSONDecodeError as exc:
         raise PromptSetError(f"{name} isn't valid JSON (line {exc.lineno}).") from exc

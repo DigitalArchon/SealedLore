@@ -24,6 +24,7 @@ from sealedlore.storage.atomic import (
     CONTAINERS_USUAL,
     VALUES_USUAL,
     NumberTooLong,
+    TooManyItems,
     atomic_write_bytes,
     loads,
     nests_deeper,
@@ -507,6 +508,11 @@ def read_scenario(path: Path, raw: bytes | None = None) -> Scenario:
         raise ScenarioError(
             f"{Path(path).name} holds a whole number of thousands of digits, which no scenario "
             "has, so it can't be read."
+        ) from exc
+    except TooManyItems as exc:
+        raise ScenarioError(
+            f"{Path(path).name} holds far more lists, objects or values than any scenario, so it "
+            "can't be read."
         ) from exc
     except json.JSONDecodeError as exc:
         raise ScenarioError(f"{Path(path).name} isn't valid JSON (line {exc.lineno}).") from exc

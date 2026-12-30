@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
@@ -37,9 +38,11 @@ from sealedlore.models.summary import Summary
 from sealedlore.models.supporting import SupportingCast
 from sealedlore.models.video import GeneratedVideo
 from sealedlore.storage.atomic import (
+    CONTAINERS_MOST,
     CONTAINERS_USUAL,
     VALUES_USUAL,
     NumberTooLong,
+    TooManyItems,
     atomic_stream,
     loads,
     nests_deeper,
@@ -81,14 +84,30 @@ def file_format(path: Path) -> str | None:
         return None
 
 
+# How each of SealedLore's own files begins: what it is, first thing.
+_DECLARED = re.compile(rb'(?:\xef\xbb\xbf)?\s*\{\s*"format"\s*:\s*"([\w-]{1,80})"')
+_DECLARED_WITHIN = re.compile(rb'"format"\s*:\s*"(sealedlore-[\w-]{1,80})"')
+
+
 def format_of(raw: bytes) -> str | None:
     """`file_format` of a file's bytes, read already (one on a network share
     is read off the window's thread, gui/user_files.py)."""
+    # Told by its first words, so a backup is known for one whatever it
+    # holds: read whole at a card's limits to be told, the backup of a story
+    # of a thousand turns (its log holds every request) was no backup, and
+    # Import… refused it as a scenario that "isn't valid JSON".
+    if declared := _DECLARED.match(raw):
+        return declared[1].decode("ascii")
     try:
         # Only to see what kind of file it says it is: at no more than any
         # card, lorebook or scenario holds (its own reader's limit is asked
         # after; read at a whole backup's first, 32 MB took 0.9 GB).
         data = loads(raw.decode("utf-8"), CONTAINERS_USUAL, 4 * VALUES_USUAL)
+    except TooManyItems:
+        # A backup another program wrote again, its parts in another order.
+        # (In a story's text the quotation marks would each have a stroke.)
+        found = _DECLARED_WITHIN.search(raw)
+        return found[1].decode("ascii") if found else None
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         # Not text (a picture, a zip), nested past any file of ours, or
         # holding a number no file of ours has: not one of ours.
@@ -258,19 +277,33 @@ def _items(data: dict[str, Any], section: str, name: str) -> list[Any]:
     return items
 
 
+def _items_a_backup_may_hold(text: str) -> int:
+    """How many lists and objects a backup of this length may hold. A made
+    one is nothing but them, three letters each; one of SealedLore's has a
+    hundred letters to each at least, and holds as many as its story is long:
+    a request logged is up to three thousand of them, so a fixed most turned
+    away the backup of a long story."""
+    return CONTAINERS_MOST + len(text) // 32
+
+
 def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, list[dict[str, Any]]]:
     """The backup at `path`, or in `raw`, its bytes read already (from a
     network share, off the window's thread: gui/user_files.py)."""
     name = Path(path).name
     try:
         text = raw.decode("utf-8") if raw is not None else Path(path).read_text(encoding="utf-8")
-        data = whole_characters(loads(text))
+        data = whole_characters(loads(text, _items_a_backup_may_hold(text)))
     except OSError as exc:
         raise ArchiveError(f"Couldn't read {path}: {exc.strerror or exc}") from exc
     except NumberTooLong as exc:
         raise ArchiveError(
             f"{name} holds a whole number of thousands of digits, which no story backup has, "
             "so it can't be read."
+        ) from exc
+    except TooManyItems as exc:
+        raise ArchiveError(
+            f"{name} holds far more lists and objects than any story backup of its size, so it "
+            "can't be read."
         ) from exc
     except json.JSONDecodeError as exc:
         raise ArchiveError(f"{name} isn't valid JSON (line {exc.lineno}).") from exc

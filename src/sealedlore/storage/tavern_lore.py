@@ -36,6 +36,7 @@ from sealedlore.storage.atomic import (
     VALUES_USUAL,
     NestedTooDeep,
     NumberTooLong,
+    TooManyItems,
     atomic_write_bytes,
     json_for_others,
     outside_json,
@@ -1466,6 +1467,10 @@ def json_of(data: bytes, name: str) -> Any:
     except NumberTooLong as exc:
         raise LorebookError(
             f"{name} holds a whole number of thousands of digits, so it can't be read."
+        ) from exc
+    except TooManyItems as exc:
+        raise LorebookError(
+            f"{name} holds far more lists, objects or values than any lorebook."
         ) from exc
     except json.JSONDecodeError as exc:
         raise LorebookError(f"{name} isn't valid JSON (line {exc.lineno}).") from exc
