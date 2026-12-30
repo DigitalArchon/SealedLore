@@ -270,9 +270,10 @@ def parse_portrait_prompts(
     text: str, characters: Sequence[Character], lore: Sequence[LoreEntry] = ()
 ) -> dict[str, str]:
     """The writer's prompts by card id. A name it gave that is no card asked
-    about is dropped; whoever it left out has no entry (the caller builds
-    theirs from the card). A lore entry with nothing to see has "". Anything
-    given where the list of them belongs (a number, a word) is no prompts.
+    about is dropped; whoever it left out, or gave a prompt that isn't text
+    (`_prompt`), has no entry (the caller builds theirs from the card). A
+    lore entry with nothing to see has "". Anything given where the list of
+    them belongs (a number, a word) is no prompts.
     Raises ValueError on a reply with no JSON."""
     reply = extract_json(text, dict, "picture prompts")
     prompts: dict[str, str] = {}
@@ -285,11 +286,25 @@ def parse_portrait_prompts(
             if not isinstance(item, dict):
                 continue
             card_id = cards.get(str(item.get(field) or "").strip().lower())
-            prompt = " ".join(str(item.get("prompt") or "").split())
-            if card_id is not None and card_id not in prompts:
+            prompt = _prompt(item.get("prompt"))
+            if prompt is not None and card_id is not None and card_id not in prompts:
                 if prompt or key == "lore":
                     prompts[card_id] = prompt
     return prompts
+
+
+def _prompt(value: object) -> str | None:
+    """A card's prompt as text: the reply's own, or the sentences it gave
+    one by one, joined. None given is the empty prompt (for a lore entry,
+    nothing to see). Anything else (an object, a number, a list of either)
+    is no prompt, and the card is one the writer left out: written out as
+    Python writes it ("['A tired man.', 'In a coat.']"), it was shown,
+    ticked, in the portraits dialog, to be sent to the image model so."""
+    if value is None:
+        return ""
+    if isinstance(value, list) and value and all(isinstance(part, str) for part in value):
+        value = " ".join(value)
+    return " ".join(value.split()) if isinstance(value, str) else None
 
 
 # What an edit keeps: a character's picture the person, a lore entry's (or the

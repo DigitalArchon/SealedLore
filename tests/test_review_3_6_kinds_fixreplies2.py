@@ -16,8 +16,10 @@ from sealedlore.engine import authoring, jsonreply
 from sealedlore.engine.authoring import parse_review
 from sealedlore.engine.images import ImageRequest, run_image_request
 from sealedlore.engine.jsonreply import extract_json
+from sealedlore.engine.portraits import fallback_prompt, parse_portrait_prompts
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story_suggestion import StorySuggestion
 from sealedlore.providers import images as picture_replies
@@ -35,6 +37,8 @@ from sealedlore.storage import atomic
 from sealedlore.storage.repository import StoryBundle, read_api_log
 from tests.test_images import PNG, image_client
 from tests.test_images import saved as saved_story  # noqa: F401
+from tests.test_portraits import session_on as doomsville
+from tests.test_portraits import style_of, written
 from tests.test_session import make_config, turn
 
 # --- a reply of millions of empty lists -----------------------------------------------------
@@ -492,3 +496,92 @@ def test_a_review_past_a_thousand_changes_still_says_how_many_were_left_out(tmp_
         "The review left out 2,000 more notes: 1,000 at most are taken.",
         "The review left out 250 more proposed changes: 1,000 at most are taken.",
     ]
+
+
+# --- small ones beside the fixes ------------------------------------------------------------
+
+
+def test_a_wavespeed_duration_that_is_no_whole_number_goes_as_it_is_listed():
+    """A duration listed as "\u00b2" is a digit to `isdigit` and not to `int`,
+    and one of thousands of digits is more than `int` reads: chosen, either
+    raised as the request was built and nothing could be sent."""
+    long = "9" * 5000
+    options = (("\u00b2", "\u00b2"), ("5", "5 seconds"), (long, "long"), ("5.5", "5.5 seconds"))
+    duration = VideoParam("duration", "Duration", "select", options, default="5")
+    model = VideoModelInfo(id="odd-video", name="Odd", api="wavespeed", params=(duration,))
+
+    def sent(chosen: str):  # noqa: ANN202
+        return build_video_payload(model, "p", model.clean({"duration": chosen}), FrameInputs())
+
+    assert sent("\u00b2")["duration"] == "\u00b2"
+    assert sent(long)["duration"] == long
+    assert sent("5.5")["duration"] == "5.5"
+    # A whole number of seconds goes as a number, as before.
+    assert sent("5")["duration"] == 5 and type(sent("5")["duration"]) is int
+
+
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [
+        (["A tired man.", "In a  coat."], "A tired man. In a coat."),
+        ({"text": "A tired man."}, None),
+        ([{"text": "A tired man."}], None),
+        (["A tired man.", 7], None),
+        (7, None),
+        (True, None),
+        ("  A tired\nman. ", "A tired man."),
+    ],
+    ids=lambda value: repr(value)[:24],
+)
+def test_a_cards_prompt_that_isnt_text_is_no_prompt(given, read):
+    """A card's prompt that came back as a list or an object was written out
+    as Python writes one ("['A tired man.', 'In a coat.']") and shown,
+    ticked, in the portraits dialog, to be sent to the image model so."""
+    john, farm = Character(name="John"), LoreEntry(title="The farmhouse", content="Stone.")
+    reply = {
+        "portraits": [{"name": "John", "prompt": given}],
+        "lore": [{"title": "The farmhouse", "prompt": given}],
+    }
+    prompts = parse_portrait_prompts(json.dumps(reply), [john], [farm])
+    # Sentences given one by one are the prompt; anything else is none, and
+    # the card is one the writer left out.
+    assert prompts == ({john.id: read, farm.id: read} if read else {})
+
+
+def test_a_lore_entry_given_no_prompt_still_has_nothing_to_see():
+    """A guard: no prompt at all for a lore entry says there is nothing of
+    it to draw, as before; for a character it is a card left out."""
+    john, farm = Character(name="John"), LoreEntry(title="The farmhouse", content="Stone.")
+    for nothing in (None, "", "   "):
+        reply = {
+            "portraits": [{"name": "John", "prompt": nothing}],
+            "lore": [{"title": "The farmhouse", "prompt": nothing}, {"title": "The farmhouse"}],
+        }
+        assert parse_portrait_prompts(json.dumps(reply), [john], [farm]) == {farm.id: ""}
+
+
+def test_a_prompt_that_is_no_text_doesnt_stand_in_the_way_of_one_that_is():
+    """The first prompt given for a card is the one kept, and one that
+    wasn't text had been the first."""
+    john = Character(name="John")
+    reply = {
+        "portraits": [{"name": "John", "prompt": {"a": 1}}, {"name": "John", "prompt": "A man."}]
+    }
+    assert parse_portrait_prompts(json.dumps(reply), [john]) == {john.id: "A man."}
+
+
+def test_a_card_whose_prompt_wasnt_text_is_drawn_from_its_card_and_said(tmp_path):
+    """In Draw pictures for the cards…: that card's prompt is built from the
+    card, as for one the writer left out, and the dialog says so."""
+    reply = {
+        "portraits": [
+            {"name": "John", "prompt": ["A tired man.", "In a coat."]},
+            {"name": "Jane", "prompt": {"text": "A tired woman."}},
+        ]
+    }
+    session, _provider = doomsville(tmp_path, [json.dumps(reply)])
+    john, jane = session.without_pictures()[0]
+    prompts, problem = session.write_card_prompts([john, jane])
+    assert prompts[john.id] == written(session, "A tired man. In a coat.")
+    assert prompts[jane.id] == fallback_prompt(jane, image_style=style_of(session))
+    assert problem == "The prompt writer left out Jane: their prompts are built from their cards."

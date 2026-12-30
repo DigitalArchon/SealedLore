@@ -267,6 +267,14 @@ def _stated(value: Any) -> int | float | None:
     return int(text) if text.lstrip("+-").isdigit() else number
 
 
+def _whole(text: Any) -> bool:
+    """Whether a listed value is a whole number `int` reads: ASCII digits (to
+    `str.isdigit` "²" is one too), and no more of them than a number has.
+    (As engine/video_price.py's, which imports this module.)"""
+    text = str(text)
+    return text.isascii() and text.isdigit() and len(text) <= 12
+
+
 def _nanogpt_param(key: str, spec: dict) -> VideoParam | None:
     kind = str(spec.get("type") or "")
     kind = {"boolean": "switch", "integer": "number", "string": "text"}.get(kind, kind)
@@ -602,7 +610,9 @@ def build_video_payload(
     for key, value in settings.items():
         param = info.param(key)
         numeric = key == "duration" and param is not None and param.kind == "select"
-        payload[key] = int(value) if numeric and str(value).isdigit() else value
+        # A whole number of seconds as a number; anything else as listed
+        # ("²" is a digit to `isdigit` and a ValueError to `int`).
+        payload[key] = int(value) if numeric and _whole(value) else value
     if frames.start:
         payload["image"] = frames.start
     if frames.end:
