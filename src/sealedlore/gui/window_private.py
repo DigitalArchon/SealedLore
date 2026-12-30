@@ -396,7 +396,10 @@ class PrivateWindow:
         if (
             not self.phone_shared(story_id)
             or session.memory_only  # asked about when it was shared
-            or self._holds_private(story_id)  # as was a story with a scene in it
+            # As was a story with a scene in it. By its scenes alone: a story
+            # on private models was asked about for those when it was shared
+            # (`_holds_private`), and its first scene is still its first.
+            or any(span.status != "discarded" for span in session.story.private_spans)
         ):
             return True
         from sealedlore.gui.phone_dialog import PHONE_KEEPS

@@ -30,9 +30,10 @@ from sealedlore.models.collection import CollectionInfo
 from sealedlore.models.image import ImageRef
 from sealedlore.models.story import Story
 from sealedlore.models.tavern import CardAsset, TavernFields
+from sealedlore.storage.atomic import read_json
 from sealedlore.storage.formats import STORY_FORMAT, with_format
 from sealedlore.storage.image_meta import MetadataError, picture_kind, raster_kind, strip_metadata
-from sealedlore.storage.images import ASSETS_DIR, REFS_DIR, load_generated_images
+from sealedlore.storage.images import ASSETS_DIR, REFS_DIR, readable_images
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import PictureStore
 from sealedlore.storage.record_files import write_record
@@ -90,10 +91,17 @@ def _without_its_story(root=None) -> StoryBundle:
     character kept was saved over all the others. It is made again, every
     drawn picture on record counted as on its card already (counted as not,
     the next picture to land put each on its card a second time)."""
+    folder = story_dir(COLLECTION_ID, root)
+    if not isinstance(read_json(folder / "cast.json", remember=False), list):
+        # The characters themselves can't be read: refused as any such
+        # folder is, before anything is written into it.
+        raise ValueError("cast.json can't be read: it doesn't hold the characters")
     try:
-        drawn = [image.id for image in load_generated_images(COLLECTION_ID, root)]
-    except (OSError, ValueError):
-        drawn = []  # the records can't be read: nothing of them is put on a card either
+        # Those that can be read of a list that may be damaged too: begun
+        # again later, it keeps them, and they are on their cards already.
+        drawn = [image.id for image in readable_images(COLLECTION_ID, root)]
+    except OSError:
+        drawn = []  # the list can't be opened: nothing of it is put on a card either
     story = Story(id=COLLECTION_ID, title=COLLECTION_TITLE, card_pictures_taken=drawn)
     write_record(
         story_dir(COLLECTION_ID, root) / "story.json", with_format(story.model_dump(), STORY_FORMAT)

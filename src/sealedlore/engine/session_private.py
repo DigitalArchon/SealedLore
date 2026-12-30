@@ -1610,8 +1610,9 @@ class PrivateRuntime:
         so a take swapped in under the scene's start since is the one saved.
 
         Worked out from one look at the story's lists, and what is handed
-        back holds nothing that can change afterwards while a memory-only
-        scene is open: the lists are written a moment later, and a turn of
+        back names no message that isn't in it while a memory-only scene is
+        open (the messages kept are the story's own objects, but for their
+        lists of children): the lists are written a moment later, and a turn of
         the scene attached in between (a save from the window's thread while
         the job's thread plays the scene's first turn) went to nodes.json in
         clear, then to nodes.json.bak, where it stayed after the scene."""
@@ -1662,16 +1663,22 @@ class PrivateRuntime:
                 for child, parent in moved.items()
                 if parent == node.id and child not in children
             ]
-            if children != node.children:
+            if open_now or children != node.children:
+                # While a scene is open, always a list of its own: the
+                # story's is added to as a turn is attached, and written a
+                # moment later it named a message that isn't in the file.
                 changed["children"] = children
             if node.id in moved:
                 changed["parent_id"] = moved[node.id]
             nodes.append(node.model_copy(update=changed) if changed else node)
         story_update: dict[str, Any] = {}
-        if unwritten(story.active_leaf_id):
+        leaf = story.active_leaf_id  # read once: it moves as a turn is attached
+        if unwritten(leaf):
             # Whether its scene is still open or was closed with the messages
             # left in memory: a leaf that isn't in the file can't be opened.
-            story_update["active_leaf_id"] = kept_above(story.active_leaf_id)
+            story_update["active_leaf_id"] = kept_above(leaf)
+        elif open_now:
+            story_update["active_leaf_id"] = leaf
         log = list(story.scene_log)
         kept_log = [entry for entry in log if not unwritten(entry.closed_at_node_id)]
         if len(kept_log) != len(log) or open_now:

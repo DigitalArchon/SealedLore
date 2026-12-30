@@ -210,6 +210,13 @@ def load_generated_images(story_id: str, root: Path | None = None) -> list[Gener
     return _records(story_id, IMAGES_FILE, root)
 
 
+def readable_images(story_id: str, root: Path | None = None) -> list[GeneratedImage]:
+    """The drawn pictures on record that can be read, of a list that may be
+    damaged: what `begin_records_again` would keep of it. For whoever must
+    know which are there already before adding to them."""
+    return _records(story_id, IMAGES_FILE, root, readable=True)
+
+
 def save_generated_images(
     story_id: str, images: Iterable[GeneratedImage], root: Path | None = None
 ) -> None:
@@ -355,10 +362,15 @@ def without_videos(files: dict[str, bytes]) -> dict[str, bytes]:
     return {relative: data for relative, data in files.items() if not is_video_file(relative)}
 
 
-def clean_story_images(story_id: str, root: Path | None = None) -> list[str]:
+def clean_story_images(
+    story_id: str, root: Path | None = None, *, unread: list[str] | None = None
+) -> list[str]:
     """Strip every picture in the story's folder, in place; the pictures
     that can't be, by path. Those stay as they are, and are refused if
-    anything tries to send them or put them in a scenario."""
+    anything tries to send them or put them in a scenario. `unread`: given,
+    the pictures the disk wouldn't give or take back just now are added to it
+    and not to what is returned: those may be cleaned at another try, where
+    one the stripper can't follow never will be."""
     directory = story_dir(story_id, root)
     failed: list[str] = []
     images = directory / IMAGES_DIR
@@ -369,16 +381,19 @@ def clean_story_images(story_id: str, root: Path | None = None) -> list[str]:
             continue
         if is_video_file(path.relative_to(directory).as_posix()):
             continue  # stripped as they arrive (engine.videos)
+        relative = path.relative_to(directory).as_posix()
         try:
             data = path.read_bytes()
             clean = strip_metadata(data)
             if clean != data:
                 write_bytes_atomic(path, clean)
-        except (MetadataError, OSError):
-            # One the disk won't give, or won't take back, is one that
-            # couldn't be cleaned: raised from here, it kept the whole story
-            # shut, since this runs as a story from before the cleaning opens.
-            failed.append(path.relative_to(directory).as_posix())
+        except MetadataError:
+            failed.append(relative)
+        except OSError:
+            # One the disk won't give, or won't take back: raised from here,
+            # it kept the whole story shut, since this runs as a story from
+            # before the cleaning opens. Not cleaned, and not for good.
+            (failed if unread is None else unread).append(relative)
     return failed
 
 

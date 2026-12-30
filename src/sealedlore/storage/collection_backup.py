@@ -331,8 +331,10 @@ def restore(
             known = {image.id for image in store.images()}
         except ValueError:
             # The list of them here can't be read: `add_images` sets it
-            # aside and begins it again (`DiskPictures.take_notices`).
-            known = set()
+            # aside and begins it again (`DiskPictures.take_notices`) with
+            # the records of it that can be read. Those are here already:
+            # taken for none, each was in the new list twice under one id.
+            known = {image.id for image in getattr(store, "readable_images", list)()}
         drawn = [image for image in backup.images if image.id not in known]
         for image in drawn:
             placed = files.put(image.file)

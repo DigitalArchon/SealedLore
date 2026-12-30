@@ -39,8 +39,9 @@ from sealedlore.providers.tee import TeeClient
 from sealedlore.storage import atomic, collection, collection_backup, tavern_cards
 from sealedlore.storage import scenario as scenario_module
 from sealedlore.storage.image_meta import PNG_SIGNATURE, pixels_claimed
-from sealedlore.storage.images import add_generated_images, clean_story_images
-from sealedlore.storage.paths import COLLECTION_ID, collection_dir
+from sealedlore.storage.images import add_generated_images, clean_story_images, readable_images
+from sealedlore.storage.paths import COLLECTION_ID, collection_dir, story_dir
+from sealedlore.storage.picture_store import DiskPictures
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
 from sealedlore.storage.scenario import leave_out_uncleaned
 from sealedlore.storage.tavern_cards import CardError, read_card
@@ -49,6 +50,7 @@ from tests.test_phone_api import make
 from tests.test_private import MARKER, build, enter, play, turn
 from tests.test_reactions import a_cast
 from tests.test_review_3_5_phone import CHANGES, answer
+from tests.test_review_3_6_kinds_fixfiles import _backed_up, _characters
 from tests.test_review_3_6_kinds_fixout import _jobs, _step_script
 from tests.test_tee import CHECKED, SENT, UP_TO_DATE, receipt_server, streamed
 
@@ -736,3 +738,104 @@ def test_a_line_of_a_backups_log_is_read_as_anything_from_outside_is(tmp_path: P
         archive.writestr(collection_backup.LOG, f"{bomb}\n{json.dumps(real)}\n")
     with zipfile.ZipFile(backup) as archive:
         assert list(collection_backup._log(archive)) == [real]
+
+
+# --- what readers of the fixes found: pictures the disk refused, and a list half readable ----
+
+
+def test_a_picture_the_disk_refused_is_cleaned_at_the_next_open(tmp_path: Path, monkeypatch):
+    """The once-a-story cleaning counted a picture the disk wouldn't give
+    just then with those nothing can clean, and was marked done: never tried
+    again, the picture went into a story backup with its hidden data."""
+    session, _main, _held = build(tmp_path)
+    session.story.images_cleaned = False
+    folder = tmp_path / "stories" / session.story.id / "images"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "held.png").write_bytes(a_png(4, 4))
+    real = Path.read_bytes
+    refusing = [True]
+
+    def read(path: Path) -> bytes:
+        if refusing[0] and path.name == "held.png":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    unread: list[str] = []
+    assert clean_story_images(session.story.id, tmp_path, unread=unread) == []
+    assert unread == ["images/held.png"]
+    session.clean_stored_images()
+    assert session.story.images_cleaned is False
+    assert any("tried again" in notice for notice in session.bundle.notices)
+    refusing[0] = False
+    session.clean_stored_images()
+    assert session.story.images_cleaned is True
+
+
+def test_your_characters_with_their_own_file_damaged_are_refused_before_anything_is_written(
+    tmp_path: Path,
+):
+    """A guard on the fix for a lost story.json: it wrote the new one before
+    it knew the characters could be read, into a folder then said to be
+    unchanged."""
+    root = tmp_path / "data"
+    bundle = collection.load_collection(root)
+    bundle.cast.append(collection.kept("Marcus Hale"))
+    save_story_bundle(bundle, root=root)
+    folder = collection_dir(root)
+    (folder / "story.json").unlink()
+    (folder / "cast.json").write_text('{"not": "the characters"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="cast.json"):
+        collection.load_collection(root)
+    assert not (folder / "story.json").exists()
+
+
+def test_a_half_readable_list_of_drawn_pictures_counts_for_what_can_be_read(tmp_path: Path):
+    """With images.json partly readable, its readable records were taken for
+    none: put back from a backup, each was in the new list twice under one
+    id; and a story.json made again marked none of them as on its card."""
+    root = tmp_path / "data"
+    bundle = collection.load_collection(root)
+    bundle.cast.append(collection.kept("Marcus Hale"))
+    save_story_bundle(bundle, root=root)
+    drawn = [
+        GeneratedImage(id=f"img{n}", file=f"images/d{n}.png", prompt="p", model="m", size="1x1")
+        for n in (1, 2)
+    ]
+    add_generated_images(COLLECTION_ID, drawn, root)
+    folder = collection_dir(root)
+    records = json.loads((folder / "images.json").read_text(encoding="utf-8"))
+    (folder / "images.json").write_text(
+        json.dumps([records[0], {"id": "bad"}, records[1]]), encoding="utf-8"
+    )
+    assert [image.id for image in readable_images(COLLECTION_ID, root)] == ["img1", "img2"]
+    assert [image.id for image in DiskPictures(COLLECTION_ID, root).readable_images()] == [
+        "img1",
+        "img2",
+    ]
+    (folder / "story.json").unlink()
+    assert collection.load_collection(root).story.card_pictures_taken == ["img1", "img2"]
+
+
+def test_characters_put_back_beside_a_half_readable_list_have_each_picture_once(tmp_path: Path):
+    path = _backed_up(tmp_path)  # Marcus with img1 and img2, Jane with img3
+    first = _characters(tmp_path / "here")
+    with collection_backup.open_backup(path) as backup:
+        collection_backup.restore(backup, first.bundle, first.pictures, replace=False)
+    first.save()
+    first.close(wait_seconds=1)
+    folder = story_dir(COLLECTION_ID, tmp_path / "here")
+    records = json.loads((folder / "images.json").read_text(encoding="utf-8"))
+    damaged = [records[0], {"id": "bad"}, *records[1:]]
+    (folder / "images.json").write_text(json.dumps(damaged), encoding="utf-8")
+    here = _characters(tmp_path / "here")
+    with collection_backup.open_backup(path) as backup:
+        collection_backup.restore(backup, here.bundle, here.pictures, replace=True)
+    # Each once: taken for none, all three were added to a list begun again
+    # with all three in it.
+    assert sorted(image.id for image in here.pictures.readable_images()) == [
+        "img1",
+        "img2",
+        "img3",
+    ]
+    here.close(wait_seconds=1)

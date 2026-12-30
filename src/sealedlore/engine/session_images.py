@@ -516,14 +516,25 @@ class ImageRuntime:
         as it is and named in a notice; sending it is refused."""
         if self.story.images_cleaned or self.memory_only:
             return
-        failed = clean_story_images(self.story.id, self.root)
-        self.story.images_cleaned = True
+        unread: list[str] = []
+        failed = clean_story_images(self.story.id, self.root, unread=unread)
+        # Done only when every picture could be read and written back: one
+        # the disk refused at this open (another program holding it, a full
+        # disk) was counted with those nothing can clean, never tried again,
+        # and went into a story backup with its hidden data.
+        self.story.images_cleaned = not unread
         self.save()
         if failed:
             count = f"{len(failed)} picture{'s' if len(failed) != 1 else ''}"
             self.bundle.notices.append(
                 f"{count} in this story couldn't have hidden data removed and won't be "
                 f"sent anywhere: {', '.join(failed)}"
+            )
+        if unread:
+            count = f"{len(unread)} picture{'s' if len(unread) != 1 else ''}"
+            self.bundle.notices.append(
+                f"{count} in this story couldn't be read just now to have hidden data removed; "
+                f"it is tried again when the story is next opened: {', '.join(unread)}"
             )
 
     # --- pictures made ---------------------------------------------------------

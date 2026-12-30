@@ -2849,6 +2849,15 @@ class MainWindow(
         self._save_config()
         self.stories.refresh(selected_id=self.session.story.id if self.session else None)
 
+    def _save_story_once_free(self) -> None:
+        """The open story saved, once no thread has it: at once when none
+        does. A route chosen for the story (Help → Model trouble's Use this
+        host, the route button) while a job ran was saved beside the job."""
+        if self._story_in_use():
+            self._wait_for_story(self.session, "save")
+        else:
+            self.session.save()
+
     def _reload_unless_editing(self) -> None:
         """A rebuild nobody asked for (a job ending, a rebuild landing, a
         picture arriving): it waits while a message's editor is open, since
@@ -5196,10 +5205,7 @@ class MainWindow(
         elif self.session is not None and self.session.story.defaults.own_model(role):
             # A route goes with its model, here this story's own.
             self.session.story.defaults.model_routes[role] = route
-            if self._story_in_use():
-                self._wait_for_story(self.session, "save")  # as `save_story`
-            else:
-                self.session.save()
+            self._save_story_once_free()
         else:
             self.config.model_routes[role] = route
             self._save_config()
@@ -5905,14 +5911,14 @@ class MainWindow(
         story = self.session.story if self.session is not None else None
         if story is not None and story.chat:
             story.defaults.main_route = route
-            self.session.save()
+            self._save_story_once_free()
             return
         if story is not None and story.defaults.main_model:
             if route is None:
                 story.defaults.model_routes.pop("story", None)
             else:
                 story.defaults.model_routes["story"] = route
-            self.session.save()
+            self._save_story_once_free()
             return
         if route is None:
             self.config.model_routes.pop("story", None)

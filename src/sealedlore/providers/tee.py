@@ -876,7 +876,13 @@ class TeeClient:
         the keys as it begins and gives every request its deadline and its
         Stop. The check then found its signer among no keys and said
         "failed", of an honest reply; begun a moment later, it was given up
-        with the attestation's Stop."""
+        with the attestation's Stop.
+
+        So a check begun before an attestation that is then refused still
+        ends by what stood when it began ("verified", if the reply holds to
+        it): the reply was sent while that attestation was in force, and is
+        judged by it. Only checks that begin after a refusal find nothing to
+        be held to."""
         view = self._view
         if getattr(view, "keys", None) is not None:
             yield  # inside one already

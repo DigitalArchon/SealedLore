@@ -21,6 +21,7 @@ from sealedlore.gui.setup_dialog import STILL_WORKING, SetupDialog
 from sealedlore.gui.story_suggestions_dialog import STORY_BUSY, StorySuggestionsDialog
 from sealedlore.models.character import Character
 from sealedlore.models.image import ImageRef
+from sealedlore.models.route import ModelRoute
 from sealedlore.models.story import Story
 from sealedlore.models.story_suggestion import StorySuggestion
 from sealedlore.storage.repository import StoryBundle, load_story_bundle
@@ -506,3 +507,57 @@ def test_a_video_list_that_cant_be_read_raises_nothing_as_a_poster_arrives(app, 
             raise ValueError("videos.json can't be read")
 
     scene._on_frames(scene.session.story.id, Unreadable(), "v1", b"first", b"last", 2.0)
+
+
+# --- what readers of the fixes found, in the window -----------------------------------------
+
+
+def test_a_route_chosen_for_the_storys_own_model_waits_for_a_job_too(app, scene, monkeypatch):  # noqa: F811
+    """Ctrl+S was made to wait for a job that has the story, and a host
+    chosen in Help → Model trouble for a side model with it; for the
+    storyteller's own model it still saved beside the job."""
+    window = scene
+    window.session.story.defaults.main_model = "some/model-of-its-own"
+    let_go = hold_replies(window._provider, starting="The")
+    here = threading.get_ident()
+    beside: list[bool] = []
+    after: list[bool] = []
+    real = window.session.save
+
+    def save():
+        if threading.get_ident() == here:
+            (beside if window._story_in_use() else after).append(True)
+        return real()
+
+    monkeypatch.setattr(window.session, "save", save)
+    window.composer.input.setPlainText("I look around.")
+    window.send_turn()
+    wait_for(app, lambda: window._busy)
+    route = ModelRoute(priority="host", host="hostx", host_model="some/model-of-its-own")
+    window._set_story_route(route)
+    assert not beside and window.session.story.defaults.model_routes["story"] == route
+    was = len(after)
+    let_go.set()
+    wait_for(app, lambda: not window._busy)
+    wait_for(app, lambda: len(after) > was)
+    assert not beside
+
+
+def test_a_story_on_private_models_is_still_asked_about_its_first_scene(app, scene, monkeypatch):  # noqa: F811
+    """Two fixes by different hands: one asked before a first private scene
+    unless the story "holds something private" already, the other made that
+    true of any story whose models are all encrypted. Such a story's first
+    scene, a memory-only one too, went to the phones unasked."""
+    window = scene
+    story_id = window.session.story.id
+    window.phone_share(story_id, True)
+    monkeypatch.setattr(window, "_holds_private", lambda _story_id: True)  # by its models
+    asked: list[str] = []
+
+    def question(_parent, title, *_rest):
+        asked.append(title)
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    window.composer.private_toggle.click()
+    assert len(asked) == 1 and window.session.in_private

@@ -37,6 +37,7 @@ from sealedlore.storage.images import (
     load_videos,
     put_video,
     read_story_file,
+    readable_images,
     remove_generated_image,
     remove_video,
     story_path,
@@ -165,6 +166,10 @@ class DiskPictures:
     def images(self) -> list[GeneratedImage]:
         # Read each time: a job may have added one since.
         return load_generated_images(self.story_id, self.root)
+
+    def readable_images(self) -> list[GeneratedImage]:
+        """Those of a damaged list that can be read (storage/images.py)."""
+        return readable_images(self.story_id, self.root)
 
     def add_images(self, records: Iterable[GeneratedImage]) -> None:
         self.write_held()
