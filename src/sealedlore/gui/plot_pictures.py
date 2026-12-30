@@ -110,6 +110,7 @@ def copy_pictures(pictures: Iterable[PictureDoc], old: Path, new: Path) -> list[
             return user_files.off_the_window(
                 "Copying the pictures beside the plot file…",
                 lambda cancel: _copy_pictures(list(pictures), old, new, cancel),
+                lasting=True,
             )
         except (OSError, user_files.Cancelled):
             return [picture.file for picture in pictures]

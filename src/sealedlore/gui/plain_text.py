@@ -31,6 +31,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from collections.abc import Sequence
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QStandardItem
@@ -38,6 +39,7 @@ from PySide6.QtGui import Qt as GuiQt
 from PySide6.QtWidgets import (
     QLabel,
     QListWidgetItem,
+    QMessageBox,
     QTabBar,
     QTableWidgetItem,
     QTabWidget,
@@ -125,6 +127,23 @@ def literal(text: str) -> str:
     (never the app's own words, whose "&" is meant); a list, a box to choose
     from and a plain label take their text as it is."""
     return text.replace("&", "&&")
+
+
+# As many notes as a message box lists: with one for each of sixty files its
+# button was below the bottom of the screen.
+LISTED_MOST = 8
+
+
+def list_in(box: QMessageBox, notes: Sequence[str]) -> None:
+    """`notes` listed in a message box under what it says, a line each: the
+    first few and how many more, with all of them under its Show Details…"""
+    if not notes:
+        return
+    lines = [f"• {note}" for note in notes[:LISTED_MOST]]
+    if len(notes) > LISTED_MOST:
+        lines.append(f"…and {len(notes) - LISTED_MOST} more")
+        box.setDetailedText("\n".join(notes))
+    box.setInformativeText("\n".join(lines))
 
 
 def _label_text(label: QLabel, text: str) -> str:

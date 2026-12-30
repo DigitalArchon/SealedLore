@@ -415,6 +415,7 @@ class CollectionWindow:
                         opened=lambda p: disk.writing(p, cancel=cancel),
                     ),
                     parent=self._dialog_parent(),
+                    lasting=True,
                 )
             else:
                 with _waiting():

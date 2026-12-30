@@ -175,12 +175,23 @@ class Waiting:
             raise Cancelled()
         self.close()
 
-    def run(self, work: Callable[[threading.Event], T], words: str | None = None) -> T:
+    def run(
+        self,
+        work: Callable[[threading.Event], T],
+        words: str | None = None,
+        *,
+        lasting: bool = False,
+    ) -> T:
         """`work(cancel)` on a thread of its own, the window waiting meanwhile
         in a loop of its own; what `work` returned or raised; Cancelled when
         Cancel was pressed: `cancel` is set (a Python of storage/disk.py's is
         ended), the thread is let go of (`threads.let_go_of`: nothing it
-        writes from then on is saved), and the window has its thread back."""
+        writes from then on is saved), and the window has its thread back.
+
+        `lasting`: what it does stays done (a file written). Where it had
+        ended a moment before Cancel was pressed, it is given back, and it is
+        the next piece that isn't begun: a backup written whole was said not
+        to have been."""
         global _under_way
         if self._given_up:  # pressed as the piece before this one ended
             raise Cancelled()
@@ -229,7 +240,9 @@ class Waiting:
         finally:
             _under_way -= 1
             progress.canceled.disconnect(cancelled)
-        if self._given_up:
+        if self._given_up and not (
+            lasting and not outcome.get("cancelled") and "error" not in outcome
+        ):
             # Whatever the thread has done since: let go of, it may have ended
             # by now with a complaint of its own (`threads.Stopped`), which no
             # caller expects, or with a value, which nobody wants any more.
@@ -274,12 +287,17 @@ class Waiting:
 
 
 def off_the_window(
-    words: str, work: Callable[[threading.Event], T], *, parent: QWidget | None = None
+    words: str,
+    work: Callable[[threading.Event], T],
+    *,
+    parent: QWidget | None = None,
+    lasting: bool = False,
 ) -> T:
     """`work(cancel)` off the window's thread, with a progress dialog saying
-    `words` and Cancel once it takes SHOW_AFTER_MS (`Waiting.run`)."""
+    `words` and Cancel once it takes SHOW_AFTER_MS (`Waiting.run`, which
+    says what `lasting` is)."""
     with Waiting(words, parent) as waiting:
-        return waiting.run(work)
+        return waiting.run(work, lasting=lasting)
 
 
 def read_in(
@@ -440,6 +458,7 @@ def write_bytes(
         f"Writing {name} to the network share…",
         lambda cancel: disk.write_bytes(path, data, source=source, cancel=cancel),
         parent=parent,
+        lasting=True,
     )
 
 
@@ -503,4 +522,5 @@ class Folder:
         self.waiting.run(
             lambda cancel: disk.write_bytes(path, data, cancel=cancel),
             f"Writing {path.name} to the network share…",
+            lasting=True,
         )

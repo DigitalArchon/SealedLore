@@ -111,7 +111,7 @@ from sealedlore.gui.new_story_guide import NewStoryGuide
 from sealedlore.gui.paste_start_dialog import PasteStartDialog
 from sealedlore.gui.people_page import PeoplePage, chat_view, people_view
 from sealedlore.gui.phone_status import PhoneStatusButton
-from sealedlore.gui.plain_text import literal, plain_tip, short
+from sealedlore.gui.plain_text import list_in, literal, plain_tip, short
 from sealedlore.gui.plot_dialog import WRITE_LABEL
 from sealedlore.gui.plot_editor import PlotEditorWindow
 from sealedlore.gui.plot_panel import ClockDialog, PlotPanel
@@ -3539,6 +3539,7 @@ class MainWindow(
                 path, bundle, log, files, opened=lambda p: disk.writing(p, cancel=cancel)
             ),
             parent=self,
+            lasting=True,
         )
 
     @user_files.stops_on_cancel
@@ -4755,11 +4756,12 @@ class MainWindow(
         self._return_turn(leaf)
         return True
 
-    def _warn_plain(self, title: str, message: str) -> None:
+    def _warn_plain(self, title: str, message: str, notes: Sequence[str] = ()) -> None:
         box = QMessageBox(
             QMessageBox.Warning, title, message, QMessageBox.Ok, self._dialog_parent()
         )
         box.setTextFormat(Qt.PlainText)
+        list_in(box, notes)
         box.exec()
 
     def _inform_plain(self, title: str, message: str) -> None:

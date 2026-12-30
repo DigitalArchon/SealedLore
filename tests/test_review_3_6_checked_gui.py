@@ -736,7 +736,7 @@ def test_every_way_in_ends_quietly_on_a_cancel_and_leaves_what_was_open(
     lore = len(window.session.bundle.lore)
     cancelled: list[bool] = []
 
-    def run(self, work, words=None):
+    def run(self, work, words=None, **lasting):
         cancelled.append(True)
         raise user_files.Cancelled()
 
@@ -786,7 +786,7 @@ def test_cards_and_files_read_before_a_cancel_are_kept_and_the_rest_said(
     real = user_files.Waiting.run
     left = [1]
 
-    def run(self, work, words=None):
+    def run(self, work, words=None, **lasting):
         if not left[0]:
             raise user_files.Cancelled()
         left[0] -= 1

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.image_codec import encoded
+from sealedlore.gui.plain_text import list_in
 from sealedlore.gui.ref_images import (
     clean_card,
     clean_expressions,
@@ -160,7 +161,7 @@ class TavernWindow:
             QMessageBox.Information, title, lead, QMessageBox.Ok, self._dialog_parent()
         )
         box.setTextFormat(Qt.PlainText)
-        box.setInformativeText("\n".join(f"• {note}" for note in notes))
+        list_in(box, notes)
         box.exec()
 
     def _read_card(

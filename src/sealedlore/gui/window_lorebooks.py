@@ -327,7 +327,11 @@ class LorebooksWindow:
                     break  # the ones read by now are kept, and shown
                 last = self.keep_lorebook(read, name, path.name) or last
         if problems:
-            self._warn_plain("Could not read the lorebook", "\n".join(problems))
+            title = "Could not read the lorebook"
+            if len(problems) == 1:
+                self._warn_plain(title, problems[0])
+            else:
+                self._warn_plain(title, f"{len(problems)} files couldn't be read:", problems)
         if last is not None:
             self.show_lorebooks(True, last.id)
             self.statusBar().showMessage(f"{last.name} is kept in Lorebooks.", 8000)

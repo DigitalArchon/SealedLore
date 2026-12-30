@@ -66,7 +66,9 @@ def _press(progress: QProgressDialog) -> None:
 def _said(window, monkeypatch) -> list[str]:  # noqa: F811
     """What the window's boxes would say."""
     said: list[str] = []
-    monkeypatch.setattr(window, "_warn_plain", lambda title, message: said.append(message))
+    monkeypatch.setattr(
+        window, "_warn_plain", lambda title, message, notes=(): said.extend([message, *notes])
+    )
     monkeypatch.setattr(
         window, "_say_left_out", lambda title, lead, notes: said.extend([lead, *notes])
     )
@@ -228,6 +230,7 @@ def test_cancel_on_a_share_leaves_the_rest_of_a_plots_pictures_out(
     tmp_path,
     monkeypatch,
 ):
+    """A guard."""
     monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: True)
     monkeypatch.setattr(user_files, "SHOW_AFTER_MS", 60)
     asked: list[str] = []
@@ -281,6 +284,92 @@ def test_a_cancel_pressed_as_the_work_ends_is_heard(app, monkeypatch):  # noqa: 
     timer.start(5)
     with pytest.raises(user_files.Cancelled):
         user_files.off_the_window("Reading…", work)
+
+
+@pytest.mark.parametrize("by", ["write_bytes", "Folder", "off_the_window"])
+def test_a_file_written_whole_as_cancel_is_pressed_is_said_to_be(app, tmp_path, monkeypatch, by):  # noqa: F811
+    """The new backup stood on the share, and the author was told it wasn't
+    written. What comes after it isn't begun."""
+    monkeypatch.setattr(disk, "remote", lambda path, mountinfo=None: True)
+    monkeypatch.setattr(user_files, "SHOW_AFTER_MS", 60)
+    target = tmp_path / "A story.sealedlore-story.zip"
+    target.write_bytes(b"the old backup")
+    ended = threading.Event()
+
+    def write(path, data=None, *, source=None, cancel=None) -> None:
+        time.sleep(0.2)
+        Path(path).write_bytes(data)
+        ended.set()
+
+    def look() -> None:
+        if (progress := _progress()) is not None and not ended.is_set():
+            assert ended.wait(20)
+            time.sleep(0.03)  # its thread's last steps, under its own lock
+            _press(progress)
+
+    monkeypatch.setattr(disk, "write_bytes", write)
+    timer = QTimer()
+    timer.timeout.connect(look)
+    timer.start(5)
+    if by == "write_bytes":
+        user_files.write_bytes(target, b"the new one")
+    elif by == "off_the_window":
+        work = lambda cancel: write(target, b"the new one")  # noqa: E731
+        user_files.off_the_window("Writing…", work, lasting=True)
+    else:
+        with user_files.Folder(tmp_path) as folder:
+            folder.write(target, b"the new one")
+            with pytest.raises(user_files.Cancelled):
+                folder.write(tmp_path / "another", b"")
+        assert not (tmp_path / "another").exists()
+    timer.stop()
+    assert ended.is_set() and target.read_bytes() == b"the new one"
+
+
+def test_a_picture_isnt_begun_to_be_written_again_once_cancel_was_pressed(monkeypatch):
+    """Only an import's own cleaning looked: a large picture added from a
+    share went on being encoded for seconds, every other picture waiting."""
+    written: list[str] = []
+    monkeypatch.setattr(ref_images, "encoded", lambda image, fmt, quality: written.append(fmt))
+    ended: list[BaseException] = []
+    data = _grey_png(3000, 40)
+
+    def prepare() -> None:
+        ident = threading.get_ident()
+        threads.let_go_of(ident)
+        try:
+            ref_images.picture_bytes_of(data, ".png")
+        except threads.Stopped as exc:
+            ended.append(exc)
+        finally:
+            threads.forget_let_go(ident)
+
+    thread = threads.BackgroundThread(target=prepare)
+    thread.start()
+    thread.join(20)
+    assert ended and not written
+
+
+def test_a_box_that_lists_sixty_files_still_shows_its_button(window, monkeypatch, tmp_path):  # noqa: F811
+    """One line for each, and the button stood below the screen's bottom."""
+    boxes: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "exec",
+        lambda box: boxes.append((box.text(), box.informativeText(), box.detailedText())),
+    )
+    paths = [tmp_path / f"notes-{number}.json" for number in range(60)]
+    for path in paths:
+        path.write_text("{}")
+    window.import_lorebooks(paths)
+    ((text, listed, whole),) = boxes
+    assert text.startswith("60 files") and listed.endswith("…and 52 more")
+    assert len(listed.splitlines()) == 9 and "notes-0.json" in listed
+    assert all(path.name in whole for path in paths)
+    boxes.clear()
+    window._say_left_out("A card", "Read.", [f"note {number}" for number in range(40)])
+    window._say_left_out("A card", "Read.", ["one", "two"])
+    assert boxes[0][1].endswith("…and 32 more") and boxes[1] == ("Read.", "• one\n• two", "")
 
 
 def _cards(tmp_path: Path, names: tuple[str, ...]) -> list[str]:
@@ -397,7 +486,8 @@ def test_many_lorebooks_are_read_under_one_dialog_with_a_cancel(
     kept = window._lorebooks()[before:]
     # The ones read by then are kept, and what couldn't be read is said once.
     assert 0 < len(kept) < 28
-    assert len(said) == 1 and "book1.json" in said[0] and "book2.json" in said[0]
+    lead, first, second = said
+    assert "2 files" in lead and "book1.json" in first and "book2.json" in second
     assert len(lorebooks.load_lorebooks(tmp_path / "data").books) == len(window._lorebooks())
 
 
@@ -443,7 +533,7 @@ def test_a_picture_no_ones_any_more_is_not_written_again(monkeypatch):
     written: list[bool] = []
     monkeypatch.setattr(ref_images, "PIXELS_MOST", 10_000)
     monkeypatch.setattr(ref_images, "PIXELS_READ_MOST", 1_000_000)
-    monkeypatch.setattr(ref_images, "_encoded", lambda *args: written.append(True) or b"")
+    monkeypatch.setattr(ref_images, "encoded", lambda *args: written.append(True) or b"")
     real = ref_images.image_of
 
     def read(data: bytes):

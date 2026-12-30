@@ -89,7 +89,12 @@ StoryPictures = Callable[[], "PictureStore | None"]
 
 
 def _encoded(image: QImage, fmt: str, quality: int = -1) -> bytes:
-    return encoded(image, fmt, quality)  # under the process's codec lock
+    """The picture as a file of this kind. Never begun once Cancel has let go
+    of what it was for: a large PNG takes seconds to write, with every other
+    picture waiting for it (`image_codec.CODEC_LOCK`)."""
+    if let_go_here():
+        raise Stopped()
+    return encoded(image, fmt, quality)
 
 
 def load_image(path: Path) -> QImage:
@@ -382,11 +387,7 @@ def clean_incoming(files: dict[str, bytes], said: list[str] | None = None) -> di
 
 def _encoded_clean(image: QImage) -> bytes:
     """A picture drawn again with nothing hidden in it: a PNG where it has
-    transparency, else a JPEG. (Never begun once Cancel has let go of what it
-    was for: a large PNG takes seconds to write, with every other picture
-    waiting for it, `image_codec.CODEC_LOCK`.)"""
-    if let_go_here():
-        raise Stopped()
+    transparency, else a JPEG."""
     if image.hasAlphaChannel():
         return strip_metadata(_encoded(image, "PNG"))
     return strip_metadata(_encoded(image, "JPEG", 92))
