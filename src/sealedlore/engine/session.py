@@ -296,11 +296,12 @@ from sealedlore.storage.repository import (
     CONFIG_LOCK,
     StoryBundle,
     append_api_log,
+    changing_config,
     load_story_bundle,
     save_config,
     save_story_bundle,
 )
-from sealedlore.threads import BackgroundThread, let_go_here
+from sealedlore.threads import BackgroundThread, let_go_here, on_window_thread
 from sealedlore.tree import (
     active_path,
     index_nodes,
@@ -344,6 +345,11 @@ CLOSE_WAIT_SECONDS = 2.0
 CLOSE_LOG_SECONDS = 2.0
 # How often a wait a job makes on a thread of its own looks for its Stop.
 STOP_POLL_SECONDS = 0.1
+# How long the window's thread waits for another thread's save of the settings
+# (CONFIG_LOCK, held across the keychain and the disk) when it is the session
+# that has something to put in them: as long as the window's own saves wait
+# (gui/window_saves.py SAVE_WAIT_SECONDS).
+WINDOW_SAVE_SECONDS = 1.0
 # The notes kept under one message (`_kept_notice`): the latest, a retake
 # or a resent turn can repeat its warnings.
 MAX_NOTES = 6
@@ -4059,9 +4065,13 @@ class StorySession(
             # would otherwise reach config.json with the window's next save.
             self._session_prices[model] = price
             return price
-        with CONFIG_LOCK:  # on whichever thread priced it: see CONFIG_LOCK
+
+        def put() -> None:
             self.config.model_prices[model] = price
-            self._save_config()
+
+        # On whichever thread priced it (see CONFIG_LOCK); the window's
+        # doesn't wait long for it.
+        self._learned(put)
         return price
 
     def priced(self, usage: Usage, model: str, *, fetch: bool = True) -> Usage:
@@ -6187,11 +6197,43 @@ class StorySession(
             if written is not False:
                 self._unlogged.pop(0)
 
-    def _save_config(self) -> None:
-        if self.memory_only:
+    def _learned(self, put: Callable[[], None]) -> None:
+        """Something learned of a model (its price, what it does about
+        reasoning) put in the config by `put`, and the settings saved, under
+        CONFIG_LOCK, on whichever thread learned it.
+
+        The window's thread learns too (it adopts chapters written again and
+        condensed cards on its polls, and closes a story), and it never
+        waits long: behind another thread's save, which holds the lock
+        across the keychain and the disk, it waits WINDOW_SAVE_SECONDS, as
+        its own saves do. Past that `put` is made all the same, at a moment
+        no save is copying the settings (`changing_config`), and the next
+        save has it. It waited with no limit, and the window stood still
+        for as long as that save took."""
+        if not on_window_thread():
+            with CONFIG_LOCK:
+                put()
+                self._save_config()
+            return
+        if not CONFIG_LOCK.acquire(timeout=WINDOW_SAVE_SECONDS):
+            with changing_config():
+                put()
             return
         try:
-            save_config(self.config, root=self.root)
+            put()
+            self._save_config()
+        finally:
+            CONFIG_LOCK.release()
+
+    def _save_config(self) -> None:
+        """The settings saved for something the session put in them. On the
+        window's thread, not behind another thread's save for longer than
+        the window's own saves wait: left to the next save then."""
+        if self.memory_only:
+            return
+        wait = WINDOW_SAVE_SECONDS if on_window_thread() else None
+        try:
+            save_config(self.config, root=self.root, wait=wait)
         except OSError as exc:
             if self.on_saving is None:
                 raise

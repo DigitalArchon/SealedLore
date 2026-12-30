@@ -15,6 +15,7 @@ import tracemalloc
 import httpx
 import pytest
 
+from sealedlore import threads
 from sealedlore.engine import (
     authoring,
     jsonreply,
@@ -38,8 +39,9 @@ from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.engine.video_price import pictures_worth, quote_video, seedance_tokens
 from sealedlore.messages import ContentPart, PromptMessage
 from sealedlore.models.character import Character
-from sealedlore.models.config import Config, ProviderConfig
+from sealedlore.models.config import Config, ModelPrice, ModelReasoning, ProviderConfig
 from sealedlore.models.lore import LoreEntry
+from sealedlore.models.node import Usage
 from sealedlore.models.supporting import CharacterSuggestion
 from sealedlore.providers import images as picture_replies
 from sealedlore.providers import streaming
@@ -61,7 +63,13 @@ from sealedlore.providers.videos import (
 )
 from sealedlore.storage.archive import read_archive, write_archive
 from sealedlore.storage.atomic import outside_json
-from sealedlore.storage.repository import StoryBundle, load_story_bundle, read_api_log
+from sealedlore.storage.repository import (
+    CONFIG_LOCK,
+    StoryBundle,
+    load_config,
+    load_story_bundle,
+    read_api_log,
+)
 from tests.test_anthropic import provider_with as anthropic_with
 from tests.test_authoring import DRAFT
 from tests.test_background_archival import notices
@@ -1291,3 +1299,100 @@ def test_a_stop_before_the_other_lines_of_all_the_endpoints_exist_reaches_them()
     assert [_asked(line) for line in lines] == ["stopped"] * 3
     assert _asked(provider.detached()) == "answered {}"
     assert len(arrived) == 4
+
+
+# --- the settings' lock on the window's thread ----------------------------------------------
+
+
+class _SaveHeldUp:
+    """Another thread's save of the settings, held up by the disk or the
+    keychain: it has the settings' lock until told to go on."""
+
+    def __init__(self) -> None:
+        self.holding, self.release = threading.Event(), threading.Event()
+        self.thread = threading.Thread(target=self._hold)
+
+    def _hold(self) -> None:
+        with CONFIG_LOCK:
+            self.holding.set()
+            self.release.wait(8)  # (only a failing test waits it out)
+
+    def __enter__(self) -> _SaveHeldUp:
+        self.thread.start()
+        assert self.holding.wait(10)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release.set()
+        self.thread.join()
+
+    @property
+    def still_held(self) -> bool:
+        return self.thread.is_alive() and not self.release.is_set()
+
+
+def _learning(tmp_path, story, cast) -> StorySession:
+    """A session that has read the endpoint's lists, with models whose price
+    and facts the settings don't hold yet."""
+    session = _session(tmp_path, story, cast)
+    session._save_config()
+    session._listed_prices = {
+        name: ModelPrice(prompt=1.0, completion=2.0) for name in ("new/model", "other/model")
+    }
+    session._listed = {name: ModelReasoning() for name in ("new/model", "other/model")}
+    return session
+
+
+def test_the_windows_thread_never_waits_long_for_the_settings_lock(
+    tmp_path, story, cast, monkeypatch
+):
+    """A price or a model's facts learned on the window's thread (it adopts
+    chapters written again and condensed cards on its polls, and closes a
+    story) were put in the settings behind another thread's save with no
+    limit: with that save held up by the disk or the keychain, the window
+    stood still for as long as it took. Its own saves give up after a
+    second."""
+    session = _learning(tmp_path, story, cast)
+    monkeypatch.setattr(threads, "_window", threading.get_ident())
+    monkeypatch.setattr(session_module, "WINDOW_SAVE_SECONDS", 0.05)
+    spent = Usage(prompt_tokens=1_000_000, completion_tokens=500_000)
+    with _SaveHeldUp() as save:
+        priced = session.priced(spent, "new/model")
+        facts = session.side_params("new/model")
+        session._save_config()
+        assert save.still_held, "none of the three waited for the save to end"
+        # What was learned is used and kept, in memory.
+        assert priced.cost == pytest.approx(2.0) and facts is not None
+        assert session.config.model_prices["new/model"].prompt == 1.0
+        assert "new/model" in session.config.model_reasoning
+        assert "new/model" not in load_config(tmp_path).model_prices
+    # And the next save of the settings has it.
+    session._save_config()
+    saved = load_config(tmp_path)
+    assert "new/model" in saved.model_prices and "new/model" in saved.model_reasoning
+
+
+def test_off_the_windows_thread_what_is_learned_waits_for_the_save_as_before(
+    tmp_path, story, cast, monkeypatch
+):
+    """A guard: a job's thread waits for the save before it, and saves."""
+    session = _learning(tmp_path, story, cast)
+    monkeypatch.setattr(threads, "_window", None)
+    spent = Usage(prompt_tokens=1_000_000, completion_tokens=500_000)
+    done = threading.Event()
+
+    def on_a_jobs_thread() -> None:
+        session.priced(spent, "other/model")
+        session.side_params("other/model")
+        done.set()
+
+    job = threading.Thread(target=on_a_jobs_thread)
+    with _SaveHeldUp() as save:
+        job.start()
+        # Nothing shows that a thread is waiting but that it hasn't gone on.
+        assert not done.wait(0.3) and save.still_held
+        assert "other/model" not in session.config.model_prices
+    assert done.wait(10)
+    job.join()
+    saved = load_config(tmp_path)
+    assert "other/model" in saved.model_prices and "other/model" in saved.model_reasoning

@@ -15,7 +15,9 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
+from sealedlore.engine import session as session_module
 from sealedlore.engine.catalog import ModelInfo
+from sealedlore.gui import window_saves
 from sealedlore.gui.model_picker import COLUMNS, ModelCatalog, ModelPickerDialog
 from sealedlore.gui.video_dialog import VideoDialog
 from sealedlore.gui.video_jobs import model_entry
@@ -155,3 +157,12 @@ def test_the_video_dialog_holds_a_services_own_price_to_the_same(
         dialog._on_priced("odd-video", dialog.sent_settings(), amount, "WaveSpeed's own price")
         assert dialog.generate_button.text() == f"Generate video ({button})"
     dialog.deleteLater()
+
+
+# --- the settings' lock on the window's thread ----------------------------------------------
+
+
+def test_the_session_waits_for_a_save_of_the_settings_as_long_as_the_window_does():
+    """A guard: one limit, said in two places (the engine imports nothing of
+    the window's)."""
+    assert session_module.WINDOW_SAVE_SECONDS == window_saves.SAVE_WAIT_SECONDS

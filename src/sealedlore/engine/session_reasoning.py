@@ -111,10 +111,14 @@ class ReasoningRuntime:
         found = found.model_copy()
         found.fetched_at = utc_now_iso()
         found.unasked_at = known.unasked_at if known is not None else None
-        # On whichever thread asked: the store is the config's (CONFIG_LOCK).
-        with CONFIG_LOCK, self._reasoning_lock:
-            self._reasoning_store()[model] = found
-        self._save_config()
+
+        # On whichever thread asked: the store is the config's (CONFIG_LOCK),
+        # and the window's thread doesn't wait long for it (`_learned`).
+        def put() -> None:
+            with self._reasoning_lock:
+                self._reasoning_store()[model] = found
+
+        self._learned(put)
         return found
 
     def _read_listing(self) -> None:
