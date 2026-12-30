@@ -28,6 +28,7 @@ from sealedlore.engine.story_suggestions import loses_much
 from sealedlore.gui.sizing import GrowingText, size_to_screen
 from sealedlore.models.story_suggestion import StorySuggestion
 
+STORY_BUSY = "The story is busy just now: try again once what is being written is done."
 NONE_YET = (
     "Nothing suggested yet. As the story is archived into chapters, what it makes part "
     "of the world, or changes in it, is suggested here: new lore entries, changes to "
@@ -195,6 +196,7 @@ class StorySuggestionsDialog(QDialog):
             "Read the most recent passages still in the window for suggestions now "
             "(one call to the summarisation model)."
         )
+        self._can_look = look_over is not None
         if look_over is not None:
             self.look_button.clicked.connect(look_over)
         else:
@@ -229,6 +231,8 @@ class StorySuggestionsDialog(QDialog):
             layout.addWidget(card)
         layout.addStretch(1)
         self.scroll.setWidget(holder)
+        # The cards are new: off again while a job has the story.
+        self.set_busy(getattr(self, "_story_busy", False))
 
     def _on_apply(self, suggestion: StorySuggestion, values: dict) -> None:
         said = self._apply(suggestion, values)
@@ -237,13 +241,16 @@ class StorySuggestionsDialog(QDialog):
         self.refresh()
 
     def _on_decline(self, suggestion: StorySuggestion) -> None:
-        self._decline(suggestion)
-        self.said.setText(f"Turned down: {suggestion.title}.")
+        if self._decline(suggestion) is False:
+            self.said.setText(STORY_BUSY)
+        else:
+            self.said.setText(f"Turned down: {suggestion.title}.")
         self.refresh()
 
     def set_busy(self, busy: bool) -> None:
-        """While the window reads the story, nothing is applied meanwhile."""
-        self.look_button.setEnabled(not busy)
+        """While a job has the story, nothing is applied or turned down."""
+        self._story_busy = busy
+        self.look_button.setEnabled(self._can_look and not busy)
         for card in self.cards:
             card.apply_button.setEnabled(not busy)
             card.decline_button.setEnabled(not busy)

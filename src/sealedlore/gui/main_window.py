@@ -510,6 +510,8 @@ class MainWindow(
         # question of closing (`_close_called_off`).
         self._lose_agreed = False
         self._choices_held = False
+        # A job's failure is being said (its box is up): `_after_said`.
+        self._saying_failure = False
         # The job couldn't take the closing window's Stop in time and was let
         # go of (`_let_go_of_job`).
         self._job_let_go = False
@@ -2228,6 +2230,7 @@ class MainWindow(
             saved_prompts=self.saved_prompts(),
             placeholders_used=bool(placeholders_view(self.session.bundle)),
             supporting=self.session.supporting,
+            in_use=self._story_in_use,
         )
         self._setup_dialog = dialog
         style_picture: tuple[str, tuple[bytes, str] | None] = ("keep", None)
@@ -4571,6 +4574,13 @@ class MainWindow(
         self._failed = message
 
     def _say_failed(self, returned: bool) -> None:
+        self._saying_failure = True
+        try:
+            self._say_failure(returned)
+        finally:
+            self._saying_failure = False
+
+    def _say_failure(self, returned: bool) -> None:
         failed, self._failed = self._failed, None
         if failed is None:
             return
@@ -4938,7 +4948,16 @@ class MainWindow(
         self._offer_pending_scene()
         self._offer_private_summary()
         if after is not None:
-            QTimer.singleShot(0, self, after)
+            QTimer.singleShot(0, self, lambda: self._after_said(after))
+
+    def _after_said(self, after: Callable[[], object]) -> None:
+        """`after`, once the job's failure has been said and answered: run
+        under its box, the Start dialog came up over "Writing the plot
+        failed", and the opening could be written behind it."""
+        if self._saying_failure:
+            QTimer.singleShot(100, self, lambda: self._after_said(after))
+            return
+        after()
 
     # --- panels ------------------------------------------------------------
 
@@ -6500,9 +6519,18 @@ class MainWindow(
     def _keys_renewed(self) -> None:
         """The keys read after Unlock, in use: the provider and embeddings made
         again with them (as a Settings save does), once no job holds them."""
-        if self._busy or self._settings_dialog is not None:
+        if (
+            self._busy
+            or self._settings_dialog is not None
+            or self._story_in_use()
+            or (self._collection is not None and self._story_in_use(self._collection))
+            or QApplication.activeModalWidget() is not None
+        ):
             # A job uses the provider until it ends, and Settings' own Save
-            # renews it: looked at again shortly.
+            # renews it; so does a dialog's own thread (a picture's prompt, a
+            # draft, Write with AI), whose call was cut off, and may have
+            # been paid for, when the provider was closed under it: looked
+            # at again shortly.
             QTimer.singleShot(1000, self, self._keys_renewed)
             return
         self._discard_provider()

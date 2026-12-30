@@ -7,7 +7,7 @@ dialog's buttons wait, and `_suggestions_job_done` wakes them."""
 
 from __future__ import annotations
 
-from sealedlore.gui.story_suggestions_dialog import StorySuggestionsDialog
+from sealedlore.gui.story_suggestions_dialog import STORY_BUSY, StorySuggestionsDialog
 from sealedlore.models.story_suggestion import StorySuggestion
 
 ACTION_WORDS = "Suggestions &from the story…"
@@ -55,8 +55,10 @@ class StorySuggestionsWindow:
         return entry.content if entry is not None else ""
 
     def _apply_story_suggestion(self, suggestion: StorySuggestion, values: dict) -> str | None:
-        if self.session is None or self._busy:
+        if self.session is None:
             return None
+        if self._busy:
+            return STORY_BUSY  # said: the click used to do nothing, without a word
         try:
             said = self.session.apply_story_suggestion(suggestion.id, **values)
         except (KeyError, ValueError) as exc:
@@ -66,14 +68,17 @@ class StorySuggestionsWindow:
         self._update_suggestions_action()
         return said
 
-    def _decline_story_suggestion(self, suggestion: StorySuggestion) -> None:
+    def _decline_story_suggestion(self, suggestion: StorySuggestion) -> bool:
+        """Whether it was turned down: not while a job has the story (the
+        dialog said "Turned down" all the same, with the card still there)."""
         if self.session is None or self._busy:
-            return
+            return False
         try:
             self.session.decline_story_suggestion(suggestion.id)
         except KeyError:
             pass
         self._update_suggestions_action()
+        return True
 
     def _look_over_story(self) -> None:
         if self.session is None or self._busy:
@@ -99,6 +104,10 @@ class StorySuggestionsWindow:
         self._update_suggestions_action()
 
     def _update_suggestions_action(self) -> None:
+        if self._suggestions_dialog is not None:
+            # Open over a job (a turn that waited, the choices after a
+            # passage): its buttons follow the job, as the window's do.
+            self._suggestions_dialog.set_busy(self._busy)
         action = getattr(self, "story_suggestions_action", None)
         if action is None:
             return

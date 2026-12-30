@@ -152,6 +152,12 @@ def _hint(text: str) -> QLabel:
     return label
 
 
+STILL_WORKING = (
+    "What was started from here hasn't stopped yet, and still has the story. Nothing was "
+    "saved: press Save again in a moment. What you entered is as you left it."
+)
+
+
 class SetupDialog(QDialog):
     def __init__(
         self,
@@ -168,6 +174,7 @@ class SetupDialog(QDialog):
         hidden: frozenset[str] = frozenset(),
         placeholders_used: bool = True,
         supporting: Sequence[Character] = (),
+        in_use: Callable[[], bool] | None = None,
     ) -> None:
         """`cast`: the story's own list, read again whenever the Starting
         scene tab is shown, since `characters` (the Cast page, lent) may
@@ -176,7 +183,11 @@ class SetupDialog(QDialog):
         `placeholders_used`: whether any of the story's texts write {{user}}
         or {{char}}; without, About doesn't offer whom they name.
         `supporting`: the story's own list of supporting cards, whom {{char}}
-        may name (a story made from a card, its character moved there)."""
+        may name (a story made from a card, its character moved there).
+        `in_use`: whether a thread still has the story (a job started from
+        the Characters tab that a Stop hasn't ended yet): nothing is saved
+        into it meanwhile."""
+        self._in_use = in_use
         self._placeholders_used = placeholders_used
         self._supporting = supporting
         # Ids {{user}} or {{char}} were set to that the lists don't offer.
@@ -1055,6 +1066,17 @@ class SetupDialog(QDialog):
         )
 
     def _save(self) -> None:
+        if self._in_use is not None and self._in_use():
+            # A job started from this dialog (Fill with lore characters…, a
+            # portrait's prompt) that a Stop hasn't ended yet, its progress
+            # put away after a few seconds: saved now, the story was changed
+            # and rebuilt under the thread still working on it.
+            QMessageBox.information(
+                self,
+                "Still working",
+                STILL_WORKING,
+            )
+            return
         self._write(self.story)
         self.accept()
 

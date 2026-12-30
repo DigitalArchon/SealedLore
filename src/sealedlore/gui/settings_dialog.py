@@ -2213,8 +2213,11 @@ class SettingsDialog(QDialog):
             "For the scene and plot reads, summaries, the review, drafts and the picture "
             "prompt writer."
         )
+        # A copy: a background reply may add a model to it while this reads.
         caught = sorted(
-            model for model, facts in self.config.model_reasoning.items() if reasons_unasked(facts)
+            model
+            for model, facts in dict(self.config.model_reasoning).items()
+            if reasons_unasked(facts)
         )
         self.reasoning_caught.setText(
             "Caught reasoning without being asked, so asked for their lowest level: "

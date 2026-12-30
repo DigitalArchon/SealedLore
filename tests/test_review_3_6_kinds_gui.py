@@ -15,7 +15,11 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QMessageBox
 
+import sealedlore.gui.main_window as window_module
 import sealedlore.gui.window_private as window_private
+from sealedlore.gui.setup_dialog import STILL_WORKING, SetupDialog
+from sealedlore.gui.story_suggestions_dialog import STORY_BUSY, StorySuggestionsDialog
+from sealedlore.models.story_suggestion import StorySuggestion
 from sealedlore.storage.repository import load_story_bundle
 from tests.conftest import hold_replies
 from tests.test_background_queue import _send, _window
@@ -370,3 +374,96 @@ def test_the_wait_to_let_go_of_a_stopping_job_is_for_that_job_alone(
     reads.set()
     wait_for(app, lambda: not window._busy)
     window.close()
+
+
+# --- smaller things under a dialog -----------------------------------------------------------
+
+
+def test_keys_read_after_unlock_wait_for_a_dialogs_own_call(app, scene, monkeypatch):  # noqa: F811
+    """Once the keychain's keys were read, the provider was made again as
+    soon as no job ran: under a dialog whose own thread was using it (a
+    picture's prompt, a draft), whose call was cut off and may have been paid."""
+    window = scene
+    before = window._provider
+    later: list = []
+    monkeypatch.setattr(
+        window_module.QTimer, "singleShot", lambda _ms, _owner, call: later.append(call)
+    )
+    monkeypatch.setattr(window, "_story_in_use", lambda session=None: True)
+    window._keys_renewed()
+    assert window._provider is before and len(later) == 1  # looked at again shortly
+    monkeypatch.setattr(window, "_story_in_use", lambda session=None: False)
+    window._keys_renewed()
+    assert window._provider is not before
+
+
+def test_a_suggestion_clicked_while_the_story_is_busy_says_so(app, scene):  # noqa: F811
+    """The dialog can stand open over a job. Apply then did nothing without a
+    word, and Not this said "Turned down" of a suggestion still waiting."""
+    window = scene
+    waiting = StorySuggestion(kind="lore_new", title="The Ford", content="Shallow.")
+    window.session.story.story_suggestions.append(waiting)
+    window._busy = True
+    try:
+        assert window._apply_story_suggestion(waiting, {}) == STORY_BUSY
+        assert window._decline_story_suggestion(waiting) is False
+    finally:
+        window._busy = False
+    assert window.session.story.story_suggestions == [waiting]
+    assert window._decline_story_suggestion(waiting) is True
+    assert window.session.story.story_suggestions == []
+
+    dialog = StorySuggestionsDialog(
+        lambda: [waiting],
+        current=lambda s: "",
+        apply=lambda s, v: STORY_BUSY,
+        decline=lambda s: False,
+        look_over=None,
+    )
+    dialog.set_busy(True)
+    dialog.refresh()  # as after a job's end: the cards are made anew
+    assert not dialog.cards[0].apply_button.isEnabled()
+    dialog.set_busy(False)
+    dialog.cards[0].decline_button.click()
+    assert dialog.said.text() == STORY_BUSY
+    dialog.deleteLater()
+
+
+def test_what_follows_a_job_waits_for_its_failure_to_be_answered(app, scene, monkeypatch):  # noqa: F811
+    """What a job's starter wanted done afterwards ran under that job's
+    failure box: the Start dialog came up over "Writing the plot failed"."""
+    window = scene
+    ran: list[bool] = []
+    seen: list[bool] = []
+
+    def box(_title, _text) -> None:
+        window._after_said(lambda: ran.append(True))  # what the starter wanted next
+        for _ in range(40):  # the box is up, and its own loop runs
+            app.processEvents()
+        seen.append(bool(ran))
+
+    monkeypatch.setattr(window, "_warn_plain", box)
+    window._failed = "the endpoint said no"
+    window._say_failed(False)
+    assert seen == [False]
+    wait_for(app, lambda: ran == [True], timeout=5)
+
+
+def test_setup_saves_nothing_while_a_thread_still_has_the_story(app, scene, monkeypatch):  # noqa: F811
+    """A job started from Setup that a Stop hasn't ended has its progress put
+    away after three seconds: Save was live again, and wrote into the story
+    the job's thread was still working on."""
+    story = scene.session.story
+    title = story.title
+    in_use = [True]
+    dialog = SetupDialog(story, scene.session.cast, texts=scene.session.texts, in_use=in_use.pop)
+    dialog.title.setText("Another title")
+    said: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, text: said.append(text))
+    dialog._save()
+    assert said == [STILL_WORKING] and story.title == title
+    assert dialog.result() != SetupDialog.Accepted
+    in_use.append(False)
+    dialog._save()
+    assert story.title == "Another title" and dialog.result() == SetupDialog.Accepted
+    dialog.deleteLater()
