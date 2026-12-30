@@ -21,6 +21,7 @@ of a dollar, which makes a price a whole number: tokens times rate.
 """
 
 import hashlib
+import itertools
 import json
 import re
 import time
@@ -48,11 +49,15 @@ LISTED = ((1400, 4400, 260), (150, 500, 30), (200, 2500, 50), (150, 600, None),
           (200, 1270, 56), (200, 700, 30), (320, 3250, 30), (60, 360, 3),
           (3000, 15000, 300), (2000, 10000, 200))
 # The dearest rates looked for, and the step between them: every one RedPill lists for
-# what is sent or answered is a whole number of cents per million.
+# what is sent or answered is a whole number of cents per million, so those are tried
+# before the prices between them. Where nano-gpt lists a model dearer than that, up to
+# twice its rates.
 DEAREST_SENT, DEAREST_ANSWERED, CENT = 5000, 25000, 10
 
 # What came of it, beside a price: MORE, that no price makes the reply the one signed,
-# so that something else was changed; UNTOLD, that not every price could be tried.
+# so that something else was changed; UNTOLD, that not every price could be tried. Whole
+# cents alone are not every price: a model listed at $0.285 would have had each of its
+# replies called changed.
 MORE, UNTOLD = "more", "untold"
 
 # `"usage":{` as it can only stand between a JSON object's keys: in a string its quotes
@@ -67,15 +72,17 @@ class Carried:
     def __init__(self, rates=None):
         self.rates = rates              # nano-gpt's own for the model, often RedPill's
         self._digest = hashlib.sha256()
-        self._pieces, self._length = [], 0
+        # In one buffer: a stream sent two bytes at a time, each piece kept as an object
+        # of its own, took 28 times its size.
+        self._kept, self._length = bytearray(), 0
 
     def update(self, piece):
         self._digest.update(piece)
         self._length += len(piece)
         if self._length > MAX_KEPT_BYTES:
-            self._pieces = []
+            self._kept = bytearray()
         else:
-            self._pieces.append(piece)
+            self._kept += piece
 
     def hexdigest(self):
         return self._digest.hexdigest()
@@ -83,7 +90,7 @@ class Carried:
     @property
     def data(self):
         """Every byte, or None where they were too many to keep."""
-        return b"".join(self._pieces) if self._length <= MAX_KEPT_BYTES else None
+        return bytes(self._kept) if self._length <= MAX_KEPT_BYTES else None
 
 
 def _count(value):
@@ -129,13 +136,14 @@ def _places(data):
 
 def written(price):
     """A price as the gateway writes it, which is as Rust writes a number: 0.00001135,
-    but 4.05e-6 for one below a hundred-thousandth of a dollar, a short reply's."""
+    but 4.05e-6 for one below a hundred-thousandth of a dollar, a short reply's, and 0.0
+    for nothing."""
     if 0 < price < 10 ** 4:
         digits = str(price)
         first, rest = digits[0], digits[1:].rstrip("0")
         return f"{first}{'.' if rest else ''}{rest}e{len(digits) - 10}"
     whole, rest = divmod(price, 10 ** 9)
-    return f"{whole}.{rest:09d}".rstrip("0").rstrip(".")
+    return f"{whole}.{f'{rest:09d}'.rstrip('0') or '0'}"
 
 
 def _price(place, rates):
@@ -168,7 +176,7 @@ def restored(carried, signed, clock=time.monotonic, stop=None):
     listed += [(in_, out, None) for in_, out, kept in listed if kept is not None]
     if len(places) > 1:
         return _in_each(data, places, listed, wanted, over)
-    return _in_one(data, places[0], listed, wanted, over)
+    return _in_one(data, places[0], listed, wanted, over, carried.rates)
 
 
 def _in_each(data, places, listed, wanted, over):
@@ -187,30 +195,32 @@ def _in_each(data, places, listed, wanted, over):
     return UNTOLD
 
 
-def _in_one(data, place, listed, wanted, over):
+def _in_one(data, place, listed, wanted, over, rates=None):
     """A reply with one `usage`, at its end: what is before the price is hashed once, and
     each price tried is a few bytes more, a million of them in about a second."""
     offset, sent, answered, cached = place
     before, after = hashlib.sha256(data[:offset] + b',"cost":'), data[offset:]
+    dearest_sent = max(DEAREST_SENT, 2 * rates[0] if rates else 0)
+    dearest_answered = max(DEAREST_ANSWERED, 2 * rates[1] if rates else 0)
+    dearest = sent * dearest_sent + answered * dearest_answered
 
     def every_price():
-        yield from (_price(place, rates) for rates in listed)
-        if cached:
-            # Three rates, the cached one finer than a cent: each price in turn.
-            yield from range(sent * DEAREST_SENT + answered * DEAREST_ANSWERED + 1)
-            return
-        dearest = sent * DEAREST_SENT + answered * DEAREST_ANSWERED
-        rates = (DEAREST_SENT // CENT + 1) * (DEAREST_ANSWERED // CENT + 1)
-        if dearest // CENT <= rates:
-            yield from range(0, dearest + 1, CENT)
-            return
-        for out in range(0, DEAREST_ANSWERED + 1, CENT):
-            for in_ in range(0, DEAREST_SENT + 1, CENT):
-                yield sent * in_ + answered * out
+        yield from (_price(place, each) for each in listed)
+        if not cached:
+            # Whole cents first. With some cached there are three rates, that one finer
+            # than a cent.
+            pairs = (dearest_sent // CENT + 1) * (dearest_answered // CENT + 1)
+            if dearest // CENT <= pairs:
+                yield from range(0, dearest + 1, CENT)
+            else:
+                for out in range(0, dearest_answered + 1, CENT):
+                    for in_ in range(0, dearest_sent + 1, CENT):
+                        yield sent * in_ + answered * out
+        yield from range(dearest + 1)
 
-    for tried, price in enumerate(every_price(), 1):
+    texts = itertools.chain(("0",), map(written, every_price()))
+    for tried, text in enumerate(texts, 1):
         digest = before.copy()
-        text = written(price)
         digest.update(text.encode() + after)
         if digest.digest() == wanted:
             return text

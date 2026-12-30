@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import tracemalloc
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -229,9 +230,11 @@ def test_large_pieces_are_handed_on_as_they_are_and_in_order(monkeypatch):
     it goes first."""
     monkeypatch.setattr(streaming, "GATHER_BYTES", 8)
     pieces = [b"ab", b"c" * 8, b"d" * 9, b"e", b"f", b"g" * 6, b"h", b"i" * 20, b"j"]
+    handed: list[bytes] = []
+    list(read_lines(_streamed(pieces), SimpleNamespace(update=handed.append)))
+    assert handed == [b"ab", b"c" * 8, b"d" * 9, b"ef" + b"g" * 6, b"h", b"i" * 20, b"j"]
     carried = Carried()
     list(read_lines(_streamed(pieces), carried))
-    assert carried._pieces == [b"ab", b"c" * 8, b"d" * 9, b"ef" + b"g" * 6, b"h", b"i" * 20, b"j"]
     assert carried.data == b"".join(pieces)
 
 
