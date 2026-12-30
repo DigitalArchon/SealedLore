@@ -136,6 +136,11 @@ VIDEO_AS_IT_CAME = (
     "added as it came. Its hidden data (where and when it was made, and with what) couldn't "
     "be removed ({why}), and goes with the card wherever the card goes."
 )
+# Why a picture for a card's files isn't kept when the cleaner left it out
+# (`_clean_picture`): which of the two, the cleaner alone knows.
+LEFT_OUT_BY_CLEANER = (
+    "its hidden data couldn't be removed, or it has more pixels than any picture SealedLore keeps."
+)
 # Field edits are kept this long after the last keystroke.
 SAVE_DELAY_MS = 400
 
@@ -255,6 +260,10 @@ class CollectionWindow:
             if self._collection_problem:
                 self._collection.save = lambda: False  # never over a folder unread
             else:
+                # Their list of drawn pictures, if it can't be read, is put
+                # right now (a backup of them all did nothing until then).
+                self._collection.pictures.mend_lists()
+                bundle.notices.extend(self._collection.pictures.take_notices())
                 if bundle.notices:
                     # What reading them had to put right (storage/collection.py).
                     self.statusBar().showMessage(" ".join(bundle.notices), 20000)
@@ -823,8 +832,11 @@ class CollectionWindow:
         self.collection_page.show_tab("Card")
 
     def _clean_picture(self, data: bytes) -> bytes:
-        """A picture whose hidden data couldn't be stripped, re-encoded."""
-        return clean_incoming({"picture": data}).get("picture", data)
+        """A picture whose hidden data couldn't be stripped, re-encoded, and
+        one of too many pixels made smaller. Nothing for one left out
+        (nothing can clean it, or it has more pixels than are read): given
+        back as it came, one past that limit was kept as it came."""
+        return clean_incoming({"picture": data}).get("picture", b"")
 
     def _kept_from_card(self, card: TavernCard, came_from: str) -> tuple[Character, list[str]]:
         session = self._collection_session()
@@ -1541,6 +1553,10 @@ class CollectionWindow:
         # a TIFF or an iPhone's HEIC kept its hidden data (GPS and all) and
         # went out with it in an export.
         data = self._clean_picture(data)
+        if not data:
+            # Left out by the cleaner: nothing can redraw it, or it has more
+            # pixels than are read.
+            return LEFT_OUT_BY_CLEANER
         try:
             data = strip_metadata(data)
         except MetadataError:
@@ -1648,7 +1664,14 @@ class CollectionWindow:
         store = self._collection_store()
 
         def keep(data: bytes, suffix: str, label: str):
-            ref = store_reference(self._clean_picture(data), suffix, store)
+            # By what it is once cleaned: one the cleaner left out is no
+            # picture any more (counted with those not kept), and one drawn
+            # again may be another kind than it came as.
+            data = self._clean_picture(data)
+            suffix = picture_kind(data)
+            if suffix is None:
+                return None
+            ref = store_reference(data, suffix, store)
             ref.expression = label
             return ref
 

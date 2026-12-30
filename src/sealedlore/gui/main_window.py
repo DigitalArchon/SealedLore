@@ -2602,6 +2602,12 @@ class MainWindow(
         # A notice still showing is about the story left ("Scene: …" over a
         # chat just opened, a playtest of Oct 29 2026).
         self.statusBar().clearMessage()
+        # A list of its pictures or videos that can't be read is put right
+        # now, and said with the rest (storage/picture_store.py `mend_lists`).
+        mend = getattr(self.session.pictures, "mend_lists", None)
+        if mend is not None:
+            mend()
+            self.session.bundle.notices.extend(self.session.pictures.take_notices())
         if notices := self.session.bundle.notices:
             self.statusBar().showMessage(" ".join(notices), 20000)
         # Length and outcome stick from turn to turn, but not from one story

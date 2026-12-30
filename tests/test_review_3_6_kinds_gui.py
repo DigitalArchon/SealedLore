@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import threading
+import zipfile
 
 import pytest
 
@@ -13,9 +15,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QThread
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QMessageBox
 
 import sealedlore.gui.main_window as window_module
+import sealedlore.gui.ref_images as ref_images
 import sealedlore.gui.window_private as window_private
 from sealedlore.gui.setup_dialog import STILL_WORKING, SetupDialog
 from sealedlore.gui.story_suggestions_dialog import STORY_BUSY, StorySuggestionsDialog
@@ -27,6 +31,7 @@ from sealedlore.models.story_suggestion import StorySuggestion
 from sealedlore.storage.repository import StoryBundle, load_story_bundle
 from tests.conftest import hold_replies
 from tests.test_background_queue import _send, _window
+from tests.test_characters_fixes import kept_id, kept_window  # noqa: F401 - a fixture
 from tests.test_private_gui import MARKER, app, wait_for  # noqa: F401 - app is a fixture
 from tests.test_private_gui import send as private_send
 from tests.test_private_gui import window as scene  # noqa: F401 - a fixture
@@ -561,3 +566,129 @@ def test_a_story_on_private_models_is_still_asked_about_its_first_scene(app, sce
     monkeypatch.setattr(QMessageBox, "question", question)
     window.composer.private_toggle.click()
     assert len(asked) == 1 and window.session.in_private
+
+
+# --- what a reader of the fixes found: a damaged list of pictures, with nothing drawn --------
+
+CUT_SHORT = b'[{"id": "img1", "file": "images/a.png", "prompt": "p", "mo'
+
+
+def test_a_damaged_list_of_pictures_doesnt_stop_the_end_of_a_job(app, tmp_path, story, cast):  # noqa: F811
+    """images.json that can't be read was set aside only when a picture was
+    next paid for. Until then the end of every job stopped at it: the cost
+    not counted, the pages not brought up to date, and a turn that waited
+    for the reads neither sent nor given back."""
+    window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}", "Up.", "{}"])
+    window.show()
+    reads = hold_replies(window._provider)
+    _send(window, "I go up.")
+    wait_for(app, lambda: window._background)
+    _send(window, QUEUED)
+    folder = tmp_path / "stories" / story.id
+    (folder / "images.json").write_bytes(CUT_SHORT)  # damaged while the story is open
+    reads.set()
+    wait_for(app, lambda: not window._busy and len(window.session.path()) == 4)
+    assert QUEUED in [node.content for node in window.session.path()]
+    window.close()
+
+
+def test_a_damaged_list_of_pictures_is_put_right_as_the_story_opens(app, tmp_path, story, cast):  # noqa: F811
+    """And every open said "Part of this story couldn't be shown", with no
+    way offered to put it right; a backup made meanwhile couldn't be read back."""
+    window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}"])
+    folder = tmp_path / "stories" / story.id
+    window._close_story()
+    (folder / "images.json").write_bytes(CUT_SHORT)
+    window.open_story(story.id)
+    assert (folder / "images.json.broken").read_bytes() == CUT_SHORT
+    assert json.loads((folder / "images.json").read_text(encoding="utf-8")) == []
+    said = " ".join(window.session.bundle.notices)
+    assert "images.json.broken" in said and "just made" not in said
+    assert window.session.pictures.images() == []
+    window.close()
+
+
+# --- what a reader of the fixes found: pictures larger than their headers say ----------------
+
+
+def _gif(screen: int, frame: int = 1) -> bytes:
+    """A GIF of one `frame`-sized frame on a `screen`-sized screen, 35 bytes."""
+    out = b"GIF89a" + struct.pack("<HHBBB", screen, screen, 0x80, 0, 0) + bytes(6)
+    out += b"\x2c" + struct.pack("<HHHHB", 0, 0, frame, frame, 0) + b"\x02\x02\x4c\x01\x00"
+    return out + b"\x3b"
+
+
+def _top_down_bmp(side: int) -> bytes:
+    """A one-bit BMP written top-down (a negative height)."""
+    start = 14 + 40 + 8
+    rows = bytes(((side + 31) // 32) * 4 * side)
+    info = struct.pack("<IiiHHIIiiII", 40, side, -side, 1, 1, 0, 0, 2835, 2835, 2, 0)
+    return b"BM" + struct.pack("<IHHI", start + len(rows), 0, 0, start) + info + bytes(8) + rows
+
+
+@pytest.mark.parametrize("picture", [_gif(2100), _top_down_bmp(1100)], ids=["gif", "bmp"])
+def test_a_picture_larger_than_its_header_says_is_made_smaller_too(app, monkeypatch, picture):  # noqa: F811
+    """The pixel limit went by a picture's header. For a GIF whose screen is
+    far larger than its first frame Qt gives the frame's size and draws the
+    screen's (35 bytes read as one pixel and were drawn, and kept, at 8000
+    by 8000), and for a BMP written top-down it gives none: both passed the
+    limit and were kept at full size."""
+    monkeypatch.setattr(ref_images, "PIXELS_MOST", 1_000_000)
+    drawn = ref_images.image_of(picture)
+    assert drawn.width() * drawn.height() > 1_000_000  # what Qt draws of it
+    assert ref_images._pixels(picture) <= 1  # and what its header says
+    said: list[str] = []
+    kept = ref_images.image_of(ref_images.clean_incoming({"a": picture}, said)["a"])
+    assert 0 < kept.width() * kept.height() <= 1_000_000
+    assert kept.width() == kept.height()
+    assert said == ["A picture in it had more than 1 million pixels and was made smaller."]
+
+
+def _png(side: int) -> bytes:
+    image = QImage(side, side, QImage.Format_RGB32)
+    image.fill(0x336699)
+    return ref_images._encoded(image, "PNG")
+
+
+def test_one_picture_left_out_for_its_size_is_not_kept_as_it_came(app, scene, monkeypatch):  # noqa: F811
+    """Where one picture is cleaned at a time, one the cleaner left out was
+    kept as it came. That was right while only pictures nothing can read
+    were left out; a picture past the most pixels read is left out too, so
+    a card's portrait or expression just past it was kept whole."""
+    monkeypatch.setattr(ref_images, "PIXELS_MOST", 10_000)
+    monkeypatch.setattr(ref_images, "PIXELS_READ_MOST", 20_000)
+    large, small = _png(200), _png(50)
+    assert scene._clean_picture(large) == b""
+    assert ref_images.image_of(scene._clean_picture(small)).width() == 50
+    before = set(scene.session.pictures.all_files())
+    refs, skipped = scene._keep_expressions([("joy", large), ("sad", small)])
+    assert [ref.expression for ref in refs] == ["sad"] and skipped == 1
+    assert len(set(scene.session.pictures.all_files()) - before) == 1
+
+
+def test_an_expression_pack_keeps_no_picture_left_out_for_its_size(  # noqa: PLR0913
+    app,  # noqa: F811
+    kept_window,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """The same in Your characters: the picture was stored as it came, under
+    the ending it came with."""
+    monkeypatch.setattr(ref_images, "PIXELS_MOST", 10_000)
+    monkeypatch.setattr(ref_images, "PIXELS_READ_MOST", 20_000)
+    pack = tmp_path / "ben.zip"
+    with zipfile.ZipFile(pack, "w") as archive:
+        archive.writestr("joy.png", _png(200))
+        archive.writestr("sad.png", _png(50))
+    monkeypatch.setattr(
+        "sealedlore.gui.file_dialogs.open_file_name", lambda *args, **kwargs: (str(pack), "")
+    )
+    window = kept_window
+    told: list[str] = []
+    monkeypatch.setattr(window, "_say_left_out", lambda *args: told.append(" ".join(args[2])))
+    monkeypatch.setattr(window.statusBar(), "showMessage", lambda text, *_args: told.append(text))
+    window._collection_expressions(kept_id(window, "Ben"))
+    ben = next(c for c in window._kept() if c.name == "Ben")
+    assert [ref.expression for ref in ben.reference_images] == ["sad"]
+    kept = window._collection_store().read(ben.reference_images[0].file)
+    assert ref_images.image_of(kept).width() == 50

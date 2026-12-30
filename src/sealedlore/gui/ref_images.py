@@ -339,6 +339,13 @@ def clean_incoming(files: dict[str, bytes], said: list[str] | None = None) -> di
                 del cleaned[relative]
                 unclean += 1
             continue
+        if _too_many_pixels(image):
+            # By what was read, where the header said less or nothing: a
+            # GIF's is its first frame's size, not its screen's (35 bytes
+            # read as one pixel and drawn at 8000 by 8000), and a BMP
+            # written top-down gives none.
+            image = _within_pixels(image)
+            smaller += 1
         cleaned[relative] = _encoded_clean(image)
     if said is not None:
         most = PIXELS_MOST // 1_000_000
@@ -387,16 +394,25 @@ def _made_smaller(data: bytes) -> bytes | None:
     image = image_of(data)
     if image.isNull():
         return None
+    return _encoded_clean(_within_pixels(image))
+
+
+def _too_many_pixels(image: QImage) -> bool:
+    return image.width() * image.height() > PIXELS_MOST
+
+
+def _within_pixels(image: QImage) -> QImage:
+    """`image`, at `PIXELS_MOST` pixels at most, its shape kept."""
     width, height = image.width(), image.height()
-    by = (PIXELS_MOST / (width * height)) ** 0.5
-    if by < 1:
-        image = image.scaled(
-            max(1, int(width * by)),
-            max(1, int(height * by)),
-            Qt.IgnoreAspectRatio,
-            Qt.SmoothTransformation,
-        )
-    return _encoded_clean(image)
+    by = (PIXELS_MOST / max(1, width * height)) ** 0.5
+    if by >= 1:
+        return image
+    return image.scaled(
+        max(1, int(width * by)),
+        max(1, int(height * by)),
+        Qt.IgnoreAspectRatio,
+        Qt.SmoothTransformation,
+    )
 
 
 def store_reference(data: bytes, suffix: str, store: PictureStore, caption: str = "") -> ImageRef:

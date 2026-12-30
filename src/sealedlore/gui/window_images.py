@@ -696,6 +696,13 @@ class ImagesWindow:
         except OSError as exc:
             self._write_later("cards", self._take_card_pictures, exc)
             return rebuilt
+        except ValueError:
+            # The list of drawn pictures can't be read (put right as the
+            # story opens, `mend_lists`; damaged since, at the next picture
+            # recorded). Raised from here, it stopped the end of every job:
+            # the cost not counted, the pages not brought up to date, and a
+            # turn that waited neither sent nor given back.
+            return rebuilt
         if names:
             # The pictures only: the author may be typing on a card.
             self.cast_panel.refresh_pictures()

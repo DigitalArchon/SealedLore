@@ -19,6 +19,7 @@ import itertools
 import json
 import threading
 from collections.abc import Callable, Hashable, Iterable, Mapping
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
@@ -180,7 +181,25 @@ class DiskPictures:
             self._begin_again(exc)
             add_generated_images(self.story_id, records, self.root)
 
-    def _begin_again(self, unread: UnreadRecords) -> None:
+    def mend_lists(self) -> None:
+        """As the story opens: a list of its pictures or videos that can't
+        be read is set aside and begun again now (`_begin_again`), and said
+        (`take_notices`). Left until a picture was next paid for, the end
+        of every job stopped at it (the cost not counted, a turn that waited
+        neither sent nor given back), a backup made couldn't be read back,
+        and every open said part of the story couldn't be shown. A list the
+        disk won't open, or with no room to set it aside, is left for the
+        next try."""
+        for read in (self.images, self.videos):
+            try:
+                read()
+            except UnreadRecords as exc:
+                with suppress(OSError):
+                    self._begin_again(exc, made=False)
+            except OSError:
+                pass
+
+    def _begin_again(self, unread: UnreadRecords, *, made: bool = True) -> None:
         """images.json or videos.json can't be read, and a record has to go in
         it: a picture or a video that is paid for, which used to be lost
         there without a word (adding it read the file first, and that raised
@@ -200,10 +219,11 @@ class DiskPictures:
         else:
             begun = "a new list was begun"
             rest = f"The {what} it listed are"
+        why = ", so that what was just made is on record" if made else ""
         _NOTICES.setdefault(str(path.parent), []).append(
             f"{unread.name}, the list of {what} made here, couldn't be read ({unread.why}). "
-            f"It is kept as {aside.name}, and {begun}, so that what was just made is on "
-            f"record. {rest} still in the images folder, but aren't shown any more."
+            f"It is kept as {aside.name}, and {begun}{why}. "
+            f"{rest} still in the images folder, but aren't shown any more."
         )
 
     def take_notices(self) -> list[str]:

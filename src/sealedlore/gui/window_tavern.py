@@ -291,9 +291,12 @@ class TavernWindow:
             return
         notes = changed_elsewhere(card)
         if card.picture is not None:
-            # Left out of what comes back if nothing could clean it: then it
-            # is no picture SealedLore keeps (no kind of its own, below).
-            picture = clean_incoming({"card": card.picture}).get("card", card.picture)
+            # Left out of what comes back if nothing could clean it, or it
+            # has more pixels than are read: then it is no picture SealedLore
+            # keeps (as it came, one past that limit was kept as it came).
+            said: list[str] = []
+            picture = clean_incoming({"card": card.picture}, said).get("card", b"")
+            notes += said
             suffix = picture_kind(picture)
             if suffix is not None:
                 ref = store_reference(picture, suffix, session.pictures, PORTRAIT_CAPTION)
@@ -304,7 +307,7 @@ class TavernWindow:
                 ref.look, ref.expression, ref.framing = look, expression, framing
                 ref.caption = caption or ref.caption
                 character.reference_images.append(ref)
-            else:
+            elif not said:
                 notes.append("Its picture is in a format SealedLore doesn't keep.")
         if card.expressions:
             refs, skipped = self._keep_expressions(card.expressions, card.picture_labels)
@@ -900,9 +903,10 @@ class TavernWindow:
         weren't a format SealedLore keeps."""
         session = self.session
         cleaned = clean_incoming({str(i): data for i, (_name, data) in enumerate(expressions)})
-        # One nothing could clean is left out of `cleaned`: as it came, it is
-        # no picture SealedLore keeps, and is counted among those.
-        named = [(name, cleaned.get(str(i), data)) for i, (name, data) in enumerate(expressions)]
+        # One nothing could clean, or of more pixels than are read, is left
+        # out of `cleaned`: it is no picture SealedLore keeps, and is counted
+        # among those (as it came, one past that limit was kept as it came).
+        named = [(name, cleaned.get(str(i), b"")) for i, (name, _data) in enumerate(expressions)]
 
         def keep(data: bytes, suffix: str, label: str):
             ref = store_reference(data, suffix, session.pictures)
