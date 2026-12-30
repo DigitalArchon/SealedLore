@@ -270,8 +270,11 @@ VALUES_USUAL = 2_000_000
 # A string of JSON, to its closing quotation mark or, with none, to the end.
 # (Nothing in it is ever given back to be tried again, and one with no end
 # takes the rest of the text at once: a megabyte of strokes and quotation
-# marks would otherwise be read again from each of them.)
-_JSON_STRING = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+"?', re.DOTALL)
+# marks would otherwise be read again from each of them.) And as many of them,
+# with what stands between, as are gone through at a time.
+_STRING = r'"[^"\\]*+(?:\\.[^"\\]*+)*+"?'
+_JSON_STRING = re.compile(_STRING, re.DOTALL)
+_SOME_STRINGS = re.compile(rf'(?:[^"]*+{_STRING}){{1,50000}}+', re.DOTALL)
 
 
 def _too_many_items(data: str | bytes | bytearray, most: int, values: int | None = None) -> bool:
@@ -280,22 +283,31 @@ def _too_many_items(data: str | bytes | bytearray, most: int, values: int | None
     where that is too many, again without what its strings hold: a story's
     log of pasted tables and lists has millions of both in its own words,
     and its backup was refused as no backup."""
+    plain = isinstance(data, str)
+    held = [0, 0]
 
-    def over(text: str | bytes | bytearray) -> bool:
-        plain = isinstance(text, str)
-        if len(text) > most:  # each takes a character at least
-            if text.count("[" if plain else b"[") + text.count("{" if plain else b"{") > most:
-                return True
-        if values is None or len(text) <= values:
-            return False
-        return text.count("," if plain else b",") > values
+    def over(text: str | bytes | bytearray, *marks: str | bytes) -> bool:
+        """Whether there are too many, with `text`'s."""
+        begins, another, comma = marks
+        held[0] += text.count(begins) + text.count(another)
+        held[1] += text.count(comma)
+        return held[0] > most or (values is not None and held[1] > values)
 
-    if not over(data):
+    # (Each takes a character at least.)
+    if len(data) <= min(most, most if values is None else values):
         return False
-    if not isinstance(data, str):
+    if not over(data, *(("[", "{", ",") if plain else (b"[", b"{", b","))):
+        return False
+    if not plain:
         # As json reads bytes: a quotation mark of UTF-16 is two of them.
         data = data.decode(json.detect_encoding(data), "replace")
-    return over(_JSON_STRING.sub("", data))
+    held = [0, 0]
+    at = 0
+    while (some := _SOME_STRINGS.match(data, at)) is not None:
+        if over(_JSON_STRING.sub("", some[0]), "[", "{", ","):
+            return True
+        at = some.end()
+    return over(data[at:], "[", "{", ",")
 
 
 class NumberTooLong(json.JSONDecodeError):

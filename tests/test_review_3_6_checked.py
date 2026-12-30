@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import time
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -163,6 +164,22 @@ def test_counting_a_made_file_takes_no_time_to_speak_of():
         with pytest.raises((json.JSONDecodeError, RecursionError)):
             atomic.loads(made + "," * 100, 50, 50)
         assert time.process_time() - began < 3
+
+
+def test_strings_are_counted_past_a_stretch_at_a_time():
+    """Millions of short strings were taken out of the text at once: a list of
+    as many pieces, seven times the text's size."""
+    text = "[" + '"a[",' * 1_500_000 + "[],[]]"
+    tracemalloc.start()
+    try:
+        assert not atomic._too_many_items(text, 3)
+        _now, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert most < 3 * len(text)
+    assert atomic._too_many_items(text, 2)
+    assert not atomic._too_many_items(text, 3, 1_500_001)
+    assert atomic._too_many_items(text, 3, 1_500_000)
 
 
 def test_a_backup_written_again_in_another_order_is_still_told(tmp_path):
