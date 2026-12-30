@@ -280,6 +280,21 @@ def test_two_fields_with_something_between_them_stay_as_they_were(between):
     assert frame in _kept(_movie(*_of_frames(frame, entry=bytes(twice))))
 
 
+@pytest.mark.parametrize("third", [SMALL, _jpeg(lines=47, drawn=b"EVEN")], ids=["small", "field"])
+def test_a_third_picture_stays_where_the_first_field_has_no_end(third):
+    """A seventh reader's: a decoder draws the second over the first then, and
+    takes the third for the other field; it went as a preview does."""
+    twice = bytearray(JPEG)
+    twice[8 + 26 : 8 + 28] = struct.pack(">H", 95)
+    fields = _jpeg(drawn=b"ODD.", end=b""), _jpeg(lines=47, drawn=b"EVEN")
+    frame = b"".join(fields) + third
+    assert frame in _kept(_movie(*_of_frames(frame, entry=bytes(twice))))
+    # A guard: with nothing but text or padding after them, it goes as before.
+    for after in (PLACE, bytes(5)):
+        video = _movie(*_of_frames(b"".join(fields) + after, entry=bytes(twice)))
+        assert b"".join(fields) + bytes(len(after)) in strip_video_metadata(video)
+
+
 def test_a_picture_in_several_scans_stays_whole():
     """A guard: a progressive one's tables stand between its scans, and its
     data has restarts in it and zeros after an 0xFF."""
@@ -364,6 +379,15 @@ def test_other_pictures_that_hold_notes_arent_called_clean(kind):
     with pytest.raises(TracksKept, match="notes of their own") as kept:
         strip_video_metadata(_movie(*_of_frames(FRAME, FRAME, entry=_pictures(kind))))
     assert kept.value.cleaned.count(FRAME) == 2
+
+
+def test_dv_and_dolby_vision_go_by_one_name():
+    """A seventh reader's: `dvh1` is a DV tape's pictures too, which hold when
+    they were taken; only its other owner's have an H.265's setup."""
+    with pytest.raises(TracksKept, match="notes of their own"):
+        strip_video_metadata(_movie(*_of_frames(FRAME, entry=_pictures(b"dvh1"))))
+    seen = _drawn(b"dvh1", _box(b"hvcC", bytes(23)))
+    assert FRAME in strip_video_metadata(_movie(*_of_frames(FRAME, entry=seen)))
 
 
 def test_a_jpegs_clip_that_holds_something_else_isnt_called_clean():

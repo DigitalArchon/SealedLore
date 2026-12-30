@@ -229,6 +229,9 @@ def _names(out: bytearray, entry: Entry) -> set[bytes]:
         if number in _NUMBERED:
             names.add(_NUMBERED[number])
         at = out.find(b"esds", at + 4, entry.stop)
+    if names == {b"DVH1"}:  # a DV tape's, or Dolby Vision's H.265, which has its setup
+        setup = child(out, entry_children(out, entry, True), entry.stop, b"hvcC")
+        return names if setup else {b"DVH2"}
     return names
 
 
@@ -307,7 +310,9 @@ def _blank_jpeg(out: bytearray, first: int, last: int, tall: int, parts: _Parts)
     clip has more lines (`tall`) than the picture, as ffmpeg tells."""
     notes = array("Q")  # each block's marker, and where its contents are
     at, size = _go_through_jpeg(out, _A_JPEG.match(out, first, last).end(), last, parts, notes)
+    ended = True
     if size is not None and 4 * size[0] < 3 * tall and _MORE_THAN_PADDING.search(out, at, last):
+        ended = out[at - 2 : at] == b"\xff\xd9"
         other = _A_JPEG.match(out, at, last)
         if other is None:
             raise MetadataError(_NOT_FOLLOWED)
@@ -317,9 +322,11 @@ def _blank_jpeg(out: bytearray, first: int, last: int, tall: int, parts: _Parts)
     if out[at - 2 : at] != b"\xff\xd9" and at < last:
         raise MetadataError(_NOT_FOLLOWED)  # another begins, and this one hasn't ended
     more = _MARKER.search(out, at, last)
-    if more is not None and out[more.end() - 1] != _SOI:
+    if more is not None and (out[more.end() - 1] != _SOI or not ended):
         # Neither text nor another picture's beginning: the rest of this one,
-        # where a damaged byte ended it, which a decoder may get to.
+        # where a damaged byte ended it, which a decoder may get to. Nor is it
+        # another where the first field had no end: a decoder goes on to the
+        # other field at an end alone, so it is a third that it takes for it.
         raise MetadataError(_NOT_FOLLOWED)
     for note in range(0, len(notes), 3):
         _blank_block(out, *notes[note : note + 3])
