@@ -775,6 +775,36 @@ class _HeldClient:
             return tee._client.get(url, extensions=extensions, **kwargs)
 
 
+class _Keys:
+    """What an attestation found for replies to be held to: the attested
+    signing key; who may sign a reply's record (that key, or every key of the
+    keyset a quote binds, lowercase addresses); whether the model was attested
+    by its instances (Chutes), whose replies carry no record; the receipt
+    keys, when tied to the attested quote (`_take_keyset`), and their digest."""
+
+    __slots__ = ("signing_address", "signers", "instances", "keyset", "keyset_digest")
+
+    def __init__(self) -> None:
+        self.signing_address: str | None = None
+        self.signers: frozenset[str] = frozenset()
+        self.instances = False
+        self.keyset: dict[str, Any] | None = None
+        self.keyset_digest: str | None = None
+
+
+def _kept(name: str) -> property:
+    """One of `_Keys`' own on the client, as the thread asking is to see it
+    (`TeeClient._keys`)."""
+
+    def get(client: TeeClient) -> Any:
+        return getattr(client._keys(), name)
+
+    def put(client: TeeClient, value: Any) -> None:
+        setattr(client._keys(), name, value)
+
+    return property(get, put)
+
+
 class TeeClient:
     def __init__(
         self,
@@ -793,15 +823,11 @@ class TeeClient:
         self.model = model
         self._client = client or make_client(base_url, timeout=httpx.Timeout(TIMEOUT_SECONDS))
         self._owns = client is None
-        self.signing_address: str | None = None
-        # Who may sign a reply's record: the attested signing key, or every
-        # key of the keyset a quote binds (lowercase addresses).
-        self.signers: frozenset[str] = frozenset()
-        # Attested by its instances (Chutes), whose replies carry no record.
-        self.instances = False
-        # The receipt keys, when tied to the attested quote (`_take_keyset`).
-        self.keyset: dict[str, Any] | None = None
-        self.keyset_digest: str | None = None
+        # What the attestation in force found for replies to be held to
+        # (`signing_address`, `signers`, `instances`, `keyset`,
+        # `keyset_digest`), and each thread's own look at it (`_keys`).
+        self._standing = _Keys()
+        self._view = threading.local()
         self._base: str | None = None
         # The two verifiers, replaceable so tests can stand in for Intel and NVIDIA. Intel's
         # and NVIDIA's own fetches are given what is left of the attestation's time
@@ -829,6 +855,41 @@ class TeeClient:
         # reaches it (the window's own attestation, which nothing waits on).
         self.stopped: Callable[[], bool] | None = None
 
+    def _keys(self) -> _Keys:
+        """What this thread holds replies to: what the attestation it is
+        making has found so far, what stood when the check it is making began
+        (`_as_it_stood`), else what stands."""
+        return getattr(self._view, "keys", None) or self._standing
+
+    signing_address = _kept("signing_address")
+    signers = _kept("signers")
+    instances = _kept("instances")
+    keyset = _kept("keyset")
+    keyset_digest = _kept("keyset_digest")
+
+    @contextmanager
+    def _as_it_stood(self) -> Iterator[None]:
+        """A reply's check, held from beginning to end to what was attested
+        when it began, and to its own time and Stop. One client is used by
+        two threads: a background reply (a chapter of a TEE chat) is checked
+        on its own while the next turn attests the model again, which empties
+        the keys as it begins and gives every request its deadline and its
+        Stop. The check then found its signer among no keys and said
+        "failed", of an honest reply; begun a moment later, it was given up
+        with the attestation's Stop."""
+        view = self._view
+        if getattr(view, "keys", None) is not None:
+            yield  # inside one already
+            return
+        view.keys, view.checking = self._standing, True
+        try:
+            yield
+        finally:
+            view.keys, view.checking = None, False
+
+    def _checking(self) -> bool:
+        return getattr(self._view, "checking", False)
+
     def close(self) -> None:
         if self._owns:
             self._client.close()
@@ -851,6 +912,8 @@ class TeeClient:
         or what is left of ATTEMPT_SECONDS when that is less. Refuses once it
         has passed: asked before each request, and before Intel's and NVIDIA's
         checks. Outside an attestation (a reply's check), `wanted`."""
+        if self._checking():
+            return wanted  # a reply's check beside another thread's attestation
         if self.stopped is not None and self.stopped():
             raise StreamCancelled()
         if self._deadline is None:
@@ -881,7 +944,8 @@ class TeeClient:
         (Said before the request, a reply's record is asked for all the same,
         for a moment (STOPPED_RECORD_SECONDS): one that is ready is still
         read.)"""
-        stopped = stopped or self.stopped
+        attesting = not self._checking()
+        stopped = stopped or (self.stopped if attesting else None)
         headers = (
             {"Authorization": f"Bearer {checked_key(self.api_key, 'nano-gpt')}"}
             if self.api_key
@@ -897,7 +961,7 @@ class TeeClient:
         wanted = TIMEOUT_SECONDS if timeout is None else timeout
         for base in [self._base] if self._base else _bases(self.base_url):
             limit = wanted
-            if self._deadline is not None:
+            if self._deadline is not None and attesting:
                 # Of an attestation: each address waits only for what is left.
                 limit = self._left(wanted)
             elif stopped is not None and stopped():
@@ -992,6 +1056,10 @@ class TeeClient:
         """
         started = self._clock()
         self._deadline = time.monotonic() + ATTEMPT_SECONDS
+        # What it finds is this thread's alone until it holds, then put in
+        # place in one step: a reply being checked meanwhile on another
+        # thread is held to what stood (`_as_it_stood`).
+        self._view.keys = found = _Keys()
         try:
             attestation = self._attest()
         except Exception as exc:  # noqa: BLE001 - whatever reading the evidence raised
@@ -999,7 +1067,11 @@ class TeeClient:
                 # A Stop ends it by shutting its request down, and whatever
                 # came of that says nothing of the enclave: no refusal. (One
                 # refused in the same moment is still `due`: checked again.)
+                # What stood before it stands: it is what the replies sent
+                # before it were sent under.
                 raise StreamCancelled() from exc
+            # Refused, or unread: nothing is left for a reply to be held to.
+            self._standing = _Keys()
             if isinstance(exc, (ProviderError, ImportError)):
                 raise  # a refusal already; or no cryptography
             raise TeeRefused(
@@ -1008,9 +1080,11 @@ class TeeClient:
             ) from exc
         finally:
             self._deadline = None
+            self._view.keys = None
         if self.stopped is not None and self.stopped():
             # Stopped as it ended: let go of, so nothing it found is kept.
             raise StreamCancelled()
+        self._standing = found
         self.attested_at = started
         return attestation
 
@@ -1608,7 +1682,13 @@ class TeeClient:
             stop=stop,
         ).mark
 
-    def check(
+    def check(self, response_id: str | None, **how: Any) -> ReplyCheck:
+        """`_check`, held from beginning to end to what was attested when it
+        began (`_as_it_stood`)."""
+        with self._as_it_stood():
+            return self._check(response_id, **how)
+
+    def _check(
         self,
         response_id: str | None,
         *,
@@ -1722,6 +1802,13 @@ class TeeClient:
             )
 
     def served_by(
+        self, receipt: dict[str, Any], *, stop: threading.Event | None = None
+    ) -> TeeUpstream:
+        """`_served_by`, by what was attested when it was asked (`_as_it_stood`)."""
+        with self._as_it_stood():
+            return self._served_by(receipt, stop=stop)
+
+    def _served_by(
         self, receipt: dict[str, Any], *, stop: threading.Event | None = None
     ) -> TeeUpstream:
         """Who ran the model of a reply whose receipt held (`check`), by

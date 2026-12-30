@@ -8,15 +8,19 @@ import dataclasses
 import json
 import random
 import threading
+import time
 import zipfile
 from pathlib import Path
 
+import httpx
 import pytest
 
 import sealedlore.engine.session as session_module
 from sealedlore.engine.reactions import apply_views, content_sha, passage_views, seen_part
 from sealedlore.models.image import GeneratedImage
 from sealedlore.models.scene import SceneState
+from sealedlore.providers.base import ProviderError, StreamCancelled
+from sealedlore.providers.tee import TeeClient
 from sealedlore.storage import atomic, collection
 from sealedlore.storage.images import add_generated_images
 from sealedlore.storage.paths import COLLECTION_ID, collection_dir
@@ -25,6 +29,7 @@ from sealedlore.storage.tavern_cards import CardError, read_card
 from tests.test_passage_views import BOTH, moved, passage, view_calls
 from tests.test_private import MARKER, build, enter, play, turn
 from tests.test_reactions import a_cast
+from tests.test_tee import CHECKED, SENT, UP_TO_DATE, receipt_server, streamed
 
 # --- a memory-only scene never reaches the disk, whoever saves beside it -------------------
 
@@ -326,3 +331,113 @@ def test_a_view_of_every_paragraph_is_the_passage_as_written():
     assert seen_part(node, a_cast()[1]) is None
     assert apply_views('{"Maela Orr": [2]}', node, [a_cast()[1]])
     assert seen_part(node, a_cast()[1]) == "Second."
+
+
+# --- a TEE reply checked while its model is attested again ----------------------------------
+
+
+def tee_client(handler) -> TeeClient:
+    return TeeClient(
+        "https://nano-gpt.com/api/v1",
+        "k",
+        "TEE/glm-5.3-flash",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        intel=lambda raw, session: UP_TO_DATE,
+        nvidia=lambda answer, nonce, session: 8,
+        wall=lambda: CHECKED,
+    )
+
+
+def checked(client: TeeClient) -> str:
+    return client.check_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
+
+
+def test_a_reply_checked_while_its_model_is_attested_again_isnt_called_failed():
+    """One client, two threads: a background reply (a chapter of a TEE chat)
+    was being checked while the next turn attested the model again, which
+    emptied the attested keys as it began. The check found its signer among
+    no keys: "failed", of an honest reply, said to the author and logged."""
+    real = receipt_server(aci="bound")._transport.handler
+    in_lookup, attesting, check_done = (threading.Event() for _ in range(3))
+    racing = threading.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if racing.is_set() and "/tee/signature/" in url:
+            in_lookup.set()  # the check's lookup is out ...
+            assert attesting.wait(20)  # ... while the attestation begins
+        if racing.is_set() and "/tee/attestation" in url and not attesting.is_set():
+            attesting.set()  # the attestation's first request is out ...
+            assert check_done.wait(20)  # ... and takes as long as the check does
+        return real(request)
+
+    client = tee_client(handler)
+    client.attest()
+    assert checked(client) == "verified"
+    racing.set()
+    marks: list[str] = []
+
+    def check() -> None:
+        try:
+            marks.append(checked(client))
+        except Exception as exc:  # noqa: BLE001 - whatever it raised is the test's answer
+            marks.append(f"raised {type(exc).__name__}")
+        finally:
+            check_done.set()
+
+    beside = threading.Thread(target=check)
+    beside.start()
+    assert in_lookup.wait(20)
+    assert client.attest().verified
+    beside.join(20)
+    assert marks == ["verified"]
+    assert checked(client) == "verified"
+
+
+def test_a_replys_check_isnt_given_the_time_or_the_stop_of_an_attestation_beside_it():
+    """Begun a moment later, the check was given the attestation's deadline
+    and its Stop, and was given up with it: "not verified"."""
+    client = tee_client(receipt_server(aci="bound")._transport.handler)
+    client.attest()
+    client._deadline = time.monotonic() - 1  # another thread's attestation, out of time ...
+    client.stopped = lambda: True  # ... and stopped
+    try:
+        assert checked(client) == "verified"
+    finally:
+        client._deadline, client.stopped = None, None
+
+
+def test_an_attestation_that_fails_still_leaves_nothing_to_check_against():
+    """A guard: what a refused attestation found is never what replies are
+    held to, and neither is what stood before it."""
+    real = receipt_server(aci="bound")._transport.handler
+    refuse = threading.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if refuse.is_set() and "/tee/attestation" in str(request.url):
+            return httpx.Response(500, json={"error": {"message": "no"}})
+        return real(request)
+
+    client = tee_client(handler)
+    client.attest()
+    assert client.signers
+    refuse.set()
+    with pytest.raises(ProviderError):
+        client.attest()
+    assert not client.signers and client.keyset is None and client.signing_address is None
+    with pytest.raises(ProviderError, match="signs no replies"):
+        checked(client)
+
+
+def test_an_attestation_the_author_stopped_leaves_what_stood():
+    """A Stop says nothing of the enclave: the replies sent before it are
+    still held to what they were sent under."""
+    client = tee_client(receipt_server(aci="bound")._transport.handler)
+    client.attest()
+    stood = client.signers
+    client.stopped = lambda: True
+    with pytest.raises(StreamCancelled):
+        client.attest()
+    client.stopped = None
+    assert client.signers == stood and stood
+    assert checked(client) == "verified"
