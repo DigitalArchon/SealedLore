@@ -5,6 +5,7 @@ for four fixes that none noticed being taken out."""
 
 from __future__ import annotations
 
+import base64
 import json
 import zipfile
 from pathlib import Path
@@ -24,10 +25,12 @@ from sealedlore.storage import (
     tavern_cards,
     tavern_lore,
 )
+from sealedlore.storage.png_text import with_text
 from sealedlore.storage.repository import StoryBundle
 from sealedlore.tree import path_to
 from tests.test_endpoints import Made, two_endpoints
 from tests.test_private import MARKER, build, enter, play, turn
+from tests.test_tavern import png_card, v2
 
 # More lists than any card, lorebook or scenario may hold, in 3 MB.
 LISTS = "[" + "[]," * (atomic.CONTAINERS_USUAL + 10) + "[]]"
@@ -65,12 +68,33 @@ def test_a_long_storys_backup_is_a_backup_however_much_its_log_holds(tmp_path, m
     path = _backup(tmp_path / "long.sealedlore-archive.json", _requests(40, 30))
     text = path.read_text(encoding="utf-8")
     holds = text.count("[") + text.count("{")
-    # The same, with the limits as far under it as they were under theirs.
+    # The same, with what is let through whatever the length as far under it.
     monkeypatch.setattr(archive, "CONTAINERS_USUAL", holds // 4)
-    monkeypatch.setattr(archive, "CONTAINERS_MOST", holds // 2)
+    monkeypatch.setattr(archive, "VALUES_USUAL", holds // 16)
     assert archive.file_format(path) == archive.ARCHIVE_FORMAT
     bundle, log = archive.read_archive(path)
     assert (bundle.story.title, len(log)) == ("A long story", 40)
+
+
+def test_the_least_wordy_backup_is_well_inside_what_one_of_its_length_may_hold(tmp_path):
+    """One word a message, with Claude's cache marks, is the most lists and
+    objects a letter that SealedLore writes."""
+    story = Story(title="Terse")
+    nodes = [
+        Node(role="user", kind="user", content="Yes.", speaker_id="director") for _ in range(300)
+    ]
+    messages = [
+        PromptMessage(role=role, parts=[ContentPart(text="Yes.")])
+        for _ in range(300)
+        for role in ("user", "assistant")
+    ]
+    wire = to_wire_messages(messages, use_cache_control=True, ttl="1h")
+    log = [{"id": str(n), "kind": "request", "messages": wire} for n in range(20)]
+    path = tmp_path / "terse.sealedlore-archive.json"
+    archive.write_archive(path, StoryBundle(story=story, nodes=nodes), log, {})
+    text = path.read_text(encoding="utf-8")
+    assert (text.count("[") + text.count("{")) * 1.5 < len(text) // 32
+    assert text.count(",") * 1.5 < len(text) // 8
 
 
 def test_a_backup_written_again_in_another_order_is_still_told(tmp_path):
@@ -88,10 +112,17 @@ def test_a_backup_written_again_in_another_order_is_still_told(tmp_path):
 
 
 def test_a_file_of_nothing_but_lists_is_no_backup_a_reader_takes(tmp_path, monkeypatch):
-    monkeypatch.setattr(archive, "CONTAINERS_MOST", 100_000)
+    """A file says what it is, and is held to what one of its length holds:
+    with four million of them let through whatever its length, 22 MB saying
+    it was a backup took half a gigabyte to read."""
     path = tmp_path / "bomb.sealedlore-archive.json"
     path.write_text(f'{{"format": "sealedlore-archive", "version": 1, "x": {LISTS}}}')
-    with pytest.raises(archive.ArchiveError, match="far more lists and objects than any story"):
+    said = "far more lists, objects or values than any story"
+    with pytest.raises(archive.ArchiveError, match=said):
+        archive.read_archive(path)
+    monkeypatch.setattr(archive, "VALUES_USUAL", 1000)
+    path.write_text(f'{{"format": "sealedlore-archive", "version": 1, "x": {_values(100_000)}}}')
+    with pytest.raises(archive.ArchiveError, match=said):
         archive.read_archive(path)
 
 
@@ -120,6 +151,21 @@ def test_a_file_refused_for_how_much_it_holds_says_so(tmp_path, kind):
         zipped.writestr("card.json", f'{{"spec": "chara_card_v3", "data": {{"x": {usual}}}}}')
     with pytest.raises(tavern_cards.CardError, match=f"card.json {many} card"):
         tavern_cards.read_card(card)
+    # A card's own JSON, in a picture or a file, by a link too. (A .json isn't
+    # told apart when it can't be read: called a card, whose reader says why.)
+    text = f'{{"spec": "chara_card_v2", "data": {{"name": "Elena", "x": {usual}}}}}'
+    either = f"{many} card or lorebook"
+    picture = png_card(tmp_path, {"chara": v2()})
+    whole = base64.b64encode(text.encode()).decode("ascii")
+    picture.write_bytes(with_text(picture.read_bytes(), {"chara": whole}))
+    plain = file("elena.json", text)
+    assert tavern_cards.tavern_kind(plain) == "card"
+    for path in (picture, plain):
+        with pytest.raises(tavern_cards.CardError, match=either):
+            tavern_cards.read_card(path)
+        with path.open("rb") as opened:
+            with pytest.raises(tavern_cards.CardError, match=either):
+                tavern_cards.tavern_from_file(opened, path.name)
 
 
 def test_a_prompt_set_of_nothing_but_lists_says_so(tmp_path):

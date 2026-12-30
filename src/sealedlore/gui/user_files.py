@@ -131,8 +131,24 @@ class Waiting:
             progress.setWindowModality(Qt.WindowModal)
             progress.setMinimumDuration(10**9)  # shown by `_wait`, below, and no other
             progress.setMinimumWidth(420)
+            progress.canceled.connect(self._pressed)
             self._progress = progress
         return self._progress
+
+    def _pressed(self) -> None:
+        self._given_up = True
+
+    def last_call(self) -> None:
+        """The last moment a Cancel counts, just before what the pieces made
+        is kept: one pressed by now raises Cancelled, and the dialog goes, so
+        that none is offered where it would do nothing. (Pressed while the
+        window's own thread wrote a file, it was only heard after the last
+        piece: everyone chosen was deleted all the same.)"""
+        if self._progress is not None and self._progress.isVisible():
+            QApplication.processEvents()
+        if self._given_up:
+            raise Cancelled()
+        self.close()
 
     def run(self, work: Callable[[threading.Event], T], words: str | None = None) -> T:
         """`work(cancel)` on a thread of its own, the window waiting meanwhile
@@ -170,7 +186,6 @@ class Waiting:
         loop = QEventLoop()
 
         def cancelled() -> None:
-            self._given_up = True
             cancel.set()
             with lock:
                 if not done.is_set():
@@ -184,11 +199,15 @@ class Waiting:
             BackgroundThread(target=body, name="user-file").start()
             self._wait(done, loop, progress)
             if not done.is_set() and not outcome.get("cancelled"):
+                self._given_up = True
                 cancelled()  # the app is ending: no loop waits any more
         finally:
             _under_way -= 1
             progress.canceled.disconnect(cancelled)
-        if outcome.get("cancelled") and not done.is_set():
+        if outcome.get("cancelled"):
+            # Whatever the thread has done since: let go of, it may have ended
+            # by now with a complaint of its own (`threads.Stopped`), which no
+            # caller expects, or with a value, which nobody wants any more.
             raise Cancelled()
         if "error" in outcome:
             raise outcome["error"]  # type: ignore[misc]

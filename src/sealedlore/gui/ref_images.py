@@ -58,10 +58,13 @@ from sealedlore.storage.image_meta import (
     PIXELS_MOST,
     MetadataError,
     picture_kind,
+    raster_kind,
     strip_metadata,
 )
 from sealedlore.storage.images import IMAGES_DIR, REFS_DIR
 from sealedlore.storage.picture_store import PictureStore
+from sealedlore.storage.tavern_cards import TavernCard
+from sealedlore.threads import Stopped, let_go_here
 
 MAX_SIDE = 2048
 # Files over this are re-encoded even when small enough in pixels.
@@ -308,13 +311,14 @@ def clean_incoming(files: dict[str, bytes], said: list[str] | None = None) -> di
     one past `PIXELS_READ_MOST` is left out. `said`: a sentence for each of
     the two, and for pictures left out for their hidden data, is added to it,
     for the import to tell the author."""
-    from sealedlore.storage.image_meta import raster_kind
     from sealedlore.storage.images import RECORD_FILES
     from sealedlore.storage.video_meta import is_mp4
 
     cleaned: dict[str, bytes] = {}
     smaller = too_large = unclean = 0
     for relative, data in files.items():
+        if let_go_here():
+            raise Stopped()  # Cancel: these pictures are no one's any more
         cleaned[relative] = data
         if relative in RECORD_FILES or is_mp4(data):
             continue
@@ -447,9 +451,42 @@ def inside(folder: Path, relative: str) -> Path | None:
 _NO_SUCH_PICTURE = "there is no such file beside the plot file"
 
 
+def clean_expressions(
+    expressions: list[tuple[str, bytes]], said: list[str] | None = None
+) -> list[tuple[str, bytes]]:
+    """Expression pictures as `clean_incoming` makes them, under their names;
+    one it leaves out as it was, for whoever keeps them to refuse and count.
+    For a thread of its own (gui/user_files.py): a small pack can hold a
+    hundred pictures that take a second each to make smaller."""
+    cleaned = clean_incoming({str(i): data for i, (_name, data) in enumerate(expressions)}, said)
+    return [(name, cleaned.get(str(i), data)) for i, (name, data) in enumerate(expressions)]
+
+
+def clean_card(card: TavernCard) -> TavernCard:
+    """`card`, its pictures as `clean_incoming` makes them, for a thread of
+    its own: kept, they are cleaned where they are kept, on the window's
+    thread, and find nothing left to do. A picture left out is as it was, for
+    that to refuse. What was done is said on `card.cleaned`."""
+    said: list[str] = []
+    if card.picture is not None:
+        card.picture = clean_incoming({"picture": card.picture}, said).get("picture", card.picture)
+    card.expressions = clean_expressions(card.expressions, said)
+    once: dict[int, bytes] = {}  # a file named twice is the same bytes
+    for file in card.files:
+        # A picture made of pixels, by its bytes: never a PDF or a drawing.
+        if file.data is None or raster_kind(file.data) is None:
+            continue
+        key = id(file.data)
+        if key not in once:
+            once[key] = clean_incoming({"file": file.data}, said).get("file", file.data)
+        file.data = once[key]
+    card.cleaned = list(dict.fromkeys(said))
+    return card
+
+
 class _GivenUp(ValueError):
     """The share a plot file's pictures are on doesn't answer, or Cancel was
-    pressed: the rest there aren't tried."""
+    pressed: the rest aren't tried."""
 
 
 def _picture_on_a_share(source: Path, folder: Path) -> tuple[bytes, str]:
@@ -484,11 +521,19 @@ def load_plot_pictures(parsed: ParsedPlotFile, folder: Path) -> list[PlotProblem
     and its bytes ride in the scenario to be written with the new story. The
     front matter's `background:` is read the same way and becomes the
     picture behind the transcript. One that is missing or unreadable is left
-    out and returned as a note: it never stops the import. On a network
-    share each is read off the window's thread (`_picture_on_a_share`); once
-    the share doesn't answer, or Cancel is pressed, the rest there are left
-    out too, never waited for one by one.
+    out and returned as a note: it never stops the import. Each is read, and
+    made smaller where it must be, off the window's thread, from a network
+    share (`_picture_on_a_share`) or a disk here; once the share doesn't
+    answer, or Cancel is pressed, the rest are left out too, never waited for
+    one by one.
     """
+    with user_files.Waiting("Reading its pictures…") as waiting:
+        return _plot_pictures(parsed, folder, waiting)
+
+
+def _plot_pictures(
+    parsed: ParsedPlotFile, folder: Path, waiting: user_files.Waiting
+) -> list[PlotProblem]:
     scenario = parsed.scenario
     owners = {c.id: c for c in [*scenario.cast, *scenario.supporting]}
     owners.update({entry.id: entry for entry in scenario.lore})
@@ -510,7 +555,10 @@ def load_plot_pictures(parsed: ParsedPlotFile, folder: Path) -> list[PlotProblem
             else:
                 if not source.is_file():
                     raise ValueError(_NO_SUCH_PICTURE)
-                data, suffix = picture_bytes(source)
+                try:
+                    data, suffix = waiting.run(lambda _cancel, source=source: picture_bytes(source))
+                except user_files.Cancelled as exc:
+                    raise _GivenUp("it wasn't read, as Cancel was pressed") from exc
         except (OSError, ValueError) as exc:
             if isinstance(exc, _GivenUp):
                 given_up = exc

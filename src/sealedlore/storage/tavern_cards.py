@@ -71,6 +71,7 @@ from sealedlore.storage.tavern_lore import (
     LorebookError,
     LoreImport,
     NestedLorebook,
+    OversizeLorebook,
     character_book_from_lore,
     json_of,
     looks_like_lorebook,
@@ -226,6 +227,9 @@ class TavernCard:
     expressions: list[tuple[str, bytes]] = field(default_factory=list)
     files: list[CardFile] = field(default_factory=list)
     expression_notes: list[str] = field(default_factory=list)
+    # What was done to its pictures as they were cleaned (made smaller, or
+    # nothing could clean one), in words: the window's `ref_images.clean_card`.
+    cleaned: list[str] = field(default_factory=list)
 
     def text(self, key: str) -> str:
         value = self.fields.get(key)
@@ -342,6 +346,8 @@ def _decoded(text: str, name: str) -> Any:
         )
     except NestedTooDeep as exc:
         raise _too_deep(name) from exc
+    except TooManyItems as exc:
+        raise CardError(TOO_MUCH.format(name=name)) from exc
     except ValueError as exc:
         # Not base64, not UTF-8, not JSON; and text that isn't ASCII at all
         # (a card damaged on the way), which base64 refuses with a bare
@@ -349,6 +355,10 @@ def _decoded(text: str, name: str) -> Any:
         raise CardError(f"{name}'s card data can't be read.") from exc
     except RecursionError as exc:
         raise _too_deep(name) from exc
+
+
+# (A .json that holds too much isn't told apart: a card or a lorebook.)
+TOO_MUCH = "{name} holds far more lists, objects or values than any card or lorebook."
 
 
 def _too_deep(name: str) -> CardError:
@@ -674,6 +684,8 @@ def read_card(path: Path, data: bytes | None = None) -> TavernCard:
             parsed = read_json(path) if data is None else json_of(data, path.name)
         except NestedLorebook as exc:
             raise _too_deep(path.name) from exc
+        except OversizeLorebook as exc:
+            raise CardError(TOO_MUCH.format(name=path.name)) from exc
         except LorebookError as exc:
             raise CardError(str(exc)) from exc
         except RecursionError as exc:
@@ -739,6 +751,8 @@ def tavern_from_file(
         parsed = json_of(data, name)
     except NestedLorebook as exc:
         raise _too_deep(name) from exc
+    except OversizeLorebook as exc:
+        raise CardError(TOO_MUCH.format(name=name)) from exc
     except LorebookError as exc:
         raise CardError(f"{name} is neither a character card nor a lorebook: {exc}") from exc
     except RecursionError as exc:
@@ -756,12 +770,15 @@ def tavern_from_file(
 
 def tavern_kind(path: Path, raw: bytes | None = None) -> str | None:
     """ "card" or "lorebook" for a SillyTavern JSON file, else None. (A PNG
-    or a CHARX is a card or nothing: `read_card` says which.) `raw`: its
-    bytes, read already."""
+    or a CHARX is a card or nothing: `read_card` says which.) One that holds
+    too much to be read, and so to be told, is called a card, whose reader
+    says so. `raw`: its bytes, read already."""
     if Path(path).suffix.lower() != ".json":
         return None
     try:
         data = read_json(path) if raw is None else json_of(raw, Path(path).name)
+    except OversizeLorebook:
+        return "card"
     except (LorebookError, RecursionError):
         return None
     if looks_like_card(data):

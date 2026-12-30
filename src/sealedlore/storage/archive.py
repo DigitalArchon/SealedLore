@@ -38,7 +38,6 @@ from sealedlore.models.summary import Summary
 from sealedlore.models.supporting import SupportingCast
 from sealedlore.models.video import GeneratedVideo
 from sealedlore.storage.atomic import (
-    CONTAINERS_MOST,
     CONTAINERS_USUAL,
     VALUES_USUAL,
     NumberTooLong,
@@ -277,13 +276,14 @@ def _items(data: dict[str, Any], section: str, name: str) -> list[Any]:
     return items
 
 
-def _items_a_backup_may_hold(text: str) -> int:
-    """How many lists and objects a backup of this length may hold. A made
-    one is nothing but them, three letters each; one of SealedLore's has a
-    hundred letters to each at least, and holds as many as its story is long:
-    a request logged is up to three thousand of them, so a fixed most turned
-    away the backup of a long story."""
-    return CONTAINERS_MOST + len(text) // 32
+def _may_hold(text: str) -> tuple[int, int]:
+    """How many lists and objects, and how many values, a backup of this
+    length may hold. A made one is nothing but them, a few letters each, and
+    takes thirty times its size once read; one of SealedLore's has twice this
+    many letters to each at least, whatever is written in it, and holds as
+    many as its story is long: a request logged is up to three thousand of
+    them, so a fixed most turned away the backup of a long story."""
+    return max(CONTAINERS_USUAL, len(text) // 32), max(4 * VALUES_USUAL, len(text) // 8)
 
 
 def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, list[dict[str, Any]]]:
@@ -292,7 +292,7 @@ def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, lis
     name = Path(path).name
     try:
         text = raw.decode("utf-8") if raw is not None else Path(path).read_text(encoding="utf-8")
-        data = whole_characters(loads(text, _items_a_backup_may_hold(text)))
+        data = whole_characters(loads(text, *_may_hold(text)))
     except OSError as exc:
         raise ArchiveError(f"Couldn't read {path}: {exc.strerror or exc}") from exc
     except NumberTooLong as exc:
@@ -302,8 +302,8 @@ def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, lis
         ) from exc
     except TooManyItems as exc:
         raise ArchiveError(
-            f"{name} holds far more lists and objects than any story backup of its size, so it "
-            "can't be read."
+            f"{name} holds far more lists, objects or values than any story backup of its "
+            "size, so it can't be read."
         ) from exc
     except json.JSONDecodeError as exc:
         raise ArchiveError(f"{name} isn't valid JSON (line {exc.lineno}).") from exc

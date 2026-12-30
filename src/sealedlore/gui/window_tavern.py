@@ -24,7 +24,13 @@ from PySide6.QtWidgets import (
 
 from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.image_codec import encoded
-from sealedlore.gui.ref_images import clean_incoming, image_of, store_reference
+from sealedlore.gui.ref_images import (
+    clean_card,
+    clean_expressions,
+    clean_incoming,
+    image_of,
+    store_reference,
+)
 from sealedlore.gui.tavern_dialog import (
     BRING_LORE,
     CardImportDialog,
@@ -166,7 +172,10 @@ class TavernWindow:
         `user_files.Cancelled`."""
         try:
             return user_files.read_in(
-                path, lambda: read_card(path, data), parent=self._dialog_parent()
+                path,
+                # (Quietly: for its lorebook alone.)
+                lambda: read_card(path, data) if quietly else clean_card(read_card(path, data)),
+                parent=self._dialog_parent(),
             )
         except CardError as exc:
             if not quietly:
@@ -203,7 +212,8 @@ class TavernWindow:
             )
         bundle = bundle_from_scenario(imported.scenario)
         # With what became of its pictures (made smaller, or left out).
-        notes = [*imported.notes, *self._cleaned_of_hidden_data(bundle)]
+        notes = [*imported.notes, *card.cleaned, *self._cleaned_of_hidden_data(bundle)]
+        notes = list(dict.fromkeys(notes))
         ready = f"{card.name} is ready to set up{lore_brought(len(imported.scenario.lore))}."
         if notes:
             self._say_left_out(
@@ -300,9 +310,9 @@ class TavernWindow:
             # Left out of what comes back if nothing could clean it, or it
             # has more pixels than are read: then it is no picture SealedLore
             # keeps (as it came, one past that limit was kept as it came).
-            said: list[str] = []
+            said = list(card.cleaned)
             picture = clean_incoming({"card": card.picture}, said).get("card", b"")
-            notes += said
+            notes += dict.fromkeys(said)
             suffix = picture_kind(picture)
             if suffix is not None:
                 ref = store_reference(picture, suffix, session.pictures, PORTRAIT_CAPTION)
@@ -620,7 +630,7 @@ class TavernWindow:
             try:
                 # A lorebook of its own has no {{char}} to name: it stays. What
                 # converting another app's lost is said with the rest.
-                imported = open_lorebook(path, data).lore(
+                imported = self._open_lorebook(path, data).lore(
                     keep_placeholders, f"the lorebook {path.name}"
                 )
             except LorebookError as exc:
@@ -855,9 +865,10 @@ class TavernWindow:
 
         def read() -> TavernCard | dict:
             try:
-                return tavern_from_file(
+                found = tavern_from_file(
                     result.file, result.name, result.picture, lorebook=result.lorebook
                 )
+                return clean_card(found) if isinstance(found, TavernCard) else found
             finally:
                 result.close()
 
@@ -935,6 +946,28 @@ class TavernWindow:
 
         return expression_refs(named, keep, labels)
 
+    def _open_lorebook(self, path: Path, data: bytes | None) -> ReadLorebook:
+        """A lorebook's file, read off the window's thread. Raises
+        LorebookError and `user_files.Cancelled`."""
+        return user_files.read_in(
+            path, lambda: open_lorebook(path, data), parent=self._dialog_parent()
+        )
+
+    def _read_expressions(
+        self, path: Path, data: bytes | None
+    ) -> tuple[list[tuple[str, bytes]], list[str]]:
+        """An expression pack's pictures and what to say of them, read and
+        cleaned off the window's thread. Raises CardError and
+        `user_files.Cancelled`."""
+
+        def read() -> tuple[list[tuple[str, bytes]], list[str]]:
+            found, notes = expressions_from_zip(path, data)
+            said: list[str] = []
+            return clean_expressions(found, said), [*notes, *said]
+
+        return user_files.read_in(path, read, parent=self._dialog_parent())
+
+    @user_files.stops_on_cancel
     def import_expressions(self, character_id: str) -> None:
         """A SillyTavern expression pack (a zip of pictures named by
         expression) added to a character's pictures, each labelled. A chat's
@@ -960,7 +993,7 @@ class TavernWindow:
         if not ok:
             return
         try:
-            expressions, notes = expressions_from_zip(Path(chosen), data)
+            expressions, notes = self._read_expressions(Path(chosen), data)
         except CardError as exc:
             self._warn_plain("Could not read the expression pictures", str(exc))
             return

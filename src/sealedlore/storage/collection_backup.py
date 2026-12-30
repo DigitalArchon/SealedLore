@@ -303,6 +303,7 @@ def restore(
     replace: bool,
     clean: Callable[[bytes], bytes] | None = None,
     apart: Callable[[Callable[[], Any]], Any] | None = None,
+    ready: Callable[[], None] | None = None,
 ) -> Restored:
     """`backup`'s characters into the collection `bundle`, their files into
     `store`: each one it doesn't have, under the same id; each it has, left
@@ -315,12 +316,14 @@ def restore(
     own (`_Files`). The bundle is the caller's to save. `apart`: runs the
     reading and cleaning of each file and hands back what it made (the window:
     off its own thread, where a Cancel raises); every one of them before the
-    bundle is touched, for the window's thread goes on meanwhile.
+    bundle is touched, for the window's thread goes on meanwhile. `ready`:
+    asked once they are all in, before anything of the bundle changes, and
+    may raise too.
 
     All or nothing: when a file can't be written (a full disk), BackupError
     says so, the files written so far are removed and the bundle is as it
     was, so nothing is left that no saved record names. The same when `apart`
-    raises, which goes on to the caller."""
+    or `ready` raises, which goes on to the caller."""
     done = Restored()
     files = _Files(backup, store, clean, apart)
     before: list[Character] | None = None
@@ -354,6 +357,8 @@ def restore(
             else:
                 image.file = placed
             drawn.append(image)
+        if ready is not None:
+            ready()
         before = list(bundle.cast)
         by_id = {character.id: index for index, character in enumerate(before)}
         for character in coming:

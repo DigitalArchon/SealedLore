@@ -60,6 +60,8 @@ if TYPE_CHECKING:
 
 TEXT_FLUSH_MS = 150
 THINKING_EVERY_MS = 1000
+# How often it is looked at whether the desktop still waits for something.
+WAITED_MS = 500
 THUMB_WIDTH = 480
 _PICTURE_TYPES = {
     ".jpg": "image/jpeg",
@@ -683,12 +685,18 @@ class _PhoneService(QObject):
         self._thinking = QTimer(self)
         self._thinking.setSingleShot(True)
         self._thinking.setInterval(THINKING_EVERY_MS)
+        # The desktop was waiting for something when a state went out: looked
+        # at until it isn't, and said then (`say_when_free`).
+        self._waited = QTimer(self)
+        self._waited.setInterval(WAITED_MS)
+        self._waited.timeout.connect(self._free_yet)
         # Called with each claim, for the desktop to ask the author; a test
         # may answer instead.
         self.on_claim = window._phone_claim
 
     def close(self) -> None:
         self._flush.stop()
+        self._waited.stop()
         self.pairing.close()
         self.server.close()
         self.deleteLater()
@@ -698,6 +706,19 @@ class _PhoneService(QObject):
 
     def publish_state(self) -> None:
         self.publish("state", self.api.state_payload(), content=False)
+
+    def say_when_free(self) -> None:
+        """A state has just said the desktop is waiting: the phones are told
+        once it isn't. Nothing else says so (a file being read in, a dialog
+        closed, change nothing of the story), and a page told it in between,
+        by a passage that ended meanwhile, kept Send off."""
+        if not self._waited.isActive():
+            self._waited.start()
+
+    def _free_yet(self) -> None:
+        if not _window_waiting():
+            self._waited.stop()
+            self.publish_state()
 
     # --- the view ------------------------------------------------------------------
 
@@ -953,11 +974,14 @@ class _Backend:
     def state(self) -> dict:
         window = self.window
         span = window.session.open_span if window.session is not None else None
+        waiting = _window_waiting()
+        if waiting:
+            self.service.say_when_free()
         return {
             "busy": window._busy,
             "background": window._background,
             "queued": window._queued is not None,
-            "desktop_waiting": _window_waiting(),
+            "desktop_waiting": waiting,
             "private": window._phone_private_tag(),
             # Which private scene is open, if one is: the page lets go of
             # what it holds of a scene (its model's suggestions, a turn that

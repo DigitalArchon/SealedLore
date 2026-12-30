@@ -65,6 +65,11 @@ class NestedLorebook(LorebookError):
     its own words."""
 
 
+class OversizeLorebook(LorebookError):
+    """JSON holding too much to be read (`TooManyItems`): a card reader says
+    so in its own words."""
+
+
 class UnconvertibleLorebook(LorebookError):
     """Another app's lorebook that SillyTavern's import can't convert either
     (its converter stops on it), in plain words."""
@@ -1469,7 +1474,7 @@ def json_of(data: bytes, name: str) -> Any:
             f"{name} holds a whole number of thousands of digits, so it can't be read."
         ) from exc
     except TooManyItems as exc:
-        raise LorebookError(
+        raise OversizeLorebook(
             f"{name} holds far more lists, objects or values than any lorebook."
         ) from exc
     except json.JSONDecodeError as exc:

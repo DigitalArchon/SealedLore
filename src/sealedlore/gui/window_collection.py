@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import io
 import re
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from PySide6.QtCore import QFile, Qt, QTimer
@@ -63,7 +63,13 @@ from sealedlore.gui.image_codec import encoded
 from sealedlore.gui.picture_choose import choose_character, given_words
 from sealedlore.gui.picture_labels import edit_labels
 from sealedlore.gui.plain_text import literal, short
-from sealedlore.gui.ref_images import PICTURE_FILTER, clean_incoming, image_of, store_reference
+from sealedlore.gui.ref_images import (
+    PICTURE_FILTER,
+    clean_card,
+    clean_incoming,
+    image_of,
+    store_reference,
+)
 from sealedlore.gui.window_saves import CHARACTERS
 from sealedlore.ids import new_id
 from sealedlore.models.character import Character
@@ -97,7 +103,6 @@ from sealedlore.storage.tavern_cards import (
     card_charx,
     card_data,
     expression_refs,
-    expressions_from_zip,
     read_card,
     tavern_from_file,
 )
@@ -106,7 +111,6 @@ from sealedlore.storage.tavern_lore import (
     UnconvertibleLorebook,
     book_from_world,
     entries_of,
-    open_lorebook,
     world_bytes,
 )
 from sealedlore.storage.video_meta import (
@@ -188,6 +192,9 @@ class CollectionWindow:
         # Opened the first time it is needed (`_collection_session`); why
         # their folder couldn't be read, when it couldn't.
         self._collection: StorySession | None = None
+        # A backup is being put back: its files are here, its characters not
+        # yet (`_forget_card_files`).
+        self._restoring = False
         self._collection_problem = ""
         # Files no card has any more, for the save that says so to remove.
         self._card_files_gone: set[str] = set()
@@ -458,24 +465,35 @@ class CollectionWindow:
         self._flush_collection()
         log_problem = ""
         try:
-            with open_backup(path, data) as backup:
+            with ExitStack() as opened:
+                backup = user_files.read_in(
+                    path,
+                    lambda: opened.enter_context(open_backup(path, data)),
+                    parent=self._dialog_parent(),
+                )
                 here = {character.id for character in session.cast}
                 again = [c.name for c in backup.characters if c.id in here]
                 replace = self._ask_replace_kept(again) if again else False
                 if replace is None:
                     return
                 words = f"Reading {short(path.name)}…"
-                with _waiting(), user_files.Waiting(words, self._dialog_parent()) as waiting:
-                    # Each file read and cleaned off the window's thread, and
-                    # written here: a Cancel puts back nothing at all.
-                    done = restore(
-                        backup,
-                        session.bundle,
-                        session.pictures,
-                        replace=replace,
-                        clean=self._clean_picture,
-                        apart=lambda work: waiting.run(lambda _cancel: work()),
-                    )
+                self._restoring = True
+                try:
+                    with user_files.Waiting(words, self._dialog_parent()) as waiting:
+                        # Each file read and cleaned off the window's thread,
+                        # and written here: a Cancel puts back nothing at all.
+                        done = restore(
+                            backup,
+                            session.bundle,
+                            session.pictures,
+                            replace=replace,
+                            clean=self._clean_picture,
+                            apart=lambda work: waiting.run(lambda _cancel: work()),
+                            ready=waiting.last_call,
+                        )
+                finally:
+                    self._restoring = False
+                with _waiting():
                     # Kept before anything else is brought over: whatever
                     # went wrong with the log left them in memory alone,
                     # gone with the window.
@@ -810,7 +828,7 @@ class CollectionWindow:
         picture still landing was never one of them. Run after every save, so
         a picture added and taken off between two of them is seen too."""
         session = self._collection
-        if session is None or self._collection_problem:
+        if session is None or self._collection_problem or self._restoring:
             return
         now = {ref.file for card in session.cast for ref in card.reference_images}
         seen = getattr(self, "_collection_pictures_seen", None)
@@ -825,7 +843,12 @@ class CollectionWindow:
         """The files taken off a card or replaced, and those of a card
         deleted, removed now that what is on the disk no longer names them:
         with the first save that works, if the one made then didn't (one that
-        failed left a card on the disk with its pictures gone)."""
+        failed left a card on the disk with its pictures gone). Not while a
+        backup is being put back, which may be about to name one of them: a
+        save tried again in the middle of it took a portrait the restore had
+        just found here."""
+        if self._restoring:
+            return
         gone, self._card_files_gone = self._card_files_gone, set()
         used = {
             file
@@ -872,7 +895,8 @@ class CollectionWindow:
         # Why a picture of the card's was left out or made smaller, in the
         # cleaner's own words: storage knows only that it wasn't kept, and
         # called one of too many pixels "a format SealedLore doesn't keep".
-        said: list[str] = []
+        # (Off the window's thread where it was read, most of it: `clean_card`.)
+        said = list(card.cleaned)
         character, notes = collection.kept_from_card(
             card,
             session.pictures,
@@ -914,11 +938,11 @@ class CollectionWindow:
                     continue
                 try:
                     card = waiting.run(
-                        lambda _cancel, path=path, data=data: read_card(path, data),
+                        lambda _cancel, path=path, data=data: clean_card(read_card(path, data)),
                         f"Reading {short(path.name)}…",
                     )
                 except user_files.Cancelled:
-                    if not added:
+                    if not added and not notes:
                         return
                     notes.append("Cancel was pressed: the rest weren't read.")
                     break
@@ -1104,6 +1128,7 @@ class CollectionWindow:
         try:
             with user_files.Waiting("Deleting…", self._dialog_parent()) as waiting:
                 trashed = [self._to_trash(card, waiting) for card in cards]
+                waiting.last_call()
         except user_files.Cancelled:
             self.statusBar().showMessage("Nobody was deleted.", 6000)
             return
@@ -1147,12 +1172,9 @@ class CollectionWindow:
         # once, each card written by a Python of its own. One progress dialog
         # for all of it (gui/user_files.py).
         try:
-            with (
-                _waiting(),
-                user_files.Folder(
-                    folder, parent=self._dialog_parent(), here=write_bytes_atomic
-                ) as out,
-            ):
+            with user_files.Folder(
+                folder, parent=self._dialog_parent(), here=write_bytes_atomic
+            ) as out:
                 for card in cards:
                     version = collection.info(card).version
                     stem = _safe(f"{card.name} - {version}" if version else card.name)
@@ -1399,7 +1421,7 @@ class CollectionWindow:
             book = None
             problem = f"{path.name} has no lorebook."
             try:
-                read = open_lorebook(path, data)
+                read = self._open_lorebook(path, data)
                 book, lost = read.book, read.notes()
             except LorebookError as exc:
                 if isinstance(exc, UnconvertibleLorebook):
@@ -1754,6 +1776,7 @@ class CollectionWindow:
             self._card_files_gone.add(asset.file)
         self._files_changed(card, min(row, len(card.tavern.assets) - 1))
 
+    @user_files.stops_on_cancel
     def _collection_expressions(self, card_id: str) -> None:
         card = self._kept_card(card_id)
         if card is None:
@@ -1771,7 +1794,7 @@ class CollectionWindow:
         if not ok:
             return
         try:
-            expressions, notes = expressions_from_zip(Path(chosen), data)
+            expressions, notes = self._read_expressions(Path(chosen), data)
         except CardError as exc:
             self._warn_plain("Could not read the expression pictures", str(exc))
             return

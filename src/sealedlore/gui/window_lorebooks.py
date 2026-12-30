@@ -61,7 +61,6 @@ from sealedlore.storage.tavern_lore import (
     ReadLorebook,
     book_from_lore,
     new_book,
-    open_lorebook,
 )
 
 SAVE_DELAY_MS = 400
@@ -272,7 +271,7 @@ class LorebooksWindow:
         problem = f"{path.name} has no lorebook in it."
         if path.suffix.lower() in LOREBOOK_SUFFIXES:
             try:
-                return open_lorebook(path, data)
+                return self._open_lorebook(path, data)
             except LorebookError as exc:
                 problem = str(exc)
         card = self._read_card(path, quietly=True, data=data)

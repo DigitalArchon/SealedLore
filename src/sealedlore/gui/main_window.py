@@ -256,6 +256,7 @@ from sealedlore.storage.repository import (
 )
 from sealedlore.storage.repository import delete_story as remove_story
 from sealedlore.storage.scenario import (
+    SCENARIO_FORMAT,
     SCENARIO_SUFFIX,
     ScenarioError,
     bundle_from_scenario,
@@ -332,8 +333,9 @@ def _what_it_is(path: Path, raw: bytes | None) -> str:
         return "lorebook"
     if suffix in (".png", ".charx"):
         return "card"
-    if kind in (ARCHIVE_FORMAT, PROMPT_SET_FORMAT):
-        return "backup" if kind == ARCHIVE_FORMAT else "prompts"
+    ours = {ARCHIVE_FORMAT: "backup", PROMPT_SET_FORMAT: "prompts", SCENARIO_FORMAT: "scenario"}
+    if kind in ours:
+        return ours[kind]
     return tavern_kind(path, raw) or "scenario"
 
 
