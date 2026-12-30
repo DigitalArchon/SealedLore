@@ -10,14 +10,19 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QInputDialog  # noqa: E402
+from PySide6.QtWidgets import QDialog, QInputDialog  # noqa: E402
 
-from sealedlore.gui import window_saves  # noqa: E402
+from sealedlore.gui import window_images, window_saves  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
+from sealedlore.models.character import Character  # noqa: E402
+from sealedlore.models.config import MediaEndpoint  # noqa: E402
 from sealedlore.models.image import GeneratedImage  # noqa: E402
 from sealedlore.models.video import GeneratedVideo  # noqa: E402
 from sealedlore.storage.paths import story_dir  # noqa: E402
 from sealedlore.storage.picture_store import DiskPictures  # noqa: E402
+from sealedlore.storage.repository import load_config  # noqa: E402
+from tests.test_chat_gui import listing, make_chat, wait_for  # noqa: E402
+from tests.test_chat_gui import window as chats  # noqa: E402, F401 - a fixture
 from tests.test_images import PNG  # noqa: E402
 from tests.test_review_3_6_kinds_fixfiles import CUT_OFF  # noqa: E402
 from tests.test_review_3_6_storage_gui import app, disk_, farm  # noqa: E402, F401 - fixtures
@@ -179,3 +184,49 @@ def test_your_characters_with_null_for_their_list_say_which_file(app, tmp_path, 
         assert warned and (folder / "cast.json").read_bytes() == b"null"
     finally:
         window.close()
+
+
+# --- a memory-only chat teaches the settings nothing -------------------------------------
+
+
+@pytest.mark.parametrize("keep", ["memory", "disk"])
+def test_a_portrait_model_picked_in_a_memory_only_chat_is_never_written(
+    app,  # noqa: F811
+    chats,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    keep,
+):
+    """Draw pictures for the cards… in a chat kept in memory only, another
+    model picked there: config.json was rewritten with it at that moment,
+    though such a chat leaves nothing on this computer. The pick holds for
+    that drawing and no longer. (On disk, a guard: it is kept as before.)"""
+    chats.config.image_endpoint = MediaEndpoint(
+        base_url="https://pictures.example/v1", api_key="k-img"
+    )
+    chats._save_config()
+    make_chat(chats, monkeypatch, model="z-ai/glm-5.3", keep=keep)
+    session = chats.session
+    assert session.memory_only is (keep == "memory")
+    session.cast.append(Character(name="Marcus Hale", full_description="Tall, in a grey coat."))
+    was, before = chats.config.portrait_model, listing(tmp_path)
+
+    class Portraits(window_images.PortraitsDialog):
+        def exec(self):
+            wait_for(app, lambda: not self.writing())  # its prompts, by the mock
+            return QDialog.Accepted
+
+        def chosen_model(self):
+            return "another/portrait-model"
+
+        def requests(self):
+            return []
+
+    monkeypatch.setattr(window_images, "PortraitsDialog", Portraits)
+    chats.draw_card_pictures()
+
+    if keep == "memory":
+        assert listing(tmp_path) == before, "a memory-only chat wrote to disk"
+        assert chats.config.portrait_model == was, "nor kept for a later save to write"
+    else:
+        assert load_config(tmp_path).portrait_model == "another/portrait-model"

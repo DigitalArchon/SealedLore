@@ -549,7 +549,10 @@ class ImagesWindow:
         self._drain_side_costs(session)
         if not accepted:
             return False
-        if chosen != self.config.portrait_model:
+        # The model picked sticks, but not from a chat kept in memory only,
+        # which teaches the settings nothing: it wrote config.json there and
+        # then. The requests name it, so that drawing still uses it.
+        if chosen != self.config.portrait_model and not session.memory_only:
             self.config.portrait_model = chosen
             self._save_config()
         self._start_card_pictures(requests, session)
