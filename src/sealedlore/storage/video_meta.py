@@ -50,15 +50,16 @@ pictures and the sound can't be told from them for certain (tables that can
 be read two ways, sound that players size two ways with something past the
 smaller, a movie in fragments with something among them that no track plays),
 or whose pictures hold notes that aren't looked for (a DV tape's say when they
-were taken) or can't be followed (`storage.video_pictures`), is `TracksKept`:
-everything else could be blanked, and the error carries the clip so, for a
-caller that keeps it either way to keep that and say so. Never is a video
-given back as clean that still has one of those.
+were taken) or can't be followed (`storage.video_pictures`), is `TracksKept`,
+and so is a copy-protected song or film that names who bought it, which plays
+only with that name in it (`_names_its_buyer`): everything else could be
+blanked, and the error carries the clip so, for a caller that keeps it either
+way to keep that and say so. Never is a video given back as clean that still
+has one of those.
 
 What stays, in a clip called clean: a codec's own setup and a sample group's
-description, whatever they hold, and what a copy-protected song needs to play,
-the buyer's name in it; the names other encoders than ffmpeg's, x264 and x265
-write into a stream (libfaac's), and any message beside H.264's or H.265's
+description, whatever they hold; the names other encoders than ffmpeg's, x264
+and x265 write into a stream (libfaac's), and any message beside H.264's or H.265's
 pictures but those two encoders' and an AVCHD camera's; in a picture that is a
 file of its own, an ICC profile, and whatever stands in its coded data (as what
 is written after a JPEG with no end marker does: a decoder takes it for more of
@@ -431,6 +432,29 @@ def _blank_notes(out: bytearray, start: int, stop: int) -> None:
         return
 
 
+def _names_its_buyer(out: bytearray, found: list[Track]) -> bool:
+    """Whether a track is locked as iTunes locked its songs (until 2009) and
+    films, and Apple Music its downloads, with who bought it, by name or
+    account, in the lock (`sinf`, `schi`). The name is part of what the key
+    to it is worked out from: blanked, it would never play again. A lock of
+    the common kind names nobody."""
+    for track in found:
+        try:
+            for entry in entries(out, track.table):
+                pictures = track.handler in (b"vide", b"auxv") or (
+                    track.handler != b"soun" and is_pictures(entry.kind)
+                )
+                own = boxes(out, entry_children(out, entry, pictures), entry.stop)
+                for kind, _box, payload, stop in own:
+                    lock = child(out, payload, stop, b"schi") if kind == b"sinf" else None
+                    for part, _at, first, last in boxes(out, *lock) if lock else ():
+                        if part in (b"name", b"user") and any(out[first:last]):
+                            return True
+        except MetadataError:
+            continue  # nothing to read there: some old codecs' have something else
+    return False
+
+
 def _walk(out: bytearray, start: int, end: int, parent: bytes, named: bool) -> None:
     """Every box inside [start, end) (a `parent` box's), containers walked
     into, in the order they stand in the file. Neither by recursing (a 24 KB
@@ -752,12 +776,17 @@ class TracksKept(MetadataError):
     """A clip in which what is neither pictures nor sound couldn't be told
     from them for certain (why, in its words): its other tracks, a copy of its
     movie header, or something no track names; or whose pictures hold notes
-    that aren't looked for (`storage.video_pictures`). Everything else of its hidden
+    that aren't looked for (`storage.video_pictures`); or a copy-protected one
+    that needs its buyer's name to play. Everything else of its hidden
     data was blanked: `cleaned` is the clip so, those as they came. For a
-    caller that keeps the clip either way, which keeps that and says so."""
+    caller that keeps the clip either way, which keeps that and says so.
+    `why`: what couldn't be told, or None where nothing but the buyer's name
+    (`bought`) stayed."""
 
-    def __init__(self, why: str, cleaned: bytes) -> None:
-        super().__init__(why)
+    def __init__(self, why: str | None, cleaned: bytes, *, bought: bool = False) -> None:
+        super().__init__(why or "it is copy-protected, and names who bought it")
+        self.why = why
+        self.bought = bought
         self.cleaned = cleaned
 
 
@@ -797,7 +826,8 @@ def _boxes_end(data: bytes) -> int:
 def strip_video_metadata(data: bytes) -> bytes:
     """The same video with its metadata blanked (see the module docstring).
     `TracksKept` when all of it was but what stands among its pictures and
-    sound, which couldn't be told from them for certain."""
+    sound, which couldn't be told from them for certain, or what it needs to
+    play."""
     if not is_mp4(data):
         raise MetadataError("it isn't an MP4 video")
     end = _boxes_end(data)
@@ -839,7 +869,7 @@ def strip_video_metadata(data: bytes) -> bytes:
         raise MetadataError(
             "its pictures or sound are kept in a part of the file that has to be blanked"
         )
-    kept = kept or within
-    if kept is not None:
-        raise TracksKept(kept, bytes(out))
+    kept, bought = kept or within, _names_its_buyer(out, found)
+    if kept is not None or bought:
+        raise TracksKept(kept, bytes(out), bought=bought)
     return bytes(out)

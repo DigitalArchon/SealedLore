@@ -152,6 +152,12 @@ VIDEO_TRACKS_KEPT = (
     "(subtitles, a timecode, a camera's or phone's location data, a tape's dates): that "
     "couldn't be blanked ({why}), and goes with the card wherever the card goes."
 )
+# And of a copy-protected song or film, whose lock is opened by the buyer's
+# name in it: the rest of its hidden data is gone.
+VIDEO_BUYER_KEPT = (
+    "added with the name or account of who bought it still in it. It is copy-protected, and "
+    "wouldn't play without. That goes with the card wherever the card goes."
+)
 # Why a picture for a card's files isn't kept when the cleaner left it out
 # (`_clean_picture`): which of the two, the cleaner alone knows.
 LEFT_OUT_BY_CLEANER = (
@@ -1680,8 +1686,10 @@ class CollectionWindow:
                 # All of its hidden data but those tracks is gone: kept so,
                 # and said (kept as it came, where and when it was shot
                 # stayed too, for one track that couldn't be followed).
-                if said is not None:
-                    said.append(VIDEO_TRACKS_KEPT.format(why=exc))
+                if said is not None and exc.why is not None:
+                    said.append(VIDEO_TRACKS_KEPT.format(why=exc.why))
+                if said is not None and exc.bought:
+                    said.append(VIDEO_BUYER_KEPT)
                 return exc.cleaned, ext
             except MetadataError as exc:
                 if said is not None:

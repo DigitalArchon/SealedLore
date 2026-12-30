@@ -3825,7 +3825,8 @@ pictures, whatever each frame of a motion JPEG or a PNG sequence holds besides
 the picture (its photo data, comments, a signature of where it came from; but
 not which way up it goes), a QuickTime alias to the file a clip was made from,
 and the buyer's name in a song from iTunes. (An encoder's name or version stays
-where players need it to read the pictures rightly.)
+where players need it to read the pictures rightly, and the buyer's name in a
+copy-protected song: see below.)
 It shows as its first frame: click to play it in place, with sound and a
 position bar. Its ⋯ menu opens it in your default player, saves it, shows its
 prompt, makes the next video from its last frame, or uses that frame as a
@@ -3842,7 +3843,10 @@ something among them that nothing plays, or with tables that can be read more
 than one way) has everything else removed, and the app says that this stayed. So
 it does for a DV tape's clip, which says in every frame when it was recorded,
 for a GoPro's CineForm, and for one whose frames are each a JPEG 2000, a TIFF, a
-GIF or the like. A 360° clip whose view is described in the old way plays flat
+GIF or the like. A copy-protected song or film (iTunes' songs from before 2009,
+its films, an Apple Music download) keeps the name or account of who bought it,
+and the app says so: its key is worked out from that name, so it wouldn't play
+without it. A 360° clip whose view is described in the old way plays flat
 afterwards, since that description is hidden data too.
 
 The default is Seedance 2.5 at 480p for 5 seconds with sound, on NanoGPT

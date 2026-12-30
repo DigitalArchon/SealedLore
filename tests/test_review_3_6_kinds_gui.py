@@ -856,3 +856,20 @@ def test_a_clip_added_to_a_card_whose_tracks_cant_be_followed_loses_the_rest(  #
     assert where in video and where not in kept[0]
     [words] = said
     assert "neither pictures nor sound" in words and "added as it came" not in words
+
+
+def test_a_song_that_needs_its_buyers_name_is_added_and_the_files_tab_says_so(
+    app,  # noqa: F811
+    kept_window,  # noqa: F811
+    tmp_path,
+):
+    """Its lock is opened by the name in it, so it stays: said by itself, not
+    as something among its pictures that couldn't be told apart."""
+    from sealedlore.gui.window_collection import VIDEO_BUYER_KEPT
+    from tests.test_review_3_6_video_notes import _box, _locked
+
+    song = _locked(_box(b"name", b"Jane Example Buyer"))
+    said: list[str] = []
+    kept, ext = kept_window._card_file_from(tmp_path / "song.m4p", song, said)
+    assert (ext, len(kept)) == ("m4p", len(song)) and b"Buyer" in kept
+    assert said == [VIDEO_BUYER_KEPT]

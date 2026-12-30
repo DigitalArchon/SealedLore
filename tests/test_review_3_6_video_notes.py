@@ -218,6 +218,43 @@ def test_who_bought_a_song_from_itunes_goes():
     assert b"Buyer" not in stripped and setup in stripped and TONE in stripped
 
 
+def _locked(*held: bytes, kind: bytes = b"drms", sound: bool = True) -> bytes:
+    """A song, or a film, locked with what is `held` in its lock."""
+    lock = _box(
+        b"sinf",
+        _box(b"frma", b"mp4a") + _full(b"schm", b"itun" + bytes(4)) + _box(b"schi", b"".join(held)),
+    )
+    entry = _box(kind, _sound()[8:] + _box(b"esds", b"\x05" * 9) + lock) if sound else None
+    track = (
+        _track(1, b"soun", entry, _table([(AT, len(TONE))]))
+        if entry
+        else _track(1, b"vide", _drawn(kind, lock), _table([(AT, len(TONE))]))
+    )
+    return _movie(TONE, track + SHOT_AT)
+
+
+@pytest.mark.parametrize("sound", [True, False], ids=["a song", "a film"])
+def test_a_copy_protected_song_keeps_its_buyers_name_and_says_so(sound):
+    """iTunes' lock is opened with a key worked out from the name in it: it
+    was called clean, and nothing said that the name had stayed."""
+    kind = b"drms" if sound else b"drmi"
+    name, account = _box(b"name", b"Jane Example Buyer"), _box(b"user", b"\x01\x02\x03\x04")
+    for held in ([name, account], [name], [account]):
+        song = _locked(_box(b"key ", bytes(4)), *held, kind=kind, sound=sound)
+        with pytest.raises(TracksKept, match="copy-protected.*who bought it") as refused:
+            strip_video_metadata(song)
+        assert (refused.value.why, refused.value.bought) == (None, True)
+        kept = refused.value.cleaned
+        assert all(box in kept for box in held) and TONE in kept and len(kept) == len(song)
+        assert SHOT_AT not in kept  # everything else is gone all the same
+        with pytest.raises(TracksKept) as again:
+            strip_video_metadata(kept)
+        assert again.value.cleaned == kept
+    # One that names nobody, or a lock of the common kind, is clean.
+    for held in ([_box(b"name", bytes(32)), _box(b"user", bytes(4))], [_full(b"tenc", bytes(20))]):
+        assert TONE in strip_video_metadata(_locked(*held, kind=kind, sound=sound))
+
+
 # --- tables, once more -------------------------------------------------------------------------
 
 
