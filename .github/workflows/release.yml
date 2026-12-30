@@ -41,6 +41,9 @@ jobs:
       contents: read
     outputs:
       appimage: ${{ steps.build.outputs.appimage }}
+      # What it built, by its checksum: a job's outputs are its own, where the
+      # artifact below is the whole run's (the release job's check).
+      sha256: ${{ steps.build.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,6 +94,8 @@ jobs:
           packaging/appimage/build.sh
           appimage="$(cd dist && ls SealedLore-*-x86_64.AppImage)"
           echo "appimage=$appimage" >> "$GITHUB_OUTPUT"
+          sha256="$(sha256sum "dist/$appimage" | cut -d' ' -f1)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           {
             echo "### $appimage"
             echo
@@ -143,6 +148,25 @@ jobs:
             exit 1
           fi
           (cd dist && sha256sum -c "$APPIMAGE.sha256")
+
+      # An artifact belongs to the whole run, not to the job that uploaded it,
+      # and the tests' jobs run in this one with whatever PyPI gives them that
+      # day: any of them could put another file under the artifact's name once
+      # the build job has. The checksum beside the file came the same way. So
+      # the file is held to what the build job itself said it built (a job's
+      # output, which no other job can write), before anything is attested.
+      - name: The file is the one the build job built
+        env:
+          APPIMAGE: ${{ needs.build.outputs.appimage }}
+          BUILT: ${{ needs.build.outputs.sha256 }}
+        run: |
+          got="$(sha256sum "dist/$APPIMAGE" | cut -d' ' -f1)"
+          if [ -z "$BUILT" ] || [ "$got" != "$BUILT" ]; then
+            echo "dist/$APPIMAGE (sha256 $got) isn't the file the build job built" \
+              "(sha256 ${BUILT:-not given}): the artifact changed after the build, so" \
+              "nothing is attested or released" >&2
+            exit 1
+          fi
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

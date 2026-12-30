@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import base64
 import builtins
+import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import struct
@@ -682,3 +684,85 @@ def test_the_command_line_s_scenario_import_leaves_out_a_picture_it_can_t_clean(
     whole = bundle_from_scenario(read_scenario(file))
     assert set(LEFT_OUT[:4]) <= set(whole.pending_files) and whole.notices == []
     assert whole.story.background_image == "images/background.bmp"
+
+
+# --- the release's workflow ----------------------------------------------------------------------
+
+RELEASE = REPO / ".github" / "workflows" / "release.yml"
+
+
+def _jobs() -> tuple[str, str]:
+    """release.yml's build job (with what is above it) and its release job."""
+    build, release = RELEASE.read_text(encoding="utf-8").split("\n  release:\n")
+    return build, release
+
+
+def _step_script(job: str, name: str) -> str:
+    """The shell a step of the workflow runs, as written."""
+    step = job[job.index(f"      - name: {name}\n") :]
+    lines = []
+    for line in step.split("        run: |\n", 1)[1].splitlines():
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        lines.append(line[10:])
+    return "\n".join(lines)
+
+
+CHECK = "The file is the one the build job built"
+
+
+def test_the_release_attests_only_the_file_the_build_job_built():
+    """Artifacts belong to a whole run, and the tests' jobs run in it with
+    whatever PyPI gives that day: one of them could put another file under
+    the artifact's name after the build, and the release job attested and
+    attached whatever it downloaded, held only to a checksum that came in
+    the same artifact."""
+    build, release = _jobs()
+    # The build job says what it built, from the file itself, as a job output.
+    assert "      sha256: ${{ steps.build.outputs.sha256 }}\n" in build
+    built = build.index("packaging/appimage/build.sh\n")
+    summed = build.index('sha256="$(sha256sum "dist/$appimage" | cut -d\' \' -f1)"')
+    told = build.index('echo "sha256=$sha256" >> "$GITHUB_OUTPUT"')
+    assert built < summed < told < build.index("actions/upload-artifact@")
+    # The release job holds what it downloaded to that before it attests.
+    downloaded = release.index("actions/download-artifact@")
+    checked = release.index(f"      - name: {CHECK}\n")
+    attested = release.index("actions/attest@")
+    assert downloaded < checked < attested < release.index("gh release create")
+    step = release[checked:attested]
+    assert "          BUILT: ${{ needs.build.outputs.sha256 }}\n" in step
+    assert "          APPIMAGE: ${{ needs.build.outputs.appimage }}\n" in step
+    # A guard: every action is still pinned by its commit.
+    for used in re.findall(r"uses: (\S+)", build + release):
+        assert used.startswith("./") or re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", used), used
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the workflow's shell is the Linux runner's")
+def test_the_release_s_check_stops_at_a_file_the_build_job_didn_t_build(tmp_path: Path):
+    """The step itself, run as the workflow has it."""
+    script = _step_script(_jobs()[1], CHECK)
+    name = "SealedLore-9.9.9-x86_64.AppImage"
+    (tmp_path / "dist").mkdir()
+    file = tmp_path / "dist" / name
+    file.write_bytes(b"what the build job built")
+    built = hashlib.sha256(file.read_bytes()).hexdigest()
+
+    def run(told: str) -> subprocess.CompletedProcess:
+        env = {"PATH": os.environ["PATH"], "APPIMAGE": name, "BUILT": told}
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    assert run(built).returncode == 0
+    file.write_bytes(b"put there by another job of the run")
+    swapped = run(built)
+    assert swapped.returncode == 1
+    assert "isn't the file the build job built" in swapped.stderr and built in swapped.stderr
+    assert "nothing is attested or released" in swapped.stderr
+    # No sum from the build job at all is no release either.
+    assert run("").returncode == 1
