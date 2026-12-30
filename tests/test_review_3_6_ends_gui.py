@@ -161,8 +161,7 @@ def show(self):
     QTimer.singleShot(100, self, self.close)
 
 main_window.MainWindow.closeEvent, main_window.MainWindow.show = close_event, show
-code = app.main(["sealedlore-gui", "--mock", "--data-dir", sys.argv[1]])
-print("ended", code, flush=True)
+raise SystemExit(app.main(["sealedlore-gui", "--mock", "--data-dir", sys.argv[1]]))
 """
 
 
@@ -178,7 +177,8 @@ def test_the_app_ends_with_its_window_whatever_comes_after(tmp_path):
         timeout=60,
         check=False,
     )
-    assert b"ended 0" in done.stdout, done.stderr.decode(errors="replace")[-2000:]
+    # (By itself, or by `app._leave` where a thread was still at work.)
+    assert done.returncode == 0, done.stderr.decode(errors="replace")[-2000:]
     assert b"kept" in done.stdout
 
 

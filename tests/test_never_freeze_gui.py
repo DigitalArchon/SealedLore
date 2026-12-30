@@ -73,10 +73,18 @@ def test_the_app_ends_with_a_jobs_thread_still_running(tmp_path):
     assert "exit handlers ran" in printed
 
 
-def test_with_nothing_left_behind_the_app_ends_as_it_always_has():
-    from sealedlore.gui import app as gui_app
+def test_with_nothing_left_behind_the_app_ends_as_it_always_has(tmp_path):
+    # In a Python of its own: with a thread of another test's still alive,
+    # this one would end with it.
+    printed = _run_python(
+        """
+        from sealedlore.gui import app as gui_app
 
-    assert gui_app._leave(3) == 3
+        print("left with", gui_app._leave(3), flush=True)
+        """,
+        env={"HOME": str(tmp_path)},
+    )
+    assert "left with 3" in printed
 
 
 # --- a Stop or a Close gives the window back in seconds -----------------------------------
