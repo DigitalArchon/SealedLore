@@ -16,11 +16,15 @@ from pathlib import Path
 
 import pytest
 
+from sealedlore.engine.session import StorySession
+from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.character import Character
+from sealedlore.models.config import Config
 from sealedlore.models.embedding import EmbeddingCacheEntry
 from sealedlore.models.image import GeneratedImage, ImageRef
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.video import GeneratedVideo
+from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import collection, collection_backup, folder_lock, tavern_cards
 from sealedlore.storage import template_pictures as kept_pictures
 from sealedlore.storage.library import story_listings
@@ -491,3 +495,120 @@ def test_pictures_kept_for_a_template_read_as_nothing_kept_where_they_cant_be_re
     assert added == len(written) == len(john.reference_images) == read.count
     no_rows = ("a card that is", "sheet rows a number", "cards a list")
     assert john.sheet_looks == ([] if shape.startswith(no_rows) else ["coat"])
+
+
+# --- 3: a backup of Your characters put back, then a picture drawn ------------------------
+
+
+def _characters(root: Path) -> StorySession:
+    """Your characters in `root`, as the window keeps them."""
+    session = StorySession(
+        collection.load_collection(root),
+        Config(),
+        MockChatProvider(["x"]),
+        root=root,
+        estimator=TokenEstimator(counter=fallback_counter),
+        learn_corrections=False,
+    )
+    session._save_config = lambda: None
+    return session
+
+
+def _drawn(session: StorySession, card: Character, number: int) -> list[str]:
+    """A portrait drawn for `card` lands, as the window files one."""
+    session.pictures.write(f"images/drawn{number}.png", PNG + bytes([number]))
+    session.pictures.add_images(
+        [
+            GeneratedImage(
+                id=f"img{number}",
+                file=f"images/drawn{number}.png",
+                prompt=f"portrait {number}",
+                model="m",
+                size="1k",
+                card_id=card.id,
+                card_first=True,
+            )
+        ]
+    )
+    names = session.take_card_pictures()
+    session.save()
+    return names
+
+
+def _on_cards(session: StorySession) -> dict[str, list[str]]:
+    return {c.name: [ref.drawn_as or "file" for ref in c.reference_images] for c in session.cast}
+
+
+def _backed_up(tmp_path: Path) -> Path:
+    """Marcus with two drawn portraits and Jane with one, in a backup."""
+    old = _characters(tmp_path / "old")
+    marcus, jane = collection.kept("Marcus Hale"), collection.kept("Jane Moss")
+    old.bundle.cast += [marcus, jane]
+    old.save()
+    _drawn(old, marcus, 1), _drawn(old, marcus, 2), _drawn(old, jane, 3)
+    assert _on_cards(old) == {"Marcus Hale": ["img2", "img1"], "Jane Moss": ["img3"]}
+    path = tmp_path / "mine.sealedlore-characters.zip"
+    collection_backup.write_backup(path, old.cast, old.pictures, images=old.pictures.images())
+    old.close(wait_seconds=1)
+    return path
+
+
+def test_characters_put_back_elsewhere_get_no_drawn_picture_a_second_time(tmp_path):
+    """Which drawn pictures are on their cards already is kept with the
+    folder, and a backup doesn't carry it: put back on another computer,
+    the first picture drawn there put every drawn picture of every
+    character on its card again."""
+    path = _backed_up(tmp_path)
+    new = _characters(tmp_path / "new")
+    with collection_backup.open_backup(path) as backup:
+        collection_backup.restore(backup, new.bundle, new.pictures, replace=False)
+    new.save()
+    assert _on_cards(new) == {"Marcus Hale": ["img2", "img1"], "Jane Moss": ["img3"]}
+
+    jane = next(c for c in new.cast if c.name == "Jane Moss")
+    assert _drawn(new, jane, 9) == ["Jane Moss"]
+
+    assert _on_cards(new) == {"Marcus Hale": ["img2", "img1"], "Jane Moss": ["img9", "img3"]}
+    reopened = _characters(tmp_path / "new")
+    assert reopened.take_card_pictures() == [], "and it is saved with them"
+    new.close(wait_seconds=1)
+    reopened.close(wait_seconds=1)
+
+
+def test_a_backups_drawn_pictures_never_land_on_a_character_the_author_kept(tmp_path):
+    """Keep mine: the character here stays as the author has them, a
+    portrait taken off since included."""
+    path = _backed_up(tmp_path)
+    here = _characters(tmp_path / "here")
+    with collection_backup.open_backup(path) as backup:
+        marcus = next(c for c in backup.characters if c.name == "Marcus Hale").model_copy(deep=True)
+    marcus.reference_images.clear()  # theirs here, with no picture on the card
+    here.bundle.cast.append(marcus)
+    here.save()
+
+    with collection_backup.open_backup(path) as backup:
+        done = collection_backup.restore(backup, here.bundle, here.pictures, replace=False)
+    here.save()
+    assert done.kept == ["Marcus Hale"] and done.added == ["Jane Moss"]
+    jane = next(c for c in here.cast if c.name == "Jane Moss")
+    _drawn(here, jane, 9)
+
+    assert _on_cards(here) == {"Marcus Hale": [], "Jane Moss": ["img9", "img3"]}
+    here.close(wait_seconds=1)
+
+
+def test_a_backup_is_put_back_though_the_list_of_drawn_pictures_here_cant_be_read(tmp_path):
+    """A damaged images.json in Your characters' folder raised out of the
+    restore, after the characters were in memory and their files written."""
+    path = _backed_up(tmp_path)
+    here = _characters(tmp_path / "here")
+    here.save()
+    folder = story_dir(COLLECTION_ID, tmp_path / "here")
+    (folder / "images.json").write_bytes(CUT_OFF)
+    with collection_backup.open_backup(path) as backup:
+        done = collection_backup.restore(backup, here.bundle, here.pictures, replace=False)
+    assert sorted(done.added) == ["Jane Moss", "Marcus Hale"]
+    assert sorted(image.id for image in here.pictures.images()) == ["img1", "img2", "img3"]
+    assert (folder / "images.json.broken").read_bytes() == CUT_OFF
+    assert here.pictures.take_notices()
+    here.close(wait_seconds=1)

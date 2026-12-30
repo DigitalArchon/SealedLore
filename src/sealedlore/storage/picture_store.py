@@ -79,6 +79,12 @@ def file_name(relative: str) -> str:
     return PurePosixPath(relative).name
 
 
+# What `take_notices` has to give, by the story's folder: a session hands out a
+# new `DiskPictures` each time it is asked for its store, so what one had to do
+# is said by whichever is asked next. The window's thread only, as the records are.
+_NOTICES: dict[str, list[str]] = {}
+
+
 class DiskPictures:
     """A story's own folder (`storage.images`), and its API log."""
 
@@ -95,7 +101,6 @@ class DiskPictures:
         # What the disk had no room for (`keep`, `log_paid`), oldest first.
         # A job adds to its end; the window's thread takes from its front.
         self._waiting: list[Callable[[], object]] = []
-        self._notices: list[str] = []  # `take_notices`
 
     def read(self, relative: str) -> bytes | None:
         return read_story_file(self.story_id, relative, self.root)
@@ -190,15 +195,14 @@ class DiskPictures:
         else:
             begun = "a new list was begun"
             rest = f"The {what} it listed are"
-        self._notices.append(
+        _NOTICES.setdefault(str(path.parent), []).append(
             f"{unread.name}, the list of {what} made here, couldn't be read ({unread.why}). "
             f"It is kept as {aside.name}, and {begun}, so that what was just made is on "
             f"record. {rest} still in the images folder, but aren't shown any more."
         )
 
     def take_notices(self) -> list[str]:
-        said, self._notices = self._notices, []
-        return said
+        return _NOTICES.pop(str(story_dir(self.story_id, self.root)), [])
 
     def remove_image(self, image_id: str) -> None:
         remove_generated_image(self.story_id, image_id, self.root)

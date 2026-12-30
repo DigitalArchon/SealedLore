@@ -468,6 +468,9 @@ class CollectionWindow:
             + (f", {len(done.kept)} kept as you had them" if done.kept else "")
             + "."
         )
+        # A list of drawn pictures here that couldn't be read, set aside for
+        # the backup's to be recorded (`DiskPictures.take_notices`).
+        begun = session.pictures.take_notices()
         if done.missing:
             self._say_left_out(
                 PAGE_LABEL,
@@ -475,11 +478,12 @@ class CollectionWindow:
                 [
                     f"{done.missing} file{'s' if done.missing != 1 else ''} the backup names "
                     "weren't in it, or couldn't be cleaned of their hidden data, so they were "
-                    "left out."
+                    "left out.",
+                    *begun,
                 ],
             )
         else:
-            self.statusBar().showMessage(lead, 10000)
+            self.statusBar().showMessage(" ".join([lead, *begun]), 30000 if begun else 10000)
 
     def _ask_replace_kept(self, names: list[str]) -> bool | None:
         """Characters the backup has that are here already: keep yours (the

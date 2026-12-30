@@ -290,7 +290,8 @@ def restore(
 ) -> Restored:
     """`backup`'s characters into the collection `bundle`, their files into
     `store`: each one it doesn't have, under the same id; each it has, left
-    as it is, or with `replace` the backup's in its place. `clean`: what the
+    as it is, or with `replace` the backup's in its place. The pictures drawn
+    for them come back as records, counted as on their cards already. `clean`: what the
     window does to a picture whose hidden data can't be stripped (a
     re-encode); a picture nothing can clean isn't written, as no picture
     comes in with its hidden data. No file here is written over: a backup's
@@ -319,7 +320,12 @@ def restore(
                 replaced.append(bundle.cast[index])
                 bundle.cast[index] = character
                 done.replaced.append(character.name)
-        known = {image.id for image in store.images()}
+        try:
+            known = {image.id for image in store.images()}
+        except ValueError:
+            # The list of them here can't be read: `add_images` sets it
+            # aside and begins it again (`DiskPictures.take_notices`).
+            known = set()
         drawn = [image for image in backup.images if image.id not in known]
         for image in drawn:
             placed = files.put(image.file)
@@ -329,6 +335,17 @@ def restore(
                 image.file = placed
         if drawn:
             store.add_images(drawn)
+            # Each is on its card already, where its character came from, or
+            # was taken off it there: which drawn pictures have gone onto
+            # their cards is kept with the folder (`Story.card_pictures_taken`,
+            # by the picture's id), and a backup doesn't carry it. Put back
+            # into an empty folder, every one counted as not yet taken, and
+            # the next picture to land put each on its card a second time;
+            # with "Keep mine", onto a card the author had kept.
+            taken = set(bundle.story.card_pictures_taken)
+            bundle.story.card_pictures_taken += [
+                image.id for image in drawn if image.id not in taken
+            ]
     except OSError as exc:
         for file in files.written:
             store.remove(file)
