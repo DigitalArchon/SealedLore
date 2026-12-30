@@ -164,15 +164,25 @@ class Entry(NamedTuple):
     layout: int
 
 
+# A sample table's own boxes, but for its first (`stsd`).
+_TABLES = {b"stts", b"stsc", b"stsz", b"stz2", b"stco", b"co64"}
+
+
 def entries(data: _Bytes, table: tuple[int, int] | None) -> Iterator[Entry]:
     """The sample entries a track's sample table describes its samples with
-    (`stsd`): as many as it counts. MetadataError when they can't be read."""
+    (`stsd`): as many as it counts. MetadataError when they can't be read.
+    None where the box ends at its count and the next table begins: so ffmpeg
+    writes a track it can't name (a GoPro's, an iPhone's own data, copied with
+    `-copy_unknown`), and a player that reads on finds a table's name there,
+    which is no kind of picture or sound."""
     described = child(data, *table, b"stsd") if table else None
     if described is None:
         raise MetadataError("a track doesn't say what its samples are")
     payload, stop = described
     count = number(data, payload + 4, stop)
     at, layout = payload + 8, data[payload]  # after its version, flags and count
+    if at == stop < table[1] and bytes(data[at + 4 : at + 8]) in _TABLES:
+        return
     for _entry in range(count):
         kind, entry, at = box_at(data, at, stop)
         yield Entry(kind, entry, at, layout)
@@ -216,6 +226,7 @@ _CHANGES_ITS_KIND = {b"vide", b"soun", b"m1a "}
 _SIGNED_MOST = (1 << 31) - 1
 # A place in a file, at the most: past it, a stranger's (it overflowed).
 _FARTHEST = 1 << 62
+_PAST_ANY_FILE = "a track's samples are said to stand past the end of any file"
 # More kinds of sound in one track than any has: each chunk is measured by
 # each (55 KB of them took 0.4 s, and twice that four times as long).
 _DESCRIPTIONS_MOST = 4
@@ -300,6 +311,10 @@ def _sample_table(data: _Bytes, table: tuple[int, int], room: list[int]) -> Samp
     if room[0] < 0:
         raise MetadataError("its tracks name more chunks than a clip of its size has")
     if not count:
+        if sized is not None and number(data, sized[1] + 8, sized[2]):
+            # Samples, and nowhere they stand: a player that doesn't go by
+            # the count (GStreamer) finds them all the same.
+            raise MetadataError(_TWO_WAYS)
         return None
     offsets = numbers(data, payload + 8, count, stop, "I" if kind == b"stco" else "Q")
     for _entry in entries(data, table):
@@ -380,7 +395,7 @@ def entry_children(data: _Bytes, entry: Entry, pictures: bool) -> int:
 
 
 def _sound_by_its_description(
-    data: _Bytes, track: Track
+    data: _Bytes, track: Track, by_frame: bool
 ) -> tuple[tuple[tuple[int, int], ...], bool]:
     """How large a track's sound may be by its description rather than its
     table: every (frames, the bytes they take together) that a player may go
@@ -389,8 +404,11 @@ def _sound_by_its_description(
     QuickTime counts uncompressed sound by the frame, "1 a frame" in the
     table, and the frame's real size is in the sound's own description;
     ffmpeg goes by the description whenever each sample is said to last one
-    tick, whatever size the table gives it, and Android's player whenever
-    uncompressed sound has a size for each sample. The description has had
+    tick (`by_frame`), whatever size the table gives it, and Android's player
+    whenever uncompressed sound has a size for each sample. No player does
+    for any other sound: an old QuickTime movie says there how large a frame
+    of its AAC would be with no compression, and chunks taken to be so reached
+    over what stood beside them. The description has had
     three layouts, which players don't read alike. So each reading there is
     counts, and a chunk is as large as the largest makes it (`_chunks`):
     where the file is honest they agree."""
@@ -403,6 +421,8 @@ def _sound_by_its_description(
         if track.handler != b"soun" and not is_sound(kind):
             continue
         any_sound = True
+        if not by_frame and kind not in _BYTES_A_NUMBER:
+            continue
         if stop - at < 28:
             raise MetadataError("a track's sound isn't described in a way this can follow")
         ways: list[tuple[int, int]] = []
@@ -445,7 +465,7 @@ def read_table(data: _Bytes, track: Track, room: list[int]) -> SampleTable | Non
     read = _sample_table(data, track.table, room) if track.table else None
     if read is None:
         return None
-    frames, known = _sound_by_its_description(data, track)
+    frames, known = _sound_by_its_description(data, track, read.by_frame)
     if read.by_frame and not known:
         raise MetadataError("a track's sound is counted by the frame, and no frame's size is said")
     return read._replace(frames=frames)
@@ -468,7 +488,7 @@ def chunks(read: SampleTable) -> Iterator[tuple[int, int]]:
             size = max(size, -(-samples // held) * taken)
         sample += samples
         if offset + size > _FARTHEST:
-            raise MetadataError("a track's samples are said to stand past the end of any file")
+            raise MetadataError(_PAST_ANY_FILE)
         yield offset, offset + size
 
 
@@ -569,6 +589,8 @@ def fragment_runs(data: _Bytes, end: int) -> Iterator[tuple[int, int]]:
                     ahead, length = _run(data, at, stop, flags, size)
                     if ahead is not None:
                         where = {max(0, base + ahead) for base in bases}
+                    if max(where) + length > _FARTHEST:
+                        raise MetadataError(_PAST_ANY_FILE)
                     for first in where:
                         yield first, first + length
                     where = {first + length for first in where}
@@ -586,7 +608,7 @@ def _fragments_track(
     if flags & 0x1:
         named = numbers(data, at, 1, stop, "Q")[0]
         if named > _FARTHEST:
-            raise MetadataError("a track's samples are said to stand past the end of any file")
+            raise MetadataError(_PAST_ANY_FILE)
         at += 8
     at += 4 * ((flags & 0x2 != 0) + (flags & 0x8 != 0))
     return (number(data, at, stop) if flags & 0x10 else size), named

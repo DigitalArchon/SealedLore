@@ -148,9 +148,9 @@ VIDEO_AS_IT_CAME = (
 # And of one whose hidden data was removed but for what stands among its
 # pictures and sound, which couldn't be told from them for certain.
 VIDEO_TRACKS_KEPT = (
-    "added with its hidden data removed, but for what is neither pictures nor sound among "
-    "them (subtitles, a timecode, a camera's or phone's location data): that couldn't be "
-    "blanked ({why}), and goes with the card wherever the card goes."
+    "added with its hidden data removed, but for what may stand among its pictures and sound "
+    "(subtitles, a timecode, a camera's or phone's location data, a tape's dates): that "
+    "couldn't be blanked ({why}), and goes with the card wherever the card goes."
 )
 # Why a picture for a card's files isn't kept when the cleaner left it out
 # (`_clean_picture`): which of the two, the cleaner alone knows.

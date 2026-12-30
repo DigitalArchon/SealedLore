@@ -232,6 +232,13 @@ def _orientation_tiff(orientation: int) -> bytes:
     )
 
 
+def orientation_alone(tiff: bytes) -> bytes | None:
+    """An EXIF block that says which way up a picture is, as `tiff` does, and
+    nothing else; None when it doesn't say, or says "as stored"."""
+    orientation = _orientation(tiff)
+    return None if orientation is None else _orientation_tiff(orientation)
+
+
 # --- JPEG ------------------------------------------------------------------------
 
 # Frames, Huffman and arithmetic tables, quantisation, restart interval,
@@ -354,6 +361,12 @@ _PNG_FRAMES = {b"fcTL", b"fdAT"}
 def _png_chunk(kind: bytes, body: bytes) -> bytes:
     crc = zlib.crc32(kind + body) & 0xFFFFFFFF
     return len(body).to_bytes(4, "big") + kind + body + crc.to_bytes(4, "big")
+
+
+def png_keeps(kind: bytes) -> bool:
+    """Whether a PNG's chunk of this kind is the picture's own (one of a
+    video's: a moving PNG's others are read by nothing there)."""
+    return kind in _PNG_KEPT
 
 
 def _strip_png(data: bytes) -> bytes:
