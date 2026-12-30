@@ -189,7 +189,13 @@ def dimensions(size: str, model: str) -> tuple[int, int]:
     text = size.strip().lower().replace("*", "x")
     if "x" in text:
         w, _, h = text.partition("x")
-        if w.isdigit() and h.isdigit() and int(w) >= 64 and int(h) >= 64:
+        # ASCII digits, and few: "²" is a digit to `isdigit` and not to `int`,
+        # which refuses thousands of them too (as images.size_of reads one).
+        if (
+            all(side.isascii() and side.isdigit() and len(side) <= 12 for side in (w, h))
+            and int(w) >= 64
+            and int(h) >= 64
+        ):
             return int(w) // 8 * 8, int(h) // 8 * 8
     if ":" in text:
         a, _, b = text.partition(":")

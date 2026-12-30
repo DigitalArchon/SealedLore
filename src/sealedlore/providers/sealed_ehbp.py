@@ -543,7 +543,15 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
 
     def sibling(self) -> SealedEhbpProvider:
         if self._sibling is None:
-            self._sibling = self._twin()
+            made = self._twin()
+            with self._lock:
+                # As the client it is a kind of (streaming.py): one made while
+                # a cancel stands starts stopped, or a Stop pressed before the
+                # first reads of a private scene's model reached only the first.
+                self._sibling = made
+                cancelled = self._cancelled
+            if cancelled:
+                made.cancel()
         self._sibling.reasoning_watch = self.reasoning_watch
         self._sibling.tee_watch = self.tee_watch
         return self._sibling

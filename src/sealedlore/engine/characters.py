@@ -62,6 +62,9 @@ def _clean_text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+ITEMS_READ_MOST = 1000
+
+
 def parse_suggestions(text: str, *, known: set[str]) -> list[CharacterSuggestion]:
     """Suggestions from the model's reply, minus anyone already known.
 
@@ -74,7 +77,9 @@ def parse_suggestions(text: str, *, known: set[str]) -> list[CharacterSuggestion
 
     found: list[CharacterSuggestion] = []
     seen = set(known)
-    for item in items:
+    # No reply names this many: one of tens of thousands (an endpoint's, not
+    # a model's) took seconds to read through before most were dropped.
+    for item in items[:ITEMS_READ_MOST]:
         if not isinstance(item, dict):
             continue
         name = _clean_text(item.get("name"))

@@ -96,7 +96,9 @@ _FRONT_KEYS = (
 # What can't be in a name that a condition or a list will name: the
 # separators those are split on.
 _LIST_BREAKERS = re.compile(r"[,;]|\band\b", re.IGNORECASE)
-_FACT_BREAKERS = re.compile(r"[(),|\[\]]|\s+(?:—|–|--|-)\s+|—|–")
+# (A dash between spaces is looked for from where the spaces begin alone:
+# from every one of a long run of them, a value of forty thousand took seconds.)
+_FACT_BREAKERS = re.compile(r"[(),|\[\]]|(?<!\s)\s+(?:—|–|--|-)\s+|—|–")
 
 
 @dataclass(frozen=True)

@@ -16,10 +16,16 @@ import httpx
 import pytest
 
 import sealedlore.engine.session as session_module
+from sealedlore.engine.characters import ITEMS_READ_MOST, parse_suggestions
+from sealedlore.engine.plot_file import check_plot_document
 from sealedlore.engine.reactions import apply_views, content_sha, passage_views, seen_part
+from sealedlore.models.config import ProviderConfig
 from sealedlore.models.image import GeneratedImage
+from sealedlore.models.plot_file import FactDoc, PlotDocument
 from sealedlore.models.scene import SceneState
 from sealedlore.providers.base import ProviderError, StreamCancelled
+from sealedlore.providers.local_images import dimensions
+from sealedlore.providers.private_mode import PrivateModeProvider
 from sealedlore.providers.tee import TeeClient
 from sealedlore.storage import atomic, collection
 from sealedlore.storage.images import add_generated_images, clean_story_images
@@ -463,3 +469,52 @@ def test_one_picture_that_cant_be_read_doesnt_keep_an_old_story_shut(tmp_path: P
 
     monkeypatch.setattr(Path, "read_bytes", refused)
     assert clean_story_images(session.story.id, tmp_path) == ["images/locked.png"]
+
+
+# --- four small ones the fixers found beside their own -------------------------------------
+
+
+def test_a_stop_before_a_sealed_clients_second_line_exists_reaches_it():
+    """A private scene's own client is a sealed one used directly: its second
+    line, made after a Stop was pressed, started unstopped (as every client's
+    did), and the read on it went out."""
+    provider = PrivateModeProvider(
+        ProviderConfig(name="nano", base_url="https://nano-gpt.com/api/v1", api_key="sk-test")
+    )
+    provider.cancel()
+    assert provider.sibling()._cancelled
+    provider.reset_cancel()
+    assert not provider.sibling()._cancelled
+    provider.close()
+
+
+def test_a_size_of_a_local_picture_server_that_is_no_number_is_no_size():
+    """ "²" is a digit to `str.isdigit` and not to `int`: a size written with
+    it raised out of the request for a picture."""
+    square = dimensions("1k", "sd_xl_base")
+    assert dimensions("²x²", "sd_xl_base") == square
+    assert dimensions("9" * 5000 + "x64", "sd_xl_base") == square
+    assert dimensions("1024x768", "sd_xl_base") == (1024, 768)
+
+
+def test_a_scan_naming_tens_of_thousands_is_read_only_so_far():
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    names = [
+        f"Q{letters[i // 676]}{letters[i // 26 % 26]}{letters[i % 26]}rell" for i in range(5000)
+    ]
+    reply = json.dumps([{"name": name, "description": "x"} for name in names])
+    assert len(parse_suggestions(reply, known=set())) == ITEMS_READ_MOST
+
+
+def test_a_facts_value_with_a_long_gap_in_it_is_checked_at_once():
+    """A dash between spaces was looked for from every space of a run: a
+    value of forty thousand of them held the plot editor's check for seconds."""
+    document = PlotDocument(
+        title="A plot", facts=[FactDoc(name="door", initial="shut", values=[" " * 40000 + "x"])]
+    )
+    began = time.process_time()
+    check_plot_document(document)
+    assert time.process_time() - began < 2
+    # A guard: what breaks a value still does.
+    broken = PlotDocument(facts=[FactDoc(name="door", initial="shut - or not")])
+    assert any("can't be a value" in p.message for p in check_plot_document(broken)[1])
