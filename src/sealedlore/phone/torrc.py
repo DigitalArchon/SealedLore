@@ -22,7 +22,13 @@ from sealedlore.no_telemetry import child_environment
 from sealedlore.phone.tor_control import quoted
 
 SOCKET_PATH_MOST = 100  # under the 107 a unix socket allows, with room
-_UNSAFE = set(' \t\n"\\')
+# What a socket's path may not hold. ADD_ONION's arguments are split on
+# spaces, and tor reads a torrc value that doesn't begin with a quote (the
+# control socket's: `ControlPort unix:"…"`) only up to the first "#", with a
+# backslash before a line's end joining the next line to it. Nothing else of
+# what a folder's name can hold is special there (tried on tor 0.4.9.18,
+# every character a name can hold).
+_UNSAFE = set(' \t\n"\\#')
 # The libraries the AppImage keeps beside its tor: every one it loads but glibc's,
 # from their Ubuntu 22.04 packages (packaging/appimage/tools.sh). No RUNPATH: it
 # finds them by LD_LIBRARY_PATH, which only its own process is given. The build

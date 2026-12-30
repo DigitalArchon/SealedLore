@@ -315,3 +315,45 @@ def test_a_step_between_takes_is_a_whole_minus_one_or_one():
     for step in (1, -1):  # a guard
         assert answer(api, "POST", "/api/take", {"node_id": "n1", "step": step})[0] == 200
         assert backend.calls[-1] == ("take", "n1", step) and type(backend.calls[-1][2]) is int
+
+
+# --- tor's files, wherever the data folder is ----------------------------------------------------
+
+
+def test_a_data_folder_with_a_hash_in_its_path_keeps_tor_s_sockets_elsewhere(monkeypatch):
+    """Tor reads a torrc value that doesn't begin with a quote only up to the
+    first "#": with one in the data folder's path the control socket's line
+    was cut there, tor stopped three times with exit code 1, and phone access
+    said only that tor stopped. Such a path's sockets go to the runtime
+    folder, as a path with a space's do."""
+    from sealedlore.phone.torrc import onion_target, phone_paths, render_torrc
+
+    # Only worked out here, never made: short, as a socket's path must be.
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1234")
+    home = Path("/home/me/Stories#2/sealedlore")
+    paths = phone_paths(home)
+    assert paths.sockets.parent == Path("/run/user/1234")
+    control = next(
+        line for line in render_torrc(paths, 4242).splitlines() if line.startswith("ControlPort")
+    )
+    assert "#" not in control and control == f'ControlPort unix:"{paths.control}"'
+    assert "#" not in onion_target(paths)
+    # Its own files stay in the data folder: tor reads a value that begins
+    # with a quote whole, a "#" and all.
+    assert paths.data == home / "phone" / "tor"
+    assert f'DataDirectory "{home}/phone/tor"' in render_torrc(paths, 4242)
+    # A guard: a path with nothing tor reads specially keeps its sockets.
+    plain = phone_paths(Path("/home/me/.local/share/sealedlore"))
+    assert plain.sockets == plain.folder
+
+
+def test_a_line_break_in_the_data_folder_s_path_is_written_as_tor_reads_one(monkeypatch):
+    """The one other thing the real tor refused of every character a folder's
+    name can hold: a line break inside a quoted value, which it takes only
+    written as an escape."""
+    from sealedlore.phone.torrc import phone_paths, render_torrc
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1234")
+    text = render_torrc(phone_paths(Path("/home/me/two\nlines")), 4242)
+    assert 'DataDirectory "/home/me/two\\nlines/phone/tor"\n' in text
+    assert len(text.splitlines()) == 7, "one line a setting"

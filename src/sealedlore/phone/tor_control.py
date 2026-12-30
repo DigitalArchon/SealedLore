@@ -118,8 +118,11 @@ class ReplyReader:
 
 
 def quoted(value: str) -> str:
-    """A QuotedString as the control protocol (and torrc) reads one."""
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """A QuotedString as the control protocol (and torrc) reads one. A line
+    break is written as its escape: tor refuses a quoted value that holds
+    one as it is."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return f'"{escaped}"'
 
 
 def new_nonce() -> bytes:
