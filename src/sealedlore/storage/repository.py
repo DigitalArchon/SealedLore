@@ -1064,11 +1064,16 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     write_records(directory / "cast.json", bundle.cast)
     write_record(directory / "supporting.json", bundle.supporting.model_dump())
     write_records(directory / "lore.json", bundle.lore)
-    # The backup is the last nodes.json that could be read: one that can't be
-    # opened (the story was read from the backup, `_read_nodes`) is replaced
-    # without taking the backup's place first.
+    # A nodes.json that can't be opened was never read (the story came from
+    # its backup, `_read_nodes`): it may hold what the backup doesn't, so it
+    # is never written over. Moved beside itself first, where it couldn't be
+    # as the story opened; and if it can't be moved either, the save fails
+    # and says so, and is tried again. (Written over, a file that couldn't
+    # be opened for a moment lost its newest messages as the story opened.)
     nodes_file = directory / "nodes.json"
-    write_records(nodes_file, bundle.nodes, keep_backup=_opens(nodes_file))
+    if os.path.lexists(nodes_file) and not _opens(nodes_file):
+        move_unopened(nodes_file)
+    write_records(nodes_file, bundle.nodes, keep_backup=True)
     if bundle.story.first_turn_answered:
         bundle.first_turn = ""
         forget_first_turn(story_id, root)
@@ -1081,6 +1086,19 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     write_records(directory / "memories.json", bundle.memories)
     write_record(directory / "story.json", story_json)
     bundle.pending_files = {}
+
+
+def move_unopened(path: Path) -> Path:
+    """A file that can't be opened, moved beside itself as
+    `nodes.json.unopened` (`-2` and on when that is taken), as it is: a
+    rename, which needs no read. Where it is now. Raises OSError when it
+    can't be moved."""
+    for number in range(1, 1000):
+        aside = path.with_name(path.name + (".unopened" if number == 1 else f".unopened-{number}"))
+        if not os.path.lexists(aside):
+            os.rename(path, aside)
+            return aside
+    raise OSError(f"{path.name} can't be set aside: too many copies of it are kept already")
 
 
 def _opens(path: Path) -> bool:
@@ -1332,12 +1350,13 @@ def _read_nodes(
     config.json's is) and taken away when this process holds the folder (`ours`):
     left where it was, the first save kept it as the backup, over the readable
     one, and a save cut short there left no readable copy at all. One that
-    couldn't be opened at all (the disk's refusal, a folder in its place) is
-    left as it is: it wasn't read."""
+    couldn't be opened at all (the disk's refusal, a folder in its place)
+    wasn't read, and may hold what the backup doesn't: it is moved beside
+    itself as it is (`nodes.json.unopened`), never written over."""
     primary = directory / "nodes.json"
     backup = directory / "nodes.json.bak"
-    empty: list[Node] | None = None  # what nodes.json holds, when that is no messages
     take = True  # read, and not the story: set aside once the backup has been
+    unopened = False  # never read: moved beside itself, never written over
     try:
         raw = read_json(primary, _NO_FILE)
         if raw is _NO_FILE:
@@ -1348,14 +1367,13 @@ def _read_nodes(
             nodes = _records_of("nodes.json", raw, Node)
             if nodes or not _backup_has_them(backup, leaf):
                 return nodes
-            why = "it holds no messages"
+            why = "it holds no messages, though the story has been played"
             said = "nodes.json holds no messages, though the story has been played"
-            empty = nodes
     except OSError as exc:
         if not backup.exists():
             raise _unopened("nodes.json", exc) from exc
         why = save_problem(exc, writing=False)
-        said, take = f"nodes.json couldn't be opened ({why}) and is left as it is", False
+        said, take, unopened = f"nodes.json couldn't be opened ({why})", False, True
     except (ValueError, RecursionError) as exc:
         why = exc.why if isinstance(exc, UnreadStoryFile) else why_unread(exc)
         if not backup.exists():
@@ -1364,13 +1382,16 @@ def _read_nodes(
     try:
         nodes = _read_list(directory, backup.name, Node)
     except UnreadStoryFile as exc:
-        if empty is not None:
-            return empty  # as it stands: the backup is no better
+        # Also for a nodes.json with no messages in it: opened so, the next
+        # save put its emptiness in the backup's place, and whatever of the
+        # backup could still be read by hand was gone.
         raise UnreadStoryFile(
             "nodes.json", f"{why}, and its backup {backup.name} can't be read either ({exc.why})"
         ) from exc
     if take and ours:
         said += _take_away(primary)
+    elif unopened:
+        said += _kept_unopened(primary) if ours else " and is left as it is"
     notices.append(f"{said}; {FROM_BACKUP}")
     return nodes
 
@@ -1388,8 +1409,22 @@ def _backup_has_them(backup: Path, leaf: str | None) -> bool:
     try:
         earlier = read_json(backup, [])
     except (OSError, ValueError, RecursionError):
-        return False
-    return isinstance(earlier, list) and bool(earlier)
+        # It can't be told: read by the caller, which refuses the story
+        # when that fails, rather than open it empty over a backup that
+        # may hold it.
+        return True
+    return not isinstance(earlier, list) or bool(earlier)
+
+
+def _kept_unopened(path: Path) -> str:
+    """A nodes.json that couldn't be opened, moved beside itself for
+    `_read_nodes`; what to tell the author of it. Left where it is when it
+    can't be moved: the save then fails, saying so, until it can be."""
+    try:
+        aside = move_unopened(path)
+    except OSError:
+        return " and can't be moved aside: nothing is saved over it"
+    return f", and is kept as it is, as {aside.name}"
 
 
 def _take_away(path: Path) -> str:

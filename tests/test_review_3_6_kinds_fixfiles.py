@@ -176,10 +176,12 @@ def test_a_folder_where_nodes_json_belongs_opens_the_story_from_its_backup(ours)
 
     assert _contents(loaded) == ["message 0", "message 1", "message 2"]
     assert any("nodes.json couldn't be opened" in notice for notice in loaded.notices)
-    assert (directory / "nodes.json" / "kept.txt").read_text(encoding="utf-8") == "mine"
-    assert not (directory / "nodes.json.broken").exists(), "it wasn't read: never set aside"
-    with pytest.raises(OSError):
-        _turn_saved(loaded, ours, 1)  # said over the window, and tried again
+    # It wasn't read: moved beside itself as it is, never copied or written
+    # over (a reader of this fix: left in place, the next save replaced it).
+    moved = directory / "nodes.json.unopened"
+    assert (moved / "kept.txt").read_text(encoding="utf-8") == "mine"
+    assert not (directory / "nodes.json.broken").exists()
+    _turn_saved(loaded, ours, 1)  # and the story can be saved again
     backup = json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))
     assert len(backup) == 3
 
@@ -201,8 +203,11 @@ def test_a_nodes_json_the_disk_refuses_never_takes_its_backups_place(ours, monke
         loaded = load_story_bundle(bundle.story.id, root=ours)
         assert _contents(loaded) == ["message 0", "message 1", "message 2"]
         assert any("isn't allowed to open it" in notice for notice in loaded.notices)
-        assert len(json.loads(Path(primary).read_bytes())) == 4, "left as it is"
         _turn_saved(loaded, ours, 1)
+    # The file that couldn't be opened holds a message its backup doesn't:
+    # it is kept as it was, under another name, whatever is saved after.
+    kept = json.loads((directory / "nodes.json.unopened").read_bytes())
+    assert [node["content"] for node in kept][-1] == "message 3" and len(kept) == 4
     backup = json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))
     assert [node["content"] for node in backup] == ["message 0", "message 1", "message 2"]
     again = load_story_bundle(bundle.story.id, root=ours)
@@ -262,14 +267,18 @@ def test_a_story_whose_every_message_was_deleted_stays_empty(ours):
     assert not (directory / "nodes.json.broken").exists()
 
 
-def test_an_empty_nodes_json_stands_when_the_backup_is_no_better(ours):
-    """A guard: with a backup that can't be read, the story opens as its
-    nodes.json has it, and nothing is taken away."""
+def test_an_empty_nodes_json_beside_a_backup_that_cant_be_read_is_refused(ours):
+    """The story says it was at a message, its nodes.json holds none, and
+    its backup can't be read: opened empty (as this test once held), the
+    next save put that emptiness in the backup's place, and what of it could
+    still be read by hand was gone. Refused, with nothing changed."""
     bundle, directory = _saved_twice(ours)
     (directory / "nodes.json").write_bytes(b"[]")
     (directory / "nodes.json.bak").write_bytes(b"[{torn")
-    loaded = load_story_bundle(bundle.story.id, root=ours)
-    assert loaded.nodes == [] and (directory / "nodes.json").read_bytes() == b"[]"
+    with pytest.raises(ValueError, match=r"nodes\.json.*backup"):
+        load_story_bundle(bundle.story.id, root=ours)
+    assert (directory / "nodes.json").read_bytes() == b"[]"
+    assert (directory / "nodes.json.bak").read_bytes() == b"[{torn"
 
 
 # --- 7 and 8: a damaged file of the story is named, and a cache never keeps it shut ------
