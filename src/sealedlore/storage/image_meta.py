@@ -73,12 +73,14 @@ def pixels_claimed(data: bytes) -> int:
                 return 0  # the scan, or the end, with no frame before it
             pos += 2 + int.from_bytes(data[pos + 2 : pos + 4], "big")
         return 0
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 25:
+        # Each kind by the bytes its own header takes: a lossless picture of
+        # one colour is whole at 28 bytes, whatever its size.
         kind = data[12:16]
-        if kind == b"VP8X":
+        if kind == b"VP8X" and len(data) >= 30:
             width = 1 + int.from_bytes(data[24:27], "little")
             return width * (1 + int.from_bytes(data[27:30], "little"))
-        if kind == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+        if kind == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
             width = int.from_bytes(data[26:28], "little") & 0x3FFF
             return width * (int.from_bytes(data[28:30], "little") & 0x3FFF)
         if kind == b"VP8L" and data[20] == 0x2F:

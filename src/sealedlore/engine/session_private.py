@@ -1609,13 +1609,20 @@ class PrivateRuntime:
         written, as do the leaf and a scene's start: the path as it stands,
         so a take swapped in under the scene's start since is the one saved.
 
-        Worked out from one look at the story's lists, and what is handed
-        back names no message that isn't in it while a memory-only scene is
-        open (the messages kept are the story's own objects, but for their
-        lists of children): the lists are written a moment later, and a turn of
-        the scene attached in between (a save from the window's thread while
+        Worked out from one look at the story's lists, and nothing of a
+        message attached after that look is in what is handed back (the
+        messages kept are the story's own objects, but for their lists of
+        children): the lists are written a moment later, and a turn of the
+        scene attached in between (a save from the window's thread while
         the job's thread plays the scene's first turn) went to nodes.json in
-        clear, then to nodes.json.bak, where it stayed after the scene."""
+        clear, then to nodes.json.bak, where it stayed after the scene.
+
+        A message attached while the look itself is under way (linked to
+        its parent before it, appended after) can still leave its id, and
+        no more than its id, among its parent's children or as the leaf: the
+        file loads all the same (`tree.mend`, `_repair_leaf`). No save runs
+        beside a job that attaches messages (the window's wait: Ctrl+S, a
+        route chosen, the settings), so this is the guard behind that one."""
         bundle = self.bundle
         story = bundle.story
         memory = {span.id: span for span in story.private_spans if span.keep == "memory"}

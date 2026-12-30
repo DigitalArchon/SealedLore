@@ -110,6 +110,14 @@ class StoryBundle(BaseModel):
     # What loading had to do to get here (a file read from its backup), for
     # the window to tell the author. Never saved.
     notices: list[str] = Field(default_factory=list, exclude=True)
+    # The story's files this bundle was made without reading: "nodes.json"
+    # when the disk wouldn't open it and the messages came from its backup.
+    # Such a file may hold what the bundle doesn't, so it is never written
+    # over: the first save moves it beside itself (`save_story_bundle`) and
+    # takes its name out of here. One set for the bundle and every copy of
+    # it (`model_copy` shares it), so the copy a session saves
+    # (`bundle_to_save`) settles it for the session's own.
+    unread: set[str] = Field(default_factory=set, exclude=True)
 
 
 # API keys may still be in config.json (no keychain, or kept there by
@@ -1064,15 +1072,21 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     write_records(directory / "cast.json", bundle.cast)
     write_record(directory / "supporting.json", bundle.supporting.model_dump())
     write_records(directory / "lore.json", bundle.lore)
-    # A nodes.json that can't be opened was never read (the story came from
-    # its backup, `_read_nodes`): it may hold what the backup doesn't, so it
-    # is never written over. Moved beside itself first, where it couldn't be
-    # as the story opened; and if it can't be moved either, the save fails
-    # and says so, and is tried again. (Written over, a file that couldn't
-    # be opened for a moment lost its newest messages as the story opened.)
+    # A nodes.json this bundle was made without reading (the disk wouldn't
+    # open it, and the story came from its backup: `_read_nodes`) may hold
+    # what the backup doesn't, so it is never written over: moved beside
+    # itself first, whether or not it opens by now. If it can't be moved
+    # the save fails and says so, and is tried again. By what the bundle
+    # remembers, not by whether the file opens at this moment: a file that
+    # couldn't be opened for a moment as the story opened (another program
+    # had it) was taken for the story's own by the save after, and its
+    # newest messages were in no file; and a save with no file handle to be
+    # had moved away a file that had been read.
     nodes_file = directory / "nodes.json"
-    if os.path.lexists(nodes_file) and not _opens(nodes_file):
-        move_unopened(nodes_file)
+    if "nodes.json" in bundle.unread:
+        if os.path.lexists(nodes_file):
+            move_unopened(nodes_file)
+        bundle.unread.discard("nodes.json")
     write_records(nodes_file, bundle.nodes, keep_backup=True)
     if bundle.story.first_turn_answered:
         bundle.first_turn = ""
@@ -1099,17 +1113,6 @@ def move_unopened(path: Path) -> Path:
             os.rename(path, aside)
             return aside
     raise OSError(f"{path.name} can't be set aside: too many copies of it are kept already")
-
-
-def _opens(path: Path) -> bool:
-    """Whether the file can be opened to be read (or isn't there at all)."""
-    try:
-        with open(path, "rb"):
-            return True
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
 
 
 # Each embeddings.json that couldn't be read when its story was loaded, by its
@@ -1297,7 +1300,14 @@ def load_story_bundle(
     memories = _read_list(directory, "memories.json", Recollection)
 
     notices: list[str] = []
-    nodes = _read_nodes(directory, notices, ours=folder_lock.held(root), leaf=story.active_leaf_id)
+    unread: set[str] = set()
+    nodes = _read_nodes(
+        directory,
+        notices,
+        ours=folder_lock.held(root),
+        leaf=story.active_leaf_id,
+        unread=unread,
+    )
     if story.id != story_id:
         # The folder is the story: one copied or renamed by hand keeps the
         # id of the story it was copied from in its story.json, and saved by
@@ -1324,6 +1334,7 @@ def load_story_bundle(
         reviews=reviews,
         memories=memories,
         notices=notices,
+        unread=unread,
         first_turn=first_turn(story_id, root)
         if waits(nodes) and not story.first_turn_answered
         else "",
@@ -1331,11 +1342,18 @@ def load_story_bundle(
 
 
 FROM_BACKUP = "the messages come from its backup, which may be a save behind."
+# Said of a nodes.json that couldn't be opened, with the above.
+NEVER_OVER = "nothing is saved over it: the next save keeps it as nodes.json.unopened"
 _NO_FILE: Any = object()  # `read_json`'s answer for no file, told from one holding `null`
 
 
 def _read_nodes(
-    directory: Path, notices: list[str], *, ours: bool, leaf: str | None = None
+    directory: Path,
+    notices: list[str],
+    *,
+    ours: bool,
+    leaf: str | None = None,
+    unread: set[str] | None = None,
 ) -> list[Node]:
     """The story's messages: nodes.json, else its backup, and the author told.
 
@@ -1351,12 +1369,16 @@ def _read_nodes(
     left where it was, the first save kept it as the backup, over the readable
     one, and a save cut short there left no readable copy at all. One that
     couldn't be opened at all (the disk's refusal, a folder in its place)
-    wasn't read, and may hold what the backup doesn't: it is moved beside
-    itself as it is (`nodes.json.unopened`), never written over."""
+    wasn't read, and may hold what the backup doesn't: it is left as it is
+    and its name put in `unread`, for the first save of what is read here
+    to move it beside itself (`nodes.json.unopened`) and never write over
+    it. Not moved here: a story that is only read (a copy made of it, the
+    plot editor's look) had its good file set aside for one read that
+    failed, and nothing said."""
     primary = directory / "nodes.json"
     backup = directory / "nodes.json.bak"
     take = True  # read, and not the story: set aside once the backup has been
-    unopened = False  # never read: moved beside itself, never written over
+    unopened = False  # never read: never written over (`unread`)
     try:
         raw = read_json(primary, _NO_FILE)
         if raw is _NO_FILE:
@@ -1391,7 +1413,9 @@ def _read_nodes(
     if take and ours:
         said += _take_away(primary)
     elif unopened:
-        said += _kept_unopened(primary) if ours else " and is left as it is"
+        if unread is not None:
+            unread.add("nodes.json")
+        said += f" and is left as it is ({NEVER_OVER})"
     notices.append(f"{said}; {FROM_BACKUP}")
     return nodes
 
@@ -1414,17 +1438,6 @@ def _backup_has_them(backup: Path, leaf: str | None) -> bool:
         # may hold it.
         return True
     return not isinstance(earlier, list) or bool(earlier)
-
-
-def _kept_unopened(path: Path) -> str:
-    """A nodes.json that couldn't be opened, moved beside itself for
-    `_read_nodes`; what to tell the author of it. Left where it is when it
-    can't be moved: the save then fails, saying so, until it can be."""
-    try:
-        aside = move_unopened(path)
-    except OSError:
-        return " and can't be moved aside: nothing is saved over it"
-    return f", and is kept as it is, as {aside.name}"
 
 
 def _take_away(path: Path) -> str:
@@ -1598,18 +1611,24 @@ def stories_linking(card_ids: set[str], root: Path | None = None) -> list[str]:
         try:
             cast = read_json(entry / "cast.json", [])
             supporting = read_json(entry / "supporting.json", {})
-            story = read_json(entry / "story.json", {})
         except (OSError, ValueError, RecursionError):
             # RecursionError: a file nested deeper than Python reads. One
             # such story stopped a card's Delete for every story's sake.
             continue
+        try:
+            story = read_json(entry / "story.json", {})
+        except (OSError, ValueError, RecursionError):
+            story = None  # its cards still say whether it links: named by its folder
         cards = [*(cast if isinstance(cast, list) else [])]
         if isinstance(supporting, dict) and isinstance(supporting.get("characters"), list):
             cards += supporting["characters"]
         if any(
             isinstance(card, dict)
             and isinstance(card.get("linked"), dict)
-            and card["linked"].get("card_id") in card_ids
+            # Text, as a card's id is: a list or an object there raised
+            # (it can't be looked for in a set), and the question stopped.
+            and isinstance(card["linked"].get("card_id"), str)
+            and card["linked"]["card_id"] in card_ids
             for card in cards
         ):
             title = story.get("title") if isinstance(story, dict) else None
@@ -1633,9 +1652,9 @@ def stories_with_prompt_edits(
         try:
             story = read_json(entry / "story.json")
             raw = story.get("prompt_edits") if isinstance(story, dict) else None
-            edits = {
-                str(key): PromptEdit.model_validate(value) for key, value in (raw or {}).items()
-            }
+            if not isinstance(raw, dict):
+                continue  # none, or a list or text there: it raised for every story
+            edits = {str(key): PromptEdit.model_validate(value) for key, value in raw.items()}
         except (OSError, ValueError, RecursionError):
             continue
         if edits:

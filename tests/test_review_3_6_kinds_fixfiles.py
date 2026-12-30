@@ -176,12 +176,16 @@ def test_a_folder_where_nodes_json_belongs_opens_the_story_from_its_backup(ours)
 
     assert _contents(loaded) == ["message 0", "message 1", "message 2"]
     assert any("nodes.json couldn't be opened" in notice for notice in loaded.notices)
-    # It wasn't read: moved beside itself as it is, never copied or written
-    # over (a reader of this fix: left in place, the next save replaced it).
-    moved = directory / "nodes.json.unopened"
-    assert (moved / "kept.txt").read_text(encoding="utf-8") == "mine"
+    # It wasn't read: left as it is until what was read is saved, then moved
+    # beside itself, never copied or written over (a reader of this fix:
+    # left in place, the next save replaced it; a reader of the next: moved
+    # as the story was read, a story only read lost its file's place).
+    assert (directory / "nodes.json" / "kept.txt").read_text(encoding="utf-8") == "mine"
+    assert not (directory / "nodes.json.unopened").exists()
     assert not (directory / "nodes.json.broken").exists()
     _turn_saved(loaded, ours, 1)  # and the story can be saved again
+    moved = directory / "nodes.json.unopened"
+    assert (moved / "kept.txt").read_text(encoding="utf-8") == "mine"
     backup = json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))
     assert len(backup) == 3
 

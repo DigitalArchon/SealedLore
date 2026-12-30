@@ -35,7 +35,14 @@ from pydantic import ValidationError
 from sealedlore.ids import utc_now_iso
 from sealedlore.models.character import Character
 from sealedlore.models.image import GeneratedImage
-from sealedlore.storage.atomic import loads, nests_deeper, whole_characters
+from sealedlore.storage.atomic import (
+    CONTAINERS_MOST,
+    CONTAINERS_USUAL,
+    VALUES_USUAL,
+    loads,
+    nests_deeper,
+    whole_characters,
+)
 from sealedlore.storage.collection import files_of
 from sealedlore.storage.formats import STORY_FORMAT
 from sealedlore.storage.image_meta import (
@@ -523,7 +530,11 @@ def _json(
     if info.file_size > limit:
         raise BackupError(f"its {member} is far larger than any backup's.")
     try:
-        data = whole_characters(loads(read_member(archive, info, limit).decode("utf-8")))
+        # No more lists, objects and values than any backup of characters
+        # holds: at what a whole story backup may, a zip of 47 KB was read
+        # to 0.9 GB.
+        text = read_member(archive, info, limit).decode("utf-8")
+        data = whole_characters(loads(text, CONTAINERS_USUAL, 4 * VALUES_USUAL))
     except RecursionError as exc:
         # Python 3.11's json gives up at about 1,000 levels, where 3.12 reads
         # them: either way it is the nesting, and says so. First: it is a
@@ -543,8 +554,15 @@ def _log(archive: zipfile.ZipFile) -> Iterator[dict[str, Any]]:
         info = archive.getinfo(LOG)
     except KeyError:
         return
+    # And the log as a whole to what a whole backup may hold: a line was
+    # bounded and the log wasn't (850 lines of a hundred thousand lists
+    # each, a zip of 252 KB, held the window for six seconds).
+    left = CONTAINERS_MOST
     try:
         for line in member_lines(archive, info, MAX_MEMBER_BYTES * 4, MAX_LOG_LINE):
+            left -= line.count(b"[") + line.count(b"{")
+            if left < 0:
+                return  # no log holds so much: what came before stands
             try:
                 # A line is one call's record: read as anything from outside
                 # is, and held to far fewer lists and objects than a backup

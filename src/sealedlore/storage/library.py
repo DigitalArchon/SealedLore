@@ -191,8 +191,13 @@ def _messages(entry: Path, leaf: object) -> list:
         return nodes
     try:
         return _backed_up(backup) or nodes
-    except (OSError, ValueError, RecursionError):
-        return nodes
+    except (OSError, ValueError, RecursionError) as exc:
+        # As opening it says (`repository._read_nodes`): listed with "0
+        # messages" and no word, it was a story that then wouldn't open.
+        raise ValueError(
+            "nodes.json holds no messages, though the story has been played, and its "
+            "backup can't be read either"
+        ) from exc
 
 
 def _backed_up(backup: Path) -> list:

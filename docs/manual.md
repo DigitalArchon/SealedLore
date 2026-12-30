@@ -737,9 +737,11 @@ changed. Two kinds of file are not allowed to keep a story shut. The story's
 messages (`nodes.json`) open from their backup, `nodes.json.bak`, whenever
 `nodes.json` is missing, damaged, can't be opened, or is empty though the
 story has been played; a damaged one is kept beside it as
-`nodes.json.broken`, and one that couldn't be opened as `nodes.json.unopened`,
-untouched (it was never read, and may hold messages newer than the backup's:
-look at it before you delete it). If both the file and its backup are
+`nodes.json.broken`. One that couldn't be opened is never saved over: it is
+left where it is while the story is only read, and when the story is next
+saved it is kept as `nodes.json.unopened`, untouched (it was never read, and
+may hold messages newer than the backup's: look at it before you delete it;
+if it can't be moved either, the save waits and says so). If both the file and its backup are
 unreadable the story is refused, and nothing is changed. The lore's vectors (`embeddings.json`) are a cache: when
 that file can't be read the story opens without them, and they are made again
 as the lore is used. And if the list of a story's pictures or videos

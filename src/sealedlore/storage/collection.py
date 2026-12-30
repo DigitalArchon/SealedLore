@@ -92,7 +92,11 @@ def _without_its_story(root=None) -> StoryBundle:
     drawn picture on record counted as on its card already (counted as not,
     the next picture to land put each on its card a second time)."""
     folder = story_dir(COLLECTION_ID, root)
-    if not isinstance(read_json(folder / "cast.json", remember=False), list):
+    try:
+        whole = isinstance(read_json(folder / "cast.json", remember=False), list)
+    except RecursionError:
+        whole = False  # nested deeper than Python reads: raised past the page
+    if not whole:
         # The characters themselves can't be read: refused as any such
         # folder is, before anything is written into it.
         raise ValueError("cast.json can't be read: it doesn't hold the characters")

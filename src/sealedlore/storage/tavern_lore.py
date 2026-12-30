@@ -33,6 +33,7 @@ from typing import Any
 
 from sealedlore.models.lore import LoreEntry, TavernEntry, lore_fingerprint
 from sealedlore.storage.atomic import (
+    VALUES_USUAL,
     NestedTooDeep,
     NumberTooLong,
     atomic_write_bytes,
@@ -1456,7 +1457,7 @@ def json_of(data: bytes, name: str) -> Any:
     if len(data) > MAX_BYTES:
         raise LorebookError(f"{name} is too large to read.")
     try:
-        return outside_json(data.decode("utf-8-sig"))
+        return outside_json(data.decode("utf-8-sig"), values=VALUES_USUAL)
     except UnicodeDecodeError as exc:
         raise LorebookError(f"{name} isn't a text file.") from exc
     except NestedTooDeep as exc:

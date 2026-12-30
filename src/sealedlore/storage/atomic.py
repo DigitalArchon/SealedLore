@@ -260,12 +260,19 @@ class TooManyItems(json.JSONDecodeError):
         )
 
 
-def _too_many_items(data: str | bytes | bytearray, most: int) -> bool:
-    if len(data) <= most:
-        return False  # each takes a character at least
-    if isinstance(data, str):
-        return data.count("[") + data.count("{") > most
-    return data.count(b"[") + data.count(b"{") > most
+# The most values, by its commas, that a small file of someone else's may
+# hold where its reader asks (a card, a lorebook, a scenario; a backup of
+# characters four times it). Lists and objects alone let a file of nothing
+# but two-letter strings through: 47 KB, read to half a gigabyte.
+VALUES_USUAL = 2_000_000
+
+
+def _too_many_items(data: str | bytes | bytearray, most: int, values: int | None = None) -> bool:
+    text = isinstance(data, str)
+    if len(data) > most:  # each takes a character at least
+        if data.count("[" if text else b"[") + data.count("{" if text else b"{") > most:
+            return True
+    return values is not None and len(data) > values and data.count("," if text else b",") > values
 
 
 class NumberTooLong(json.JSONDecodeError):
@@ -278,13 +285,16 @@ class NumberTooLong(json.JSONDecodeError):
         super().__init__("a whole number of thousands of digits, more than can be read", "", 0)
 
 
-def loads(data: str | bytes | bytearray, most: int = CONTAINERS_MOST) -> Any:
+def loads(
+    data: str | bytes | bytearray, most: int = CONTAINERS_MOST, values: int | None = None
+) -> Any:
     """`json.loads`, with the one error of its own that isn't a
     JSONDecodeError made one (`NumberTooLong`), and never read when it holds
     more lists and objects than `most` (`TooManyItems`: by default what a
-    whole backup may hold). For a reader with words of its own for nesting;
-    any other reads with `outside_json`."""
-    if _too_many_items(data, most):
+    whole backup may hold), or, where `values` is given, more commas than
+    that. For a reader with words of its own for nesting; any other reads
+    with `outside_json`."""
+    if _too_many_items(data, most, values):
         raise TooManyItems()
     try:
         return json.loads(data)
@@ -295,7 +305,10 @@ def loads(data: str | bytes | bytearray, most: int = CONTAINERS_MOST) -> Any:
 
 
 def outside_json(
-    data: str | bytes | bytearray, limit: int = MAX_NESTING, most: int = CONTAINERS_USUAL
+    data: str | bytes | bytearray,
+    limit: int = MAX_NESTING,
+    most: int = CONTAINERS_USUAL,
+    values: int | None = None,
 ) -> Any:
     """JSON that came from outside the app (an endpoint's reply, a stream's
     event, a file someone else made, a phone's request), parsed and held to
@@ -310,7 +323,7 @@ def outside_json(
     objects `TooManyItems`, unread. (The DA apps' standard: depth at most
     200, never a crash.)"""
     try:
-        value = loads(data, most)
+        value = loads(data, most, values)
     except RecursionError:
         raise NestedTooDeep(limit) from None
     if nests_deeper(value, limit):

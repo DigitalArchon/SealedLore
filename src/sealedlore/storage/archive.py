@@ -37,6 +37,8 @@ from sealedlore.models.summary import Summary
 from sealedlore.models.supporting import SupportingCast
 from sealedlore.models.video import GeneratedVideo
 from sealedlore.storage.atomic import (
+    CONTAINERS_USUAL,
+    VALUES_USUAL,
     NumberTooLong,
     atomic_stream,
     loads,
@@ -83,7 +85,10 @@ def format_of(raw: bytes) -> str | None:
     """`file_format` of a file's bytes, read already (one on a network share
     is read off the window's thread, gui/user_files.py)."""
     try:
-        data = loads(raw.decode("utf-8"))
+        # Only to see what kind of file it says it is: at no more than any
+        # card, lorebook or scenario holds (its own reader's limit is asked
+        # after; read at a whole backup's first, 32 MB took 0.9 GB).
+        data = loads(raw.decode("utf-8"), CONTAINERS_USUAL, 4 * VALUES_USUAL)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         # Not text (a picture, a zip), nested past any file of ours, or
         # holding a number no file of ours has: not one of ours.

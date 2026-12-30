@@ -3,8 +3,10 @@ fails on 80d55912 but where it says it is a guard."""
 
 from __future__ import annotations
 
+import builtins
 import copy
 import dataclasses
+import errno
 import json
 import os
 import random
@@ -42,7 +44,7 @@ from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.local_images import dimensions
 from sealedlore.providers.private_mode import PrivateModeProvider
 from sealedlore.providers.tee import TeeClient
-from sealedlore.storage import atomic, collection, collection_backup, tavern_cards
+from sealedlore.storage import atomic, collection, collection_backup, folder_lock, tavern_cards
 from sealedlore.storage import scenario as scenario_module
 from sealedlore.storage.image_meta import PNG_SIGNATURE, pixels_claimed
 from sealedlore.storage.images import add_generated_images, clean_story_images, readable_images
@@ -57,6 +59,7 @@ from tests.test_private import MARKER, build, enter, play, turn
 from tests.test_reactions import a_cast
 from tests.test_review_3_6_kinds_fixfiles import _backed_up, _characters
 from tests.test_review_3_6_kinds_fixout import _jobs, _step_script
+from tests.test_saving import _saved_twice, _turn_saved, bundle_of, chain
 from tests.test_tee import CHECKED, SENT, UP_TO_DATE, receipt_server, streamed
 
 # --- a memory-only scene never reaches the disk, whoever saves beside it -------------------
@@ -787,6 +790,8 @@ def test_a_pictures_pixels_are_read_from_its_header_alone():
         b"RIFF" + bytes(4) + b"WEBPVP8L" + bytes(4) + b"\x2f" + struct.pack("<I", 99 | 49 << 14)
     )
     assert pixels_claimed(lossless + bytes(8)) == 100 * 50
+    # As short as a lossless picture of one colour is, whatever its size.
+    assert len(lossless) == 25 and pixels_claimed(lossless) == 100 * 50
     extended = b"RIFF" + bytes(4) + b"WEBPVP8X" + bytes(8) + (399).to_bytes(3, "little")
     assert pixels_claimed(extended + (299).to_bytes(3, "little")) == 400 * 300
     for nothing in (
@@ -860,12 +865,33 @@ def test_a_line_of_a_backups_log_is_read_as_anything_from_outside_is(tmp_path: P
     a bare parse: a zip of 12 KB whose lines were millions of empty lists
     took 250 MB a line as the backup was put back."""
     backup = tmp_path / "theirs.sealedlore-characters.zip"
-    bomb = "[" + "[]," * (collection_backup.LOG_LINE_ITEMS + 5) + "[]]"
+    # An object, as a record of the log is: a list would be left out either way.
+    bomb = '{"id": "bomb", "x": [' + "[]," * (collection_backup.LOG_LINE_ITEMS + 5) + "[]]}"
     real = {"kind": "image_response", "id": "kept"}
     with zipfile.ZipFile(backup, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(collection_backup.LOG, f"{bomb}\n{json.dumps(real)}\n")
     with zipfile.ZipFile(backup) as archive:
         assert list(collection_backup._log(archive)) == [real]
+
+
+def test_a_backups_log_is_held_to_what_a_whole_backup_may_hold(tmp_path: Path):
+    """A reader of that fix: a line was bounded, and the log wasn't. 850
+    lines of a hundred thousand lists each, a zip of 252 KB, held the window
+    for six seconds and went into Your characters' own log. Past what a
+    whole backup may hold, the rest of the log is left unread."""
+    backup = tmp_path / "theirs.sealedlore-characters.zip"
+    line = '{"id": "line", "x": [' + "[]," * (collection_backup.LOG_LINE_ITEMS - 10) + "[]]}"
+    lines = atomic.CONTAINERS_MOST // collection_backup.LOG_LINE_ITEMS + 5
+    first, last = {"kind": "image_response", "id": "first"}, {"kind": "image_response", "id": "z"}
+    log = "\n".join([json.dumps(first), *([line] * lines), json.dumps(last)]) + "\n"
+    with zipfile.ZipFile(backup, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(collection_backup.LOG, log)
+    began = time.process_time()
+    with zipfile.ZipFile(backup) as archive:
+        read = list(collection_backup._log(archive))
+    assert read[0] == first and last not in read
+    assert len(read) < lines
+    assert time.process_time() - began < 10
 
 
 # --- what readers of the fixes found: pictures the disk refused, and a list half readable ----
@@ -1012,7 +1038,9 @@ def test_one_story_nested_too_deep_doesnt_stop_a_cards_delete_question(tmp_path:
     (stories_dir(tmp_path) / "deep" / "story.json").write_text(
         "[" * levels + "]" * levels, encoding="utf-8"
     )
-    assert stories_linking({"card-1"}, tmp_path) == ["Good"]
+    # (The story whose own file can't be read still links by its cards, and
+    # is named by its folder.)
+    assert stories_linking({"card-1"}, tmp_path) == ["deep", "Good"]
     assert stories_with_prompt_edits(tmp_path) == []
 
 
@@ -1143,3 +1171,200 @@ def test_a_list_of_pictures_cut_short_keeps_the_records_before_the_cut(tmp_path:
     for junk in (b'{"id": "img1"}', b'x[{"id": "img1"}', b"[[], 5", b""):
         (folder / "images.json").write_bytes(junk)
         assert store.readable_images() == [], junk
+
+
+# --- what a reader of the fixes found: a nodes.json that wasn't read, by what is remembered --
+
+
+def _folder_as_bytes(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _refusing_to_open(monkeypatch, path: Path, error: int = errno.EACCES):
+    """`open` of `path` for reading refused, as a disk or another program
+    refuses it; what puts it right again."""
+    real, refused = builtins.open, [True]
+
+    def opening(file, mode="r", *args, **kwargs):
+        named = isinstance(file, (str, os.PathLike)) and os.fspath(file) == str(path)
+        if refused[0] and named and "r" in mode:
+            raise OSError(error, os.strerror(error), str(path))
+        return real(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", opening)
+    return lambda: refused.__setitem__(0, False)
+
+
+def test_a_nodes_json_refused_for_a_moment_is_never_written_over_once_it_opens(
+    tmp_path: Path, monkeypatch
+):
+    """A nodes.json the disk won't open is never written over. That went by
+    whether the file opened at the save: one that couldn't be opened, or
+    moved, for a moment as the story opened (another program had it) opened
+    again by the save, was taken for the story's own, and the newest
+    messages were in no file. It goes by what was read: the story remembers
+    that it never read the file."""
+    bundle, directory = _saved_twice(tmp_path)
+    newest = (directory / "nodes.json").read_bytes()
+    let_go = _refusing_to_open(monkeypatch, directory / "nodes.json")
+    loaded = load_story_bundle(bundle.story.id, root=tmp_path)
+    assert loaded.unread == {"nodes.json"}
+    assert any("nothing is saved over it" in notice for notice in loaded.notices)
+    let_go()  # and by the save it opens as if nothing had been
+
+    _turn_saved(loaded, tmp_path, 1)
+
+    assert (directory / "nodes.json.unopened").read_bytes() == newest
+    assert loaded.unread == set()
+    again = load_story_bundle(bundle.story.id, root=tmp_path)
+    assert [n.content for n in again.nodes][-1] == "later 1" and not again.unread
+    # Once, not at every save after.
+    _turn_saved(again, tmp_path, 2)
+    assert not (directory / "nodes.json.unopened-2").exists()
+
+
+def test_a_nodes_json_that_cant_be_moved_fails_the_save_and_is_left(tmp_path: Path, monkeypatch):
+    bundle, directory = _saved_twice(tmp_path)
+    newest = (directory / "nodes.json").read_bytes()
+    let_go = _refusing_to_open(monkeypatch, directory / "nodes.json")
+    loaded = load_story_bundle(bundle.story.id, root=tmp_path)
+    let_go()
+    real = os.rename
+
+    def held(source, target, *args, **kwargs):
+        if os.fspath(source) == str(directory / "nodes.json"):
+            raise PermissionError(errno.EACCES, "held by another program", str(source))
+        return real(source, target, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", held)
+        with pytest.raises(OSError, match="held by another program"):
+            _turn_saved(loaded, tmp_path, 1)
+    assert (directory / "nodes.json").read_bytes() == newest
+    assert loaded.unread == {"nodes.json"}  # tried again with the next save
+    save_story_bundle(loaded, root=tmp_path)
+    assert (directory / "nodes.json.unopened").read_bytes() == newest
+
+
+def test_a_story_that_is_only_read_keeps_its_nodes_json_where_it_is(tmp_path: Path, monkeypatch):
+    """Moved aside as the story was read, one read that failed (for a copy
+    made of the story, the plot editor's look) set a good file aside for
+    good: the story then opened a save behind, "nodes.json is missing", and
+    nothing looked at the file that held its newest messages."""
+    bundle, directory = _saved_twice(tmp_path)
+    lock = folder_lock.hold(tmp_path)
+    try:
+        before = _folder_as_bytes(directory)
+        let_go = _refusing_to_open(monkeypatch, directory / "nodes.json")
+        load_story_bundle(bundle.story.id, root=tmp_path)  # read, and nothing saved
+        let_go()
+        assert _folder_as_bytes(directory) == before
+        later = load_story_bundle(bundle.story.id, root=tmp_path)
+        assert len(later.nodes) == 4 and later.notices == [] and not later.unread
+    finally:
+        lock.release()
+
+
+def test_a_save_with_no_file_handle_to_be_had_moves_nothing_away(tmp_path: Path, monkeypatch):
+    """Any error opening nodes.json at a save was taken for "this file can't
+    be opened": a save with no file handle to be had moved the story's own
+    nodes.json away and then failed, and a story saved once opened with no
+    messages at all."""
+    bundle = bundle_of(chain(3))
+    save_story_bundle(bundle, root=tmp_path)  # saved once: no backup
+    directory = story_dir(bundle.story.id, tmp_path)
+    loaded = load_story_bundle(bundle.story.id, root=tmp_path)
+    _refusing_to_open(monkeypatch, directory / "nodes.json", errno.EMFILE)
+    loaded.nodes[-1].content = "changed"
+    try:
+        save_story_bundle(loaded, root=tmp_path)
+    except OSError:
+        pass  # it may fail: there is no handle to be had
+    assert (directory / "nodes.json").is_file()
+    assert not (directory / "nodes.json.unopened").exists()
+
+
+def test_the_copy_a_session_saves_settles_the_unread_file_for_the_session(
+    tmp_path: Path, monkeypatch
+):
+    """A session saves a copy of its story (what a memory-only scene leaves
+    out): the copy and the story share what wasn't read, so the file is
+    moved once and the next save moves nothing."""
+    bundle, directory = _saved_twice(tmp_path)
+    let_go = _refusing_to_open(monkeypatch, directory / "nodes.json")
+    loaded = load_story_bundle(bundle.story.id, root=tmp_path)
+    let_go()
+    save_story_bundle(loaded.model_copy(update={"nodes": list(loaded.nodes)}), root=tmp_path)
+    assert (directory / "nodes.json.unopened").exists() and loaded.unread == set()
+    save_story_bundle(loaded.model_copy(update={"nodes": list(loaded.nodes)}), root=tmp_path)
+    assert not (directory / "nodes.json.unopened-2").exists()
+
+
+# --- what a reader of the fixes found: scans of every story, and the list against opening ----
+
+
+def test_one_storys_odd_file_stops_no_scan_of_every_story(tmp_path: Path):
+    """Two scans of every story still stopped at one story's file: a card's
+    link whose id is a list (the question a card's Delete asks), and prompt
+    edits that are a list or text ("Copy from another story")."""
+    from sealedlore.storage.paths import stories_dir
+    from sealedlore.storage.repository import stories_linking, stories_with_prompt_edits
+
+    def folder(name: str, story: dict, cast: list) -> None:
+        made = stories_dir(tmp_path) / name
+        made.mkdir(parents=True)
+        (made / "story.json").write_text(json.dumps(story), encoding="utf-8")
+        (made / "cast.json").write_text(json.dumps(cast), encoding="utf-8")
+
+    edit = {"key": "storyteller.rules", "text": "Keep it short.", "default_sha": "x"}
+    folder(
+        "good",
+        {"title": "Good", "prompt_edits": {"storyteller.rules": edit}},
+        [{"name": "Elena Ruiz", "linked": {"card_id": "card-1"}}],
+    )
+    folder(
+        "odd",
+        {"title": "Odd", "prompt_edits": ["a list"]},
+        [
+            {"name": "Marcus Hale", "linked": {"card_id": ["card-1"]}},
+            {"name": "Jane Moss", "linked": {"card_id": {"id": "card-1"}}},
+        ],
+    )
+    folder("words", {"title": "Words", "prompt_edits": "text"}, [])
+    assert stories_linking({"card-1"}, tmp_path) == ["Good"]
+    assert [found[0] for found in stories_with_prompt_edits(tmp_path)] == ["good"]
+    # And a story whose own file can't be read still links by its cards.
+    (stories_dir(tmp_path) / "good" / "story.json").write_text("{cut", encoding="utf-8")
+    assert stories_linking({"card-1"}, tmp_path) == ["good"]
+
+
+def test_your_characters_nested_too_deep_are_refused_in_words(tmp_path: Path):
+    """story.json gone and cast.json nested deeper than Python reads raised a
+    RecursionError past the page, which takes what a folder says it can't
+    read."""
+    folder = collection_dir(tmp_path)
+    folder.mkdir(parents=True)
+    levels = 200_000
+    (folder / "cast.json").write_text("[" * levels + "]" * levels, encoding="utf-8")
+    with pytest.raises(ValueError, match="cast.json can't be read"):
+        collection.load_collection(tmp_path)
+    assert sorted(path.name for path in folder.iterdir()) == ["cast.json"]
+
+
+def test_the_list_says_what_opening_says_of_an_emptied_nodes_json(tmp_path: Path):
+    """nodes.json holding no messages, the story at one, and a backup that
+    can't be read: opening refuses, and the Stories list showed "0 messages"
+    with no word."""
+    from sealedlore.storage.library import story_listings
+
+    bundle, directory = _saved_twice(tmp_path)
+    (directory / "nodes.json").write_text("[]", encoding="utf-8")
+    (directory / "nodes.json.bak").write_text('[{"id": "cut', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_story_bundle(bundle.story.id, root=tmp_path)
+    [listing] = story_listings(tmp_path)
+    assert listing.error and "backup can't be read" in listing.error

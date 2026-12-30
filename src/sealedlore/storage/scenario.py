@@ -21,6 +21,8 @@ from sealedlore.models.story import Story, StorySetup
 from sealedlore.models.supporting import SupportingCast
 from sealedlore.models.swap import Swap
 from sealedlore.storage.atomic import (
+    CONTAINERS_USUAL,
+    VALUES_USUAL,
     NumberTooLong,
     atomic_write_bytes,
     loads,
@@ -495,7 +497,10 @@ def read_scenario(path: Path, raw: bytes | None = None) -> Scenario:
     try:
         text = Path(path).read_text(encoding="utf-8") if raw is None else raw.decode("utf-8")
         # A lone surrogate as U+FFFD: nothing holding one can be saved.
-        data = whole_characters(loads(text))
+        # At no more lists, objects and values than any scenario holds (its
+        # pictures are text without a comma): at a whole backup's, a file
+        # of 32 MB was read to 0.9 GB.
+        data = whole_characters(loads(text, CONTAINERS_USUAL, 4 * VALUES_USUAL))
     except OSError as exc:
         raise ScenarioError(f"Couldn't read {path}: {exc.strerror or exc}") from exc
     except NumberTooLong as exc:

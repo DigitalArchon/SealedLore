@@ -48,6 +48,7 @@ from sealedlore.models.scene import SceneState
 from sealedlore.models.story import OpeningPicture, new_story_style
 from sealedlore.models.tavern import CardAsset, TavernFields
 from sealedlore.storage.atomic import (
+    VALUES_USUAL,
     NestedTooDeep,
     json_for_others,
     nests_deeper,
@@ -335,7 +336,9 @@ def _mended(data: Any, name: str) -> Any:
 
 def _decoded(text: str, name: str) -> Any:
     try:
-        return outside_json(base64.b64decode(text.strip(), validate=False).decode("utf-8"))
+        return outside_json(
+            base64.b64decode(text.strip(), validate=False).decode("utf-8"), values=VALUES_USUAL
+        )
     except NestedTooDeep as exc:
         raise _too_deep(name) from exc
     except ValueError as exc:
@@ -402,7 +405,7 @@ def _charx_card(source: BinaryIO, name: str) -> TavernCard:
         if card is None:
             raise CardError(f"{name} has no card.json in it.")
         try:
-            parsed = outside_json(card.decode("utf-8-sig"))
+            parsed = outside_json(card.decode("utf-8-sig"), values=VALUES_USUAL)
         except NestedTooDeep as exc:
             raise _too_deep(name) from exc
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
