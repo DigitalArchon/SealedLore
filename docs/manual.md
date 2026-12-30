@@ -3051,9 +3051,9 @@ or reasoning. In the terminal: `sealedlore export <id> <file> [--markdown]`,
 `sealedlore import <backup>` and `sealedlore scenario import <scenario.json>`
 (the terminal keeps the two apart, and has no plot-file import). The
 terminal's two imports leave out any picture whose hidden data they can't
-remove (a GIF, BMP or TIFF, say), naming each: import the file in the app to
-keep such a picture, which draws it again without the hidden data where it
-can. In the app, a picture nothing can clean is left out too, and the import
+remove (a GIF, BMP or TIFF, say), or that has more than 32 million pixels,
+naming each: import the file in the app to keep such a picture, which draws
+it again, smaller or without the hidden data, where it can. In the app, a picture nothing can clean is left out too, and the import
 says how many were.
 
 **Notices.** A notice in the status bar covers the controls on its left

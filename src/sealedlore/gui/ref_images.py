@@ -54,7 +54,12 @@ from sealedlore.gui.picture_words import AGAIN_LABEL, EDIT_LABEL
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.ids import new_id
 from sealedlore.models.image import ImageRef
-from sealedlore.storage.image_meta import MetadataError, picture_kind, strip_metadata
+from sealedlore.storage.image_meta import (
+    PIXELS_MOST,
+    MetadataError,
+    picture_kind,
+    strip_metadata,
+)
 from sealedlore.storage.images import IMAGES_DIR, REFS_DIR
 from sealedlore.storage.picture_store import PictureStore
 
@@ -65,13 +70,7 @@ MAX_BYTES = 3 * 1024 * 1024
 # first, `load_image`) or on this computer: none of any use is larger.
 PICTURE_FILE_MOST = 256 * 1024 * 1024
 # The most pixels a picture from someone else's backup, scenario or card may
-# keep (`clean_incoming`): pictures an image model draws at 4K are about 16
-# million. Every picture is decoded whole, on the window's thread, each time
-# its message is built, and a file says nothing of what that costs: 8000 by
-# 8000 pixels of one colour are 249 KB as a PNG and most of a second and 256
-# MB to decode, so six under one passage held a story's opening for five
-# seconds, and a hundred would for a minute and a half, every time.
-PIXELS_MOST = 32_000_000
+# keep (`clean_incoming`) is storage's `PIXELS_MOST`, the command line's too.
 # Past this a picture isn't read even to be made smaller (Qt reads none of
 # four bytes a pixel that is larger): it is left out.
 PIXELS_READ_MOST = 64_000_000

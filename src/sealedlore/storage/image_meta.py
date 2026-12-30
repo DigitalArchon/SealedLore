@@ -32,6 +32,61 @@ class MetadataError(ValueError):
     """A picture whose hidden data can't be removed, said in plain words."""
 
 
+# The most pixels a picture from someone else's backup, scenario or card may
+# keep: pictures an image model draws at 4K are about 16 million. Every
+# picture is decoded whole, on the window's thread, each time its message is
+# built, and a file says nothing of what that costs: 8000 by 8000 pixels of
+# one colour are 249 KB as a PNG and most of a second and 256 MB to decode, so
+# six under one passage held a story's opening for five seconds, and a
+# hundred would for a minute and a half, every time. The window's imports
+# make such a picture smaller (gui/ref_images.py `clean_incoming`); the
+# command line's, with nothing to draw one again with, leave it out
+# (storage/scenario.py `leave_out_uncleaned`).
+PIXELS_MOST = 32_000_000
+
+_JPEG_FRAMES = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}  # the SOF markers
+
+
+def pixels_claimed(data: bytes) -> int:
+    """How many pixels a JPEG, PNG or WebP says it has, by its header alone
+    (nothing is decoded); 0 for anything else, or a header that can't be
+    followed."""
+    if data.startswith(PNG_SIGNATURE) and data[12:16] == b"IHDR" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big") * int.from_bytes(data[20:24], "big")
+    if data.startswith(JPEG_SIGNATURE):
+        pos, end = 2, len(data)
+        while pos + 4 <= end and data[pos] == 0xFF:
+            code = data[pos + 1]
+            if code == 0xFF:
+                pos += 1  # fill
+                continue
+            if code in (0xD8, 0x01) or 0xD0 <= code <= 0xD7:
+                pos += 2  # markers with nothing after them
+                continue
+            if code in _JPEG_FRAMES:
+                if pos + 9 > end:
+                    return 0
+                height = int.from_bytes(data[pos + 5 : pos + 7], "big")
+                width = int.from_bytes(data[pos + 7 : pos + 9], "big")
+                return width * height
+            if code in (0xDA, 0xD9):
+                return 0  # the scan, or the end, with no frame before it
+            pos += 2 + int.from_bytes(data[pos + 2 : pos + 4], "big")
+        return 0
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        kind = data[12:16]
+        if kind == b"VP8X":
+            width = 1 + int.from_bytes(data[24:27], "little")
+            return width * (1 + int.from_bytes(data[27:30], "little"))
+        if kind == b"VP8 " and data[23:26] == b"\x9d\x01\x2a":
+            width = int.from_bytes(data[26:28], "little") & 0x3FFF
+            return width * (int.from_bytes(data[28:30], "little") & 0x3FFF)
+        if kind == b"VP8L" and data[20] == 0x2F:
+            bits = int.from_bytes(data[21:25], "little")
+            return ((bits & 0x3FFF) + 1) * (((bits >> 14) & 0x3FFF) + 1)
+    return 0
+
+
 def picture_kind(data: bytes) -> str | None:
     """The file's extension by its content: ".jpg", ".png", ".webp", or None."""
     if data.startswith(JPEG_SIGNATURE):

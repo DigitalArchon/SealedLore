@@ -29,7 +29,9 @@ from sealedlore.storage.atomic import (
     whole_characters,
 )
 from sealedlore.storage.image_meta import (
+    PIXELS_MOST,
     MetadataError,
+    pixels_claimed,
     raster_kind,
     strip_metadata,
     stripped_or_same,
@@ -144,6 +146,7 @@ def leave_out_uncleaned(bundle: StoryBundle) -> list[str]:
     picture, a video and the records stay as they are. A line for each left
     out, to be said, and one on how to keep them."""
     left: dict[str, str] = {}
+    large: list[str] = []
     for relative, data in bundle.pending_files.items():
         if relative in RECORD_FILES or is_mp4(data):
             continue
@@ -152,16 +155,27 @@ def leave_out_uncleaned(bundle: StoryBundle) -> list[str]:
         except MetadataError as exc:
             if raster_kind(data) is not None:
                 left[relative] = str(exc)
-    if not left:
+            continue
+        if pixels_claimed(data) > PIXELS_MOST:
+            # The window makes such a picture smaller as it comes in: kept as
+            # it came here, it held the window each time its message was built.
+            large.append(relative)
+    if not left and not large:
         return []
-    forget_pictures(bundle, left)
+    forget_pictures(bundle, [*left, *large])
+    most = PIXELS_MOST // 1_000_000
     return [
         *(
             f"Left out the picture {relative}: its hidden data couldn't be removed here ({why})."
             for relative, why in left.items()
         ),
+        *(
+            f"Left out the picture {relative}: it has more than {most} million pixels, more "
+            "than any SealedLore shows."
+            for relative in large
+        ),
         "To keep such a picture, import the file in the app (File → Import…): it draws the "
-        "picture again without its hidden data, where it can.",
+        "picture again, smaller or without its hidden data, where it can.",
     ]
 
 

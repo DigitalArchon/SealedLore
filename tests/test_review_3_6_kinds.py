@@ -9,11 +9,13 @@ import json
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import threading
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import httpx
@@ -23,19 +25,24 @@ import sealedlore.engine.session as session_module
 from sealedlore.engine.characters import ITEMS_READ_MOST, parse_suggestions
 from sealedlore.engine.plot_file import check_plot_document
 from sealedlore.engine.reactions import apply_views, content_sha, passage_views, seen_part
+from sealedlore.models.character import Character
 from sealedlore.models.config import ProviderConfig
-from sealedlore.models.image import GeneratedImage
+from sealedlore.models.image import GeneratedImage, ImageRef
 from sealedlore.models.plot_file import FactDoc, PlotDocument
 from sealedlore.models.scene import SceneState
+from sealedlore.models.story import Story
 from sealedlore.phone import api as phone_api
 from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.local_images import dimensions
 from sealedlore.providers.private_mode import PrivateModeProvider
 from sealedlore.providers.tee import TeeClient
 from sealedlore.storage import atomic, collection
+from sealedlore.storage import scenario as scenario_module
+from sealedlore.storage.image_meta import PNG_SIGNATURE, pixels_claimed
 from sealedlore.storage.images import add_generated_images, clean_story_images
 from sealedlore.storage.paths import COLLECTION_ID, collection_dir
-from sealedlore.storage.repository import load_story_bundle, save_story_bundle
+from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
+from sealedlore.storage.scenario import leave_out_uncleaned
 from sealedlore.storage.tavern_cards import CardError, read_card
 from tests.test_passage_views import BOTH, moved, passage, view_calls
 from tests.test_phone_api import make
@@ -620,3 +627,68 @@ def test_the_release_holds_every_file_it_attaches_to_what_the_build_job_uploaded
     assert run(script, UPLOADED=uploaded).returncode == 0
     (dist / "tor" / "another.deb").write_bytes(b"put there by another job of the run")
     assert run(script, UPLOADED=uploaded).returncode == 1
+
+
+# --- what a reader of the fixes found: a picture of too many pixels, by the command line ----
+
+
+def a_png(width: int, height: int) -> bytes:
+    """A whole PNG of one colour, as small as it can be written."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        )
+
+    rows = zlib.compress((b"\0" + bytes(3 * width)) * height, 9)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return PNG_SIGNATURE + chunk(b"IHDR", header) + chunk(b"IDAT", rows) + chunk(b"IEND", b"")
+
+
+def test_a_pictures_pixels_are_read_from_its_header_alone():
+    assert pixels_claimed(a_png(40, 30)) == 1200
+    assert pixels_claimed(PNG_SIGNATURE + bytes(4) + b"IHDR" + struct.pack(">II", 60000, 60000))
+    frame = b"\xff\xc0" + struct.pack(
+        ">HBHH", 17, 8, 300, 200
+    )  # a JPEG's frame: 200 wide, 300 high
+    jpeg = b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 4) + b"JF" + frame
+    assert pixels_claimed(jpeg) == 60000
+    lossless = (
+        b"RIFF" + bytes(4) + b"WEBPVP8L" + bytes(4) + b"\x2f" + struct.pack("<I", 99 | 49 << 14)
+    )
+    assert pixels_claimed(lossless + bytes(8)) == 100 * 50
+    extended = b"RIFF" + bytes(4) + b"WEBPVP8X" + bytes(8) + (399).to_bytes(3, "little")
+    assert pixels_claimed(extended + (299).to_bytes(3, "little")) == 400 * 300
+    for nothing in (
+        b"",
+        b"GIF89a" + bytes(20),
+        b"\xff\xd8\xff",
+        PNG_SIGNATURE,
+        b"RIFF" + bytes(30),
+    ):
+        assert pixels_claimed(nothing) == 0
+
+
+def test_the_command_lines_import_leaves_out_a_picture_of_too_many_pixels(monkeypatch):
+    """A picture claiming 64 million pixels is 249 KB as a file and most of a
+    second to decode each time its message is built. The window's imports
+    were given a limit; the command line's, moved onto a path of their own
+    the same night, kept such a picture as it came, with nothing said."""
+    monkeypatch.setattr(scenario_module, "PIXELS_MOST", 1000)
+    story = Story(title="Theirs")
+    owner = Character(
+        name="Ann Marsh",
+        reference_images=[
+            ImageRef(id="r1", file="images/refs/big.png"),
+            ImageRef(id="r2", file="images/refs/small.png"),
+        ],
+    )
+    bundle = StoryBundle(story=story, cast=[owner])
+    bundle.pending_files = {
+        "images/refs/big.png": a_png(40, 30),
+        "images/refs/small.png": a_png(20, 20),
+    }
+    said = leave_out_uncleaned(bundle)
+    assert list(bundle.pending_files) == ["images/refs/small.png"]
+    assert [ref.id for ref in owner.reference_images] == ["r2"]
+    assert len(said) == 2 and "images/refs/big.png" in said[0] and "pixels" in said[0]
