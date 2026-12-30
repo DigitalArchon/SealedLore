@@ -303,5 +303,5 @@ def test_setup_fills_every_job_of_a_profile_into_the_story(app) -> None:
         assert field.text().startswith("private/"), role
     dialog._save_models(story)
     assert story.defaults.summarization_model == "private/glm-5-3"
-    assert story.defaults.lore_model == "private/deepseek-v4-1-flash"
+    assert story.defaults.lore_model == "private/deepseek-v4-1-flash-1214"
     dialog.deleteLater()

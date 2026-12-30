@@ -70,10 +70,12 @@ def test_tinfoil_keeps_the_private_profiles_models():
     from sealedlore.engine.model_profiles import NANOGPT_PRIVATE_MODELS, TINFOIL_MODELS
 
     assert TINFOIL_MODELS["story"] == SERVICE_MODELS["tinfoil"]["model"]
-    # The same models as NanoGPT's Private Mode, under Tinfoil's names.
-    assert {k: v.removeprefix("private/") for k, v in NANOGPT_PRIVATE_MODELS.items()} == (
-        TINFOIL_MODELS
-    )
+    # The same models as NanoGPT's Private Mode, under Tinfoil's names: DeepSeek's by
+    # its build there, as NanoGPT refuses a reply under another name than it was asked for.
+    assert {
+        k: v.removeprefix("private/").removesuffix("-1214")
+        for k, v in NANOGPT_PRIVATE_MODELS.items()
+    } == TINFOIL_MODELS
 
 
 @pytest.mark.parametrize("service", ["tinfoil", "kitani"])

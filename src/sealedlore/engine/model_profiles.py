@@ -70,12 +70,14 @@ _LISTED = {
 
 # Private's models on each service, by job (read from both services' lists,
 # Nov 18 2026: the same models, NanoGPT's under its Private Mode names). The
-# rest of the jobs fall back to them.
+# rest of the jobs fall back to them. DeepSeek by its December build on NanoGPT:
+# Tinfoil answers "deepseek-v4-1-flash" as "deepseek-v4-1-flash-1214" (live, Dec
+# 30 2026), and NanoGPT refuses a reply under another name than it authorised.
 NANOGPT_PRIVATE_MODELS = {
     "story": "private/glm-5-3",
     "scene": "private/glm-5-3",
-    "plot": "private/deepseek-v4-1-flash",
-    "lore": "private/deepseek-v4-1-flash",
+    "plot": "private/deepseek-v4-1-flash-1214",
+    "lore": "private/deepseek-v4-1-flash-1214",
 }
 # Tinfoil's are what a new setup there starts with (models/config.py).
 TINFOIL_MODELS = {

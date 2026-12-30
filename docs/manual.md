@@ -934,8 +934,9 @@ SealedLore:
   recommended one where nothing measured better. Several times the cost of
   Default.
 - **Private**: end-to-end encrypted models for every job, on NanoGPT's Private
-  Mode (`private/glm-5-3` writes and reads the scene, `private/deepseek-v4-1-flash`
-  directs the plot and picks lore), or the same models on Tinfoil's own endpoint
+  Mode (`private/glm-5-3` writes and reads the scene,
+  `private/deepseek-v4-1-flash-1214` directs the plot and picks lore), or the same
+  models on Tinfoil's own endpoint
   when that is your default or you have no NanoGPT one. Filling it in says
   what still leaves your computer unencrypted: lore sent for embeddings while
   semantic retrieval is on, Jev if large lorebooks use it, and pictures and
@@ -1046,12 +1047,12 @@ changes until you press Save.
 |---|---|---|
 | NanoGPT | Claude Sonnet 4.6, then `z-ai/glm-5.3` for the scene | `deepseek/deepseek-v4.1-flash` |
 | Tinfoil (end-to-end encrypted) | `glm-5-3` | `deepseek-v4-1-flash` |
-| Chutes (its TEE models, end-to-end encrypted) | `zai-org/GLM-5.2-TEE` | `deepseek-ai/DeepSeek-V4-Flash-0731-TEE` |
+| Chutes (its TEE models, end-to-end encrypted) | `zai-org/GLM-5.2-TEE` | `deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE` |
 | Kitani (free tier) | `qwen/qwen4-35b-a3b-uncensored` | `qwen/qwen4-35b-a3b` |
 
-Tinfoil's are the same models as NanoGPT's private ones. Chutes serves neither
+Tinfoil's are the same models as NanoGPT's private ones. Chutes serves no GLM 5.3
 in a TEE, so it gets the nearest it does: GLM 5.2 read scenes and plots about
-as well as GLM 5.3 when measured. Kitani's are the best of its four free models
+as well when measured. Kitani's are the best of its four free models
 (measured on the same models through NanoGPT, at a 28,000-token budget): as a
 storyteller, well behind GLM 5.3, with about twice its faults; for the scene,
 like other models that don't reason (about 80 rosters of 94 right, against GLM

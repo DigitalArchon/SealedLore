@@ -266,12 +266,6 @@ RECOMMENDED_TEXT_MODELS: dict[str, tuple[RecommendedModel, ...]] = {
             "included in a NanoGPT subscription.",
         ),
         RecommendedModel(
-            id="mistralai/mistral-medium-3.1",
-            label="Mistral Medium 3.1",
-            note="As sound (6 wrong answers in 138) and the quickest, about 1s before the "
-            "turn, but priced per call: about 0.05¢.",
-        ),
-        RecommendedModel(
             id="z-ai/glm-5.3",
             label="GLM 5.3",
             note="As sound (3 wrong in 138) and included in the subscription, but about 6s "
@@ -860,9 +854,9 @@ def chutes_tee(model: str, base_url: str) -> bool:
 # the measured ones above (it serves them all). Tinfoil's and Chutes' are their
 # private models: on Tinfoil the same as NanoGPT's Private Mode (GLM 5.3 writes
 # and reads the scene, DeepSeek V4.1 Flash runs the plot and the lore); Chutes
-# serves no GLM 5.3 or V4.1 Flash in a TEE, so its nearest (GLM 5.2, which read
-# scenes and plots about as well as GLM 5.3 when measured in Sept 2026, and
-# DeepSeek V4 Flash). Kitani's: free models, measured (KITANI_STORY_MODEL).
+# serves no GLM 5.3 in a TEE, so its nearest (GLM 5.2, which read scenes and plots
+# about as well when measured in Sept 2026), with DeepSeek V4.1 Flash by its
+# December build. Kitani's: free models, measured (KITANI_STORY_MODEL).
 SERVICE_MODELS: dict[str, dict[str, str]] = {
     "nanogpt": {"model": DEFAULT_STORY_MODEL, **RECOMMENDED_MODELS},
     "tinfoil": {
@@ -874,8 +868,8 @@ SERVICE_MODELS: dict[str, dict[str, str]] = {
     "chutes": {
         "model": "zai-org/GLM-5.2-TEE",
         "scene_model": "zai-org/GLM-5.2-TEE",
-        "plot_model": "deepseek-ai/DeepSeek-V4-Flash-0731-TEE",
-        "lore_model": "deepseek-ai/DeepSeek-V4-Flash-0731-TEE",
+        "plot_model": "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
+        "lore_model": "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE",
     },
     "kitani": {
         "model": KITANI_STORY_MODEL,
