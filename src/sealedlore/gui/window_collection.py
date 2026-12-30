@@ -109,6 +109,7 @@ from sealedlore.storage.tavern_lore import (
     open_lorebook,
     world_bytes,
 )
+from sealedlore.storage.video_meta import is_mp4, strip_video_metadata, video_kind
 
 COLLECTION_TIP = (
     "Characters you keep for any story or chat: import SillyTavern cards, make your own, "
@@ -129,6 +130,12 @@ def _everything(card: Character) -> str:
 
 # A card written from here says where it came from when it says nothing itself.
 MADE_HERE = "the author's own characters"
+# Said of a video added to a card's files whose hidden data couldn't be
+# removed (`_card_file_from`): it is kept, as a card's other files are.
+VIDEO_AS_IT_CAME = (
+    "added as it came. Its hidden data (where and when it was made, and with what) couldn't "
+    "be removed ({why}), and goes with the card wherever the card goes."
+)
 # Field edits are kept this long after the last keystroke.
 SAVE_DELAY_MS = 400
 
@@ -1469,28 +1476,38 @@ class CollectionWindow:
             return
         store = self._collection_store()
         refused: list[str] = []
+        notes: list[str] = []
         for name, data in zip(chosen, found, strict=True):
             path = Path(name)
-            read = str(data) if isinstance(data, OSError) else self._card_file_from(path, data)
+            said: list[str] = []
+            if isinstance(data, OSError):
+                read: tuple[bytes, str] | str = str(data)
+            else:
+                read = self._card_file_from(path, data, said)
             if isinstance(read, str):
                 refused.append(f"{path.name}: {read}")
                 continue
             data, ext = read
             collection.add_file(card, store, path.stem, ext, data, TYPES[0][0])
+            notes += [f"{path.name}: {note}" for note in said]
         added = len(chosen) - len(refused)
         if added:
             self._files_changed(card, len(card.tavern.assets) - 1)
             self.statusBar().showMessage(
                 f"Added {added} file{'s' if added != 1 else ''} to {card.name}'s card.", 6000
             )
-        if refused:
-            self._say_left_out("Files for a card", f"Added {added}.", refused)
+        if refused or notes:
+            self._say_left_out("Files for a card", f"Added {added}.", refused + notes)
 
-    def _card_file_from(self, path: Path, data: bytes | None = None) -> tuple[bytes, str] | str:
+    def _card_file_from(
+        self, path: Path, data: bytes | None = None, said: list[str] | None = None
+    ) -> tuple[bytes, str] | str:
         """A file from disk as a card keeps one: (its bytes, its ending), or
         why it can't be. A picture is stripped of its hidden data as any
         picture coming in is (re-encoded where it can't be), a video stripped
-        too, anything else kept as it is. `data`: its bytes, read already."""
+        too, anything else kept as it is. `data`: its bytes, read already.
+        `said`: what the author should know of a file that is kept all the
+        same (a video whose hidden data couldn't be removed)."""
         try:
             # No larger than a card read back takes one (a CHARX's files are
             # each read to this): larger, it went out with an export and was
@@ -1502,6 +1519,19 @@ class CollectionWindow:
         except OSError as exc:
             return str(exc)
         ext = path.suffix.lstrip(".")
+        if video_kind(data) is not None:
+            # A video is kept either way, as a card's other files are; but a
+            # clip of the author's own kept as it came (one the stripper
+            # can't follow, any WebM) went onto the card, and out with it in
+            # an export, without a word, where a picture is refused.
+            try:
+                if not is_mp4(data):
+                    raise MetadataError("it isn't an MP4 or QuickTime video")
+                return strip_video_metadata(data), ext
+            except MetadataError as exc:
+                if said is not None:
+                    said.append(VIDEO_AS_IT_CAME.format(why=exc))
+                return data, ext
         if not raster_kind(data):
             return stripped_or_same(data), ext
         # Any picture made of pixels, not only those stripped in place: a GIF,
@@ -1527,7 +1557,8 @@ class CollectionWindow:
         ok, data = self._fetched(chosen, "Not replaced")
         if not ok:
             return
-        read = self._card_file_from(Path(chosen), data)
+        said: list[str] = []
+        read = self._card_file_from(Path(chosen), data, said)
         if isinstance(read, str):
             self._warn_plain("Not replaced", f"{Path(chosen).name}: {read}")
             return
@@ -1548,6 +1579,12 @@ class CollectionWindow:
         self.statusBar().showMessage(
             f"Replaced {asset.name or asset.type} on {card.name}'s card.", 6000
         )
+        if said:
+            self._say_left_out(
+                "Files for a card",
+                f"Replaced {asset.name or asset.type}.",
+                [f"{Path(chosen).name}: {note}" for note in said],
+            )
 
     def _add_card_link(self, card: Character) -> None:
         address, ok = QInputDialog.getText(

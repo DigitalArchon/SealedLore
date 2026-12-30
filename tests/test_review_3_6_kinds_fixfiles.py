@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import builtins
 import errno
+import hashlib
 import io
 import json
 import os
@@ -27,10 +28,12 @@ from sealedlore.models.video import GeneratedVideo
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import collection, collection_backup, folder_lock, tavern_cards
 from sealedlore.storage import template_pictures as kept_pictures
+from sealedlore.storage.image_meta import MetadataError, stripped_or_same
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import DiskPictures
 from sealedlore.storage.repository import load_story_bundle, save_story_bundle
+from sealedlore.storage.video_meta import strip_video_metadata
 from tests.test_images import PNG
 from tests.test_saving import _saved_twice, _turn_saved, bundle_of, chain
 
@@ -679,3 +682,183 @@ def test_a_backups_characters_of_millions_of_empty_lists_are_refused_unparsed(mo
         with collection_backup.open_backup(Path("theirs.zip"), data):
             pass
     assert all(size < 1_000_000 for size in parsed), "the characters were never parsed"
+
+
+# --- 11: a video's tracks that are neither pictures nor sound ----------------------------
+
+
+def _mp4_box(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", len(body) + 8) + kind + body
+
+
+FRAME = b"\x00\x00\x00\x0e\x65the-picture"
+SOUND = b"\x21\x10the-sound!"
+GPS_TEXT = b"\x00\x24HOME 52.5200N 13.4050E SUBTITLE-GPS"
+GPS_DATA = b"GPS5\x6c\x04\x00\x01TELEMETRY-GPS-MARK"
+REEL = b"\x00\x00\x00\x00REEL"
+ALIAS = b"Macintosh HD:Users:john:Movies:first-cut.mov"
+MDAT_AT = 32 + 8  # after ftyp, and mdat's own header
+
+
+def _mp4_track(
+    number: int,
+    handler: bytes,
+    entry: bytes,
+    samples: list[tuple[int, bytes]],
+    *,
+    refers: bytes = b"",
+    reference: bytes | None = None,
+) -> bytes:
+    """A track whose sample table says where its samples stand: each
+    (offset in the file, the sample) a chunk of one."""
+    tkhd = _mp4_box(b"tkhd", bytes(12) + struct.pack(">I", number) + bytes(68))
+    hdlr = _mp4_box(b"hdlr", bytes(8) + handler + bytes(12) + b"Handler\0")
+    count = struct.pack(">I", len(samples))
+    stsd = _mp4_box(b"stsd", bytes(4) + struct.pack(">I", 1) + entry)
+    stsc = _mp4_box(b"stsc", bytes(4) + struct.pack(">IIII", 1, 1, 1, 1))
+    stsz = _mp4_box(
+        b"stsz", bytes(8) + count + b"".join(struct.pack(">I", len(s)) for _at, s in samples)
+    )
+    stco = _mp4_box(
+        b"stco", bytes(4) + count + b"".join(struct.pack(">I", at) for at, _s in samples)
+    )
+    stbl = _mp4_box(b"stbl", stsd + _mp4_box(b"stts", bytes(8)) + stsc + stsz + stco)
+    here = _mp4_box(b"url ", b"\x00\x00\x00\x01") if reference is None else reference
+    dref = _mp4_box(b"dref", bytes(4) + struct.pack(">I", 1) + here)
+    minf = _mp4_box(b"minf", _mp4_box(b"nmhd", bytes(4)) + _mp4_box(b"dinf", dref) + stbl)
+    tref = _mp4_box(b"tref", refers) if refers else b""
+    return _mp4_box(
+        b"trak", tkhd + tref + _mp4_box(b"mdia", _mp4_box(b"mdhd", bytes(24)) + hdlr + minf)
+    )
+
+
+def _camera_clip(*, subtitles_at: int | None = None, reference: bytes | None = None) -> bytes:
+    """A clip as a camera writes one: pictures and sound, and beside them a
+    subtitle track and a metadata track of where it was shot, and a timecode
+    track naming its reel, which the pictures' track refers to."""
+    parts = [FRAME, GPS_TEXT, SOUND, GPS_DATA, FRAME, REEL, SOUND]
+    at = [MDAT_AT + sum(len(part) for part in parts[:index]) for index in range(len(parts))]
+    video_entry = _mp4_box(b"avc1", bytes(78) + _mp4_box(b"avcC", b"\x01\x02\x03\x04"))
+    tracks = [
+        _mp4_track(
+            1,
+            b"vide",
+            video_entry,
+            [(at[0], FRAME), (at[4], FRAME)],
+            refers=_mp4_box(b"tmcd", struct.pack(">I", 5))
+            + _mp4_box(b"sync", struct.pack(">I", 2)),
+            reference=reference,
+        ),
+        _mp4_track(2, b"soun", _mp4_box(b"mp4a", bytes(28)), [(at[2], SOUND), (at[6], SOUND)]),
+        _mp4_track(
+            3,
+            b"sbtl",
+            _mp4_box(b"tx3g", bytes(38)),
+            [(at[1] if subtitles_at is None else subtitles_at, GPS_TEXT)],
+        ),
+        _mp4_track(4, b"meta", _mp4_box(b"gpmd", bytes(8)), [(at[3], GPS_DATA)]),
+        _mp4_track(
+            5,
+            b"tmcd",
+            _mp4_box(b"tmcd", bytes(26) + _mp4_box(b"name", b"REEL-A7")),
+            [(at[5], REEL)],
+        ),
+    ]
+    ftyp = _mp4_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2avc1mp41")
+    assert len(ftyp) + 8 == MDAT_AT
+    moov = _mp4_box(b"moov", _mp4_box(b"mvhd", bytes(100)) + b"".join(tracks))
+    return ftyp + _mp4_box(b"mdat", b"".join(parts)) + moov
+
+
+def test_a_videos_tracks_of_where_it_was_shot_are_blanked_and_the_video_untouched():
+    """The stripper kept every track whole: a drone's GPS written as
+    subtitles, an action camera's telemetry in a "metadata" track, a
+    timecode track's reel name all stayed in a clip called clean."""
+    video = _camera_clip()
+    assert video.count(GPS_TEXT) == video.count(GPS_DATA) == 1
+
+    stripped = strip_video_metadata(video)
+
+    assert len(stripped) == len(video), "nothing moves"
+    for hidden in (b"SUBTITLE-GPS", b"TELEMETRY-GPS-MARK", b"REEL-A7", b"sbtl", b"gpmd", b"tx3g"):
+        assert hidden not in stripped
+    # What plays is where it was, to the byte: both tracks' samples, and the
+    # tables that say where they are.
+    for kept in (FRAME, SOUND):
+        first = video.index(kept)
+        second = video.index(kept, first + 1)
+        assert stripped[first : first + len(kept)] == stripped[second : second + len(kept)] == kept
+    for table in (b"stco", b"stsz", b"stsc"):
+        at = video.index(table)
+        assert stripped[at : at + 24] == video[at : at + 24]
+    # The pictures' track no longer refers to the timecode track that went,
+    # and still to its sound.
+    assert struct.pack(">I", 12) + b"tmcd" + struct.pack(">I", 5) not in stripped
+    assert _mp4_box(b"sync", struct.pack(">I", 2)) in stripped
+    assert stripped.count(b"trak") == 2
+    assert strip_video_metadata(stripped) == stripped
+
+
+def test_a_real_clip_with_subtitles_and_a_timecode_track_loses_them_alone():
+    """tests/data/tiny_tracks.mp4: ffmpeg's, a second of a test pattern and
+    a tone, with a subtitle track and a timecode track. Stripped, ffmpeg
+    finds two streams where there were four, and decodes the pictures and
+    the sound to the same bytes as from the file itself (checked by hand, as
+    for tiny.mp4)."""
+    video = (Path(__file__).parent / "data" / "tiny_tracks.mp4").read_bytes()
+    assert video.count(b"SUBTITLE-GPS-MARK") == 2 and b"tmcd" in video and b"tx3g" in video
+    stripped = strip_video_metadata(video)
+    assert len(stripped) == len(video)
+    for hidden in (b"SUBTITLE-GPS-MARK", b"tmcd", b"tx3g", b"test title", b"Lavf", b"x264"):
+        assert hidden not in stripped
+    assert (
+        hashlib.sha256(stripped).hexdigest()
+        == "b8d5ed6c157200e86596e4326774cbb684127eb1aad5680b1e633bb44b391ab0"
+    )
+    assert strip_video_metadata(stripped) == stripped
+
+
+def test_an_alias_to_the_file_a_clip_was_made_from_is_blanked():
+    """QuickTime keeps, in a track's data reference, an alias to the file
+    the clip was made from: its path, with the user's name. For samples that
+    are in the clip itself (the reference says so) a player has no use for it."""
+    alias = _mp4_box(b"alis", b"\x00\x00\x00\x01" + ALIAS)
+    video = _camera_clip(reference=alias)
+    assert ALIAS in video
+    stripped = strip_video_metadata(video)
+    assert len(stripped) == len(video) and ALIAS not in stripped and b"john" not in stripped
+    assert _mp4_box(b"alis", b"\x00\x00\x00\x01" + bytes(len(ALIAS))) in stripped
+    assert strip_video_metadata(stripped) == stripped
+
+
+def test_a_clip_whose_pictures_are_in_another_file_is_never_called_clean():
+    """A reference to another file for the samples: the path can't be
+    blanked without losing them, so the clip can't be cleaned, and says so
+    (it was given back as clean, the path in it)."""
+    video = _camera_clip(reference=_mp4_box(b"alis", b"\x00\x00\x00\x00" + ALIAS))
+    with pytest.raises(MetadataError, match="another file"):
+        strip_video_metadata(video)
+    assert stripped_or_same(video) == video
+
+
+@pytest.mark.parametrize("where", ["the pictures", "the movie header", "past the end"])
+def test_a_track_that_claims_the_videos_own_samples_blanks_nothing(where):
+    """A file made to do harm: its subtitle track says its samples are the
+    video's, or the movie header. Nothing is zeroed that can't be shown to
+    be that track's alone: the file is refused whole, as it came."""
+    clean = _camera_clip()
+    aim = {
+        "the pictures": MDAT_AT + 4,
+        "the movie header": clean.index(b"moov") + 40,
+        "past the end": len(clean) - 8,
+    }[where]
+    video = _camera_clip(subtitles_at=aim)
+    with pytest.raises(MetadataError):
+        strip_video_metadata(video)
+    assert stripped_or_same(video) == video
+
+
+def test_a_clip_in_fragments_with_such_a_track_is_refused_not_half_blanked():
+    video = _camera_clip() + _mp4_box(b"moof", _mp4_box(b"mfhd", bytes(8)))
+    with pytest.raises(MetadataError, match="fragments"):
+        strip_video_metadata(video)

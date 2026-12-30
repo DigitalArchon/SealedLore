@@ -25,8 +25,15 @@ from sealedlore.storage.picture_store import DiskPictures  # noqa: E402
 from sealedlore.storage.repository import load_config  # noqa: E402
 from tests.test_chat_gui import listing, make_chat, wait_for  # noqa: E402
 from tests.test_chat_gui import window as chats  # noqa: E402, F401 - a fixture
+from tests.test_collection_gui import kept_elena  # noqa: E402
+from tests.test_collection_gui import window as characters  # noqa: E402, F401 - a fixture
 from tests.test_images import PNG  # noqa: E402
-from tests.test_review_3_6_kinds_fixfiles import CUT_OFF  # noqa: E402
+from tests.test_review_3_6_kinds_fixfiles import (  # noqa: E402
+    ALIAS,
+    CUT_OFF,
+    _camera_clip,
+    _mp4_box,
+)
 from tests.test_review_3_6_storage_gui import app, disk_, farm  # noqa: E402, F401 - fixtures
 
 # --- 4: what is paid for is on record and said, whatever the list of it holds ------------
@@ -308,3 +315,38 @@ def test_a_card_picture_of_too_many_pixels_is_kept_smaller(app, monkeypatch):  #
     size = ref_images.shape_of(cleaned["picture"])
     assert (size.width(), size.height()) == (100, 100)
     assert ref_images.clean_incoming({"picture": _grey_png(300, 300)}) == {}
+
+
+# --- 11: a video added to a card's files, when its hidden data can't be removed ----------
+
+
+def test_a_video_kept_with_its_hidden_data_on_a_card_is_said(
+    app,  # noqa: F811
+    characters,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """A clip the stripper refuses, and any WebM, went onto the card as it
+    came, and out with it in an export, without a word; for a picture the
+    same tab says its hidden data couldn't be removed. A clip that can be
+    cleaned is, its tracks of where it was shot included, and nothing is said."""
+    elena = kept_elena(characters, tmp_path, monkeypatch)
+    said: list = []
+    monkeypatch.setattr(characters, "_say_left_out", lambda *args: said.append(args))
+    camera, linked, webm = tmp_path / "ride.mp4", tmp_path / "cut.mov", tmp_path / "loop.webm"
+    camera.write_bytes(_camera_clip())
+    linked.write_bytes(_camera_clip(reference=_mp4_box(b"alis", b"\x00\x00\x00\x00" + ALIAS)))
+    webm.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x01" * 40 + b"made at HOME 52.5200N")
+
+    characters._add_card_files(elena, [str(camera)])
+    assert said == [], "cleaned: nothing to say"
+    store = characters._collection_store()
+    (kept,) = [store.read(asset.file) for asset in elena.tavern.assets if asset.held]
+    assert b"SUBTITLE-GPS" not in kept and b"TELEMETRY-GPS-MARK" not in kept
+
+    characters._add_card_files(elena, [str(linked), str(webm)])
+    assert len([asset for asset in elena.tavern.assets if asset.held]) == 3, "kept all the same"
+    (_title, lead, notes) = said[0]
+    assert lead == "Added 2." and len(notes) == 2
+    assert notes[0].startswith("cut.mov: added as it came. Its hidden data")
+    assert notes[1].startswith("loop.webm: added as it came.") and "couldn't be removed" in notes[1]
