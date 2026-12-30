@@ -59,10 +59,12 @@ What stays, in a clip called clean: a codec's own setup and a sample group's
 description, whatever they hold, and what a copy-protected song needs to play,
 the buyer's name in it; the names other encoders than ffmpeg's, x264 and x265
 write into a stream (libfaac's), and any message beside H.264's or H.265's
-pictures but those two encoders' and an AVCHD camera's; an ICC profile in a
-picture that is a file of its own; the brands in `ftyp`; and JPEG previews in a
-track that says it is neither pictures nor sound but describes its samples as
-pictures (none is known to write them so). And two things go that some
+pictures but those two encoders' and an AVCHD camera's; in a picture that is a
+file of its own, an ICC profile, and whatever stands in its coded data (as
+what is written after a JPEG with no end marker does: a decoder takes it for
+more of the picture); the brands in `ftyp`; and JPEG previews in a track that
+says it is neither pictures nor sound but describes its samples as pictures
+(none is known to write them so). And two things go that some
 players use: a 360° video's old kind of description (a `uuid` of XML that
 names the software and the time too), without which it shows flat, and
 iTunes' note of how much silence begins the sound, where no edit list says so

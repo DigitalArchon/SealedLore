@@ -1,17 +1,21 @@
-"""What a fifth reader of the video cleaner found (Dec 30 2026): notes inside
-pictures were searched for as one run of bytes, so a count that lied, or a
-picture cut short, cost the pictures after it, and what stood under other names
-stayed. Each test fails on the cleaner as 710eb593 left it but where it says it
+"""What a fifth and a sixth reader of the video cleaner found (Dec 30 2026).
+Notes inside pictures were searched for as one run of bytes, so a count that
+lied, or a picture cut short, cost the pictures after it, and what stood under
+other names stayed; and then a damaged picture was read as this program would
+have it, not as a decoder does, and lost. Each test fails on the cleaner as
+710eb593 left it, or as 6538350f did ("a sixth reader's"), but where it says it
 is a guard; every file is made here."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 import struct
 import zlib
 
 import pytest
 
+from sealedlore.storage import video_pictures
 from sealedlore.storage.image_meta import PNG_SIGNATURE, MetadataError, orientation_alone
 from sealedlore.storage.video_meta import TracksKept, strip_video_metadata
 from tests.test_review_3_6_checked_video import PLACE, _numbers, _stco, _stsc, _stts, _trak
@@ -34,6 +38,14 @@ from tests.test_review_3_6_kinds_fixvideo import (
 from tests.test_review_3_6_video_notes import AVCHD, _escaped, _taken_out, _tiff
 from tests.test_review_3_6_video_shapes import _drawn, _of_frames, _stsz
 
+
+def _kept(video: bytes) -> bytes:
+    """A clip that isn't called clean, with what could be cleaned of it."""
+    with pytest.raises(TracksKept, match="can't be told from them") as refused:
+        strip_video_metadata(video)
+    return refused.value.cleaned
+
+
 # --- a camera's notes among its H.264 pictures ---------------------------------------------
 
 SHOT = _drawn(b"avc1", _box(b"avcC", b"\x01\x64\x00\x28\xff\xe1\x00"))
@@ -51,7 +63,7 @@ def _message(count: int, entries: bytes = ENTRIES, after: bytes = b"\x80") -> by
     return b"\x06" + _escaped(bytes([5, len(note)]) + note + after)
 
 
-@pytest.mark.parametrize("count", [0, 1, 3, 5, 255])
+@pytest.mark.parametrize("count", [1, 3])
 def test_a_note_that_lies_about_its_length_costs_no_picture(count):
     """One that said 255 entries and held three was blanked to where 255 would
     end: over the pictures after it, in a clip given back as clean."""
@@ -67,6 +79,25 @@ def test_a_note_that_lies_about_its_length_costs_no_picture(count):
     said = read[read.index(AVCHD) + len(AVCHD) + 1 : -1]
     assert set(said) <= {0, 1, 0xFF} and not re.search(rb"\0\0[\0-\2]", left)
     assert strip_video_metadata(stripped) == stripped
+
+
+@pytest.mark.parametrize("count", [0, 5, 255])
+def test_a_note_that_says_more_than_its_message_holds_is_left(count):
+    """A sixth reader's: of the two, the message's length may be the one that
+    is wrong, and what follows it was then left in a clip called clean."""
+    frame = _unit(_message(count)) + _unit(b"\x65" + FRAME)
+    kept = kept_but_for_its_tracks(_movie(*_of_frames(frame, entry=SHOT)))
+    assert frame in kept
+
+
+def test_a_note_within_a_note_goes_with_it():
+    """A sixth reader's: the clip wasn't called clean, with nothing left in it,
+    until it was cleaned a second time."""
+    unit = _message(3, ENTRIES + AVCHD + b"\x01" + ENTRIES[:5])
+    stripped = strip_video_metadata(
+        _movie(*_of_frames(_unit(unit) + _unit(b"\x65" + FRAME), entry=SHOT))
+    )
+    assert ENTRIES[:3] not in stripped and FRAME in stripped
 
 
 @pytest.mark.parametrize("after", [b"\x00\x01\x80", b"\x00\x00\x02\x80", b"\x06\x01\x00\x80"])
@@ -108,12 +139,16 @@ def _block(marker: int, body: bytes) -> bytes:
     return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
 
 
+# One colour's data, and all of it.
+SCAN = _block(0xDA, b"\x01\x01\x00\x00\x3f\x00")
+
+
 def _size(height: int, width: int = 64) -> bytes:
     return _block(0xC0, struct.pack(">BHHB", 8, height, width, 1) + b"\x01\x11\x00")
 
 
 def _jpeg(*blocks: bytes, lines: int = 48, drawn: bytes = FRAME, end: bytes = b"\xff\xd9") -> bytes:
-    return b"\xff\xd8" + b"".join(blocks) + _size(lines) + _block(0xDA, bytes(6)) + drawn + end
+    return b"\xff\xd8" + b"".join(blocks) + _size(lines) + SCAN + drawn + end
 
 
 @pytest.mark.parametrize(
@@ -124,9 +159,8 @@ def _jpeg(*blocks: bytes, lines: int = 48, drawn: bytes = FRAME, end: bytes = b"
         _block(0xE5, PLACE),
         _block(0xE0, b"JFXX\0" + PLACE),
         _block(0xE2, b"MPF\0" + PLACE),
-        PLACE,
     ],
-    ids=["comment", "C2PA", "a maker's own", "a preview", "MPF", "between its parts"],
+    ids=["comment", "C2PA", "a maker's own", "a preview", "MPF"],
 )
 def test_no_note_of_any_kind_stays_in_a_motion_jpeg(note):
     """Only EXIF, XMP and IPTC were looked for."""
@@ -176,11 +210,10 @@ def test_what_follows_a_picture_goes_with_the_note_a_samsung_writes_there():
         (b"\xff\xd9", b""),
         (b"\xff\xd9", bytes(5)),
         (b"\xff\xd9", b"\xff\xff\xff"),
-        (b"\xff\xd9", PLACE),
         (b"", b""),
         (b"", bytes(5)),
     ],
-    ids=["", "zeros between", "ones between", "a note between", "no end", "zeros and no end"],
+    ids=["", "zeros between", "ones between", "no end", "zeros and no end"],
 )
 def test_both_fields_of_an_interlaced_picture_stay(end, between):
     """A guard, but for the notes: a sample of a motion JPEG from an old
@@ -194,6 +227,65 @@ def test_both_fields_of_an_interlaced_picture_stay(end, between):
     clean = _block(0xFE, bytes(len(PLACE)))
     fields = [_jpeg(clean, drawn=b"ODD.", end=end), _jpeg(clean, lines=47, drawn=b"EVEN")]
     assert [stripped.count(field) for field in fields] == [2, 2] and PLACE not in stripped
+
+
+# What a decoder makes something of that isn't as a JPEG is: each was a picture
+# lost, a small copy shown in its place, or a place left, and called clean.
+TABLES = _block(0xDB, b"\0" + bytes(range(1, 65)))
+CODES = _block(0xC4, b"\0\x01" + bytes(15) + b"\x07")
+SMALL = _jpeg(lines=12, drawn=b"SMALL")
+ASTRAY = {
+    "a small copy before it, with no end": b"\xff\xd8" + SMALL[:-2] + _jpeg(),
+    "a small copy before it": b"\xff\xd8" + SMALL + _jpeg(),
+    "a comment longer than it": b"\xff\xd8\xff\xfe\xff\0" + PLACE + _jpeg()[2:],
+    "a maker's block longer than it": b"\xff\xd8\xff\xe5\xff\0" + PLACE + _jpeg()[2:],
+    "a comment that has no length": b"\xff\xd8\xff\xfe\0\0" + _jpeg()[2:],
+    "its end before it": b"\xff\xd8\xff\xd9" + PLACE + _jpeg()[2:],
+    "its end after its size": _jpeg().replace(SCAN, b"\xff\xd9" + SCAN),
+    "its tables a byte short": _jpeg(TABLES.replace(b"\0\x43", b"\0\x42")),
+    "its tables a byte long": _jpeg(TABLES.replace(b"\0\x43", b"\0\x44") + b"\x07"),
+    "its codes longer than their block": _jpeg(CODES.replace(b"\0\x01", b"\0\x02", 1)),
+    "its codes shorter than their block": _jpeg(_block(0xC4, b"\0\x01" + bytes(15) + PLACE)),
+    "a block of no known kind": _jpeg(_block(0xC8, PLACE)),
+    "a lossless one's settings that are none": _jpeg(_block(0xF8, PLACE)),
+    "text between its blocks": _jpeg(PLACE),
+    "a comment after its data": _jpeg(end=_block(0xFE, PLACE) + b"\xff\xd9"),
+    "an end within its data": _jpeg(drawn=b"\x55\xff\xd9\x12" + CODES + SCAN + FRAME),
+    "an end within its last data": _jpeg(drawn=b"\x55\xff\xd9" + FRAME),
+    "two sizes": _jpeg(_size(12)),
+    "data before its size": b"\xff\xd8" + SCAN + FRAME + _jpeg()[2:],
+    "a size of no length": _jpeg(_block(0xC0, b"")),
+}
+
+
+@pytest.mark.parametrize("frame", ASTRAY.values(), ids=ASTRAY)
+def test_a_jpeg_that_isnt_as_a_jpeg_is_stays_as_it_was(frame):
+    """A sixth reader's. The pictures beside it are cleaned all the same."""
+    assert TABLES in _jpeg(TABLES) and CODES in _jpeg(CODES)
+    noted = _jpeg(TABLES, CODES, _block(0xFE, PLACE))
+    clean = _jpeg(TABLES, CODES, _block(0xFE, bytes(len(PLACE))))
+    kept = _kept(_movie(*_of_frames(noted, frame, noted, entry=JPEG)))
+    assert clean + frame + clean in kept
+
+
+@pytest.mark.parametrize(
+    "between", [PLACE, SMALL, _jpeg()[:-2] + PLACE], ids=["text", "a small copy", "a third"]
+)
+def test_two_fields_with_something_between_them_stay_as_they_were(between):
+    """A sixth reader's: where the first ends by mistake, what follows it may be
+    the rest of it."""
+    twice = bytearray(JPEG)
+    twice[8 + 26 : 8 + 28] = struct.pack(">H", 95)
+    frame = _jpeg(drawn=b"ODD.") + between + _jpeg(lines=47, drawn=b"EVEN")
+    assert frame in _kept(_movie(*_of_frames(frame, entry=bytes(twice))))
+
+
+def test_a_picture_in_several_scans_stays_whole():
+    """A guard: a progressive one's tables stand between its scans, and its
+    data has restarts in it and zeros after an 0xFF."""
+    scans = CODES + SCAN + b"\x12\xff\0\xff\xd0\x34\xff\xd7" + TABLES + SCAN + FRAME
+    whole = _jpeg(_block(0xDD, b"\0\x04"), drawn=b"\x55" + scans)
+    assert whole in strip_video_metadata(_movie(*_of_frames(whole + PLACE, entry=JPEG)))
 
 
 def test_a_picture_cut_within_its_exif_costs_nothing_after_it():
@@ -241,6 +333,30 @@ def test_an_mp4_has_one_name_for_a_jpeg_a_png_and_mpeg_4(shape):
     assert noted in strip_video_metadata(_movie(*_of_frames(noted, entry=_numbered(0x20, **shape))))
 
 
+def _entry(kind: bytes, setup: bytes) -> bytes:
+    return _drawn(kind, _full(b"esds", setup))
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _entry(b"mp4v", b"\x03\x19\0\x01\x40\x02ab\x04\x0d\x6c\x11" + bytes(11)),
+        _entry(b"mp4v", b"\x03\x14\0\x01\x20\0\x02\x04\x0d\x6c\x11" + bytes(11)),
+        _entry(b"mp4v", b"\x03\x80\x80\x80\x80\0\x01\0\x04\x0d\x6c\x11" + bytes(11)),
+        _entry(b"mp4v", b"\x02\x12\0\x01\x04\x0d\x6c\x11" + bytes(11)),
+        _entry(b"avc1", b"\x03\x12\0\x01\0\x04\x0d\x6c\x11" + bytes(11)),
+        _entry(b"encv", b"\x03\x12\0\x01\0\x04\x0d\x6c\x11" + bytes(11)),
+    ],
+    ids=["an address", "a clock", "a length of four", "another's", "H.264's", "encrypted"],
+)
+def test_a_number_that_says_jpeg_is_found_as_a_decoder_finds_it(entry):
+    """A sixth reader's: ffmpeg goes by it whatever name stands before it, and
+    played each as a JPEG, its notes in a clip called clean."""
+    noted = _jpeg(_block(0xFE, PLACE))
+    stripped = strip_video_metadata(_movie(*_of_frames(noted, entry=entry)))
+    assert PLACE not in stripped and FRAME in stripped
+
+
 @pytest.mark.parametrize("kind", [b"mjp2", b"LJ2K", b"CFHD", b"MNG "])
 def test_other_pictures_that_hold_notes_arent_called_clean(kind):
     """JPEG 2000's hold XMP and GPS as a JPEG's do, and a GoPro's CineForm
@@ -254,8 +370,8 @@ def test_a_jpegs_clip_that_holds_something_else_isnt_called_clean():
     noted = _jpeg(_block(0xFE, PLACE))
     for frame in (b"no picture: " + PLACE, b"\xff\xd8" + _block(0xF3, PLACE) + FRAME):
         with pytest.raises(TracksKept, match="can't be told from them") as kept:
-            strip_video_metadata(_movie(*_of_frames(noted, frame, entry=JPEG)))
-        # The pictures before it are cleaned all the same, and it is as it was.
+            strip_video_metadata(_movie(*_of_frames(noted, frame, noted, entry=JPEG)))
+        # The other pictures are cleaned all the same, and it is as it was.
         assert kept.value.cleaned.count(PLACE) == 1 and frame in kept.value.cleaned
 
 
@@ -291,6 +407,18 @@ def test_a_png_cut_short_costs_nothing_after_it_and_keeps_nothing_it_says():
             assert plain in stripped and PLACE not in stripped and b"so on" not in stripped
 
 
+def test_a_png_with_a_chunk_of_no_name_stays_as_it_was():
+    """A sixth reader's: one byte of a length damaged, and the pixels after it
+    were read as chunks of no kind known, and zeroed."""
+    text = _chunk(b"tEXt", b"parameters\0" + PLACE)
+    head = PNG_SIGNATURE + _chunk(b"IHDR", bytes(13))
+    drawn = _chunk(b"IDAT", FRAME * 9)
+    noted = head + text + drawn + _chunk(b"IEND", b"")
+    astray = head + text + drawn[:3] + bytes([drawn[3] - 40]) + drawn[4:] + _chunk(b"IEND", b"")
+    kept = _kept(_movie(*_of_frames(noted, astray, noted, entry=_pictures(b"png "))))
+    assert astray in kept and kept.count(PLACE) == 1
+
+
 def test_what_follows_a_png_goes():
     whole = (
         PNG_SIGNATURE + _chunk(b"IHDR", bytes(13)) + _chunk(b"IDAT", FRAME) + _chunk(b"IEND", b"")
@@ -314,13 +442,31 @@ def test_what_follows_a_png_goes():
         (_unit(b"\x06" + (b"\x05\x19" + AVCHD + b"\x01WHERE") * 60_000), SHOT),
         (_unit(b"") * 300_000 + _unit(_message(3)), SHOT),
         (_unit(b"\x06" + b"\xff" * 1_600_000 + _message(3)[1:]), SHOT),
+        (b"\xff\xd8" + _size(48) + (SCAN + b"\xff\xdc\0\x04\0\x30") * 110_000, JPEG),
     ],
-    ids=["comments", "pictures", "padding", "chunks", "notes", "units", "a long length"],
+    ids=["comments", "pictures", "padding", "chunks", "notes", "units", "a long length", "scans"],
 )
 def test_pictures_made_to_cost_are_gone_through_once(frame, entry):
     """A guard."""
     video = _movie(*_of_frames(frame, entry=entry))
-    assert _spent(lambda: strip_video_metadata(video)) < 3
+
+    def cleaned() -> None:
+        with contextlib.suppress(TracksKept):
+            strip_video_metadata(video)
+
+    assert _spent(cleaned) < 3
+
+
+def test_pictures_of_a_byte_each_are_counted():
+    """A sixth reader's: a picture of nothing cost a step and wasn't counted, a
+    hundred million of them to a file."""
+    parts = video_pictures._Parts(0)
+    parts.left = 1_000
+    body, track = _of_frames(*[b"\0"] * 2_000, b"\x01", entry=JPEG)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(video_pictures, "_Parts", lambda _size: parts)
+        with pytest.raises(TracksKept, match="more parts than any video's"):
+            strip_video_metadata(_movie(body, track))
 
 
 def test_tables_that_name_the_same_picture_over_and_over_arent_followed():

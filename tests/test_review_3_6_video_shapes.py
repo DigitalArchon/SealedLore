@@ -173,6 +173,11 @@ def test_ffmpegs_name_goes_from_a_sounds_setup_too():
     assert b"Lav" not in stripped and TONE in stripped and b" libvorbis" in stripped
 
 
+# What a JPEG has between its notes and its coded data: its size, and which of
+# its colours the data is of.
+HEADERS = b"\xff\xc0\0\x0b\x08\0\x30\0\x40\x01\x01\x11\0\xff\xda\0\x08\x01\x01\0\0\x3f\0"
+
+
 def test_each_picture_of_a_motion_jpeg_loses_its_exif():
     """A camera's motion JPEG is a photograph a frame, and each can say where
     it was taken, as a photograph does: all of them did."""
@@ -184,7 +189,7 @@ def test_each_picture_of_a_motion_jpeg_loses_its_exif():
     xmp = noted(b"\xe1", b"http://ns.adobe.com/xap/1.0/\0" + PLACE)
     iptc = noted(b"\xed", b"Photoshop 3.0\0" + PLACE)
     kept = noted(b"\xe0", b"AVI1\0\0\0\0")  # which field it is: a decoder asks
-    drawn = b"\xff\xda\0\x08" + FRAME + b"\xff\xd9"
+    drawn = HEADERS + FRAME + b"\xff\xd9"
     frame = b"\xff\xd8" + kept + exif + xmp + iptc + drawn
 
     stripped = strip_video_metadata(_movie(*_of_frames(frame, frame, entry=_pictures(b"jpeg"))))

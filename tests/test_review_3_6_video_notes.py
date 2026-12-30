@@ -37,7 +37,7 @@ from tests.test_review_3_6_kinds_fixvideo import (
     _table,
     _track,
 )
-from tests.test_review_3_6_video_shapes import MVHD, SHOT_AT, _drawn, _of_frames, _stsz
+from tests.test_review_3_6_video_shapes import HEADERS, MVHD, SHOT_AT, _drawn, _of_frames, _stsz
 
 # --- pictures that are each a file -------------------------------------------------------
 
@@ -58,7 +58,7 @@ def test_a_motion_jpeg_shot_upright_stays_upright(order):
     def frame(tiff: bytes) -> bytes:
         held = b"Exif\0\0" + tiff
         exif = b"\xff\xe1" + struct.pack(">H", len(held) + 2) + held
-        return b"\xff\xd8" + exif + b"\xff\xda\0\x08" + FRAME + b"\xff\xd9"
+        return b"\xff\xd8" + exif + HEADERS + FRAME + b"\xff\xd9"
 
     # One ends right after what it says, with no room for more.
     tiffs = [_tiff(order, 6), _tiff(order, 8, end=b""), _tiff(order, 1)]
