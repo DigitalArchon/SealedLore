@@ -55,6 +55,10 @@ ANOTHER_STORY = (
     "Another story is open on the desktop now, so that wasn't sent. "
     "Look at what this page shows now, then send it again."
 )
+ANOTHER_SCENE = (
+    "A private scene has ended or begun on the desktop since this page last heard from it, "
+    "so that wasn't sent. Look at what this page shows now."
+)
 OLD_PAGE = "This page is from before SealedLore was updated. Reload it, then send that again."
 
 
@@ -330,6 +334,14 @@ class Api:
             return error_response(409, OLD_PAGE)
         if row is None or story != row.id:
             return json_response(409, {"error": ANOTHER_STORY, "another_story": True})
+        # And which private scene (`scene`, or none), by a page that says:
+        # one that hadn't heard a scene had ended still showed what was typed
+        # and suggested in it, and its Send was taken as an ordinary turn, to
+        # the story's own model and the disk. Refused, the page catches up
+        # (as for another story) and lets go of the scene's text.
+        body = _object(request)
+        if "scene" in body and body["scene"] != self.backend.state().get("scene"):
+            return json_response(409, {"error": ANOTHER_SCENE, "another_story": True})
         return None
 
     # --- pairing -------------------------------------------------------------

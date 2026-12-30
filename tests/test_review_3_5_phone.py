@@ -129,7 +129,9 @@ def test_a_stranger_who_never_reads_cant_make_the_server_hold_its_answers(server
     gigabyte in about a second."""
     server.api._static["/big.js"] = (PAGE, "application/javascript")
     client = never_reading(server)
-    client.send(page_request() * 400)  # 200 MB of answers asked for in 20 KB
+    # As many as a stranger may ask ahead (more, and the connection is let go
+    # of: the review of Dec 30 2026): 4 MB of answers, asked for in 300 bytes.
+    client.send(page_request() * phone_server.STRANGER_AHEAD)
     most = 0
     until = time.monotonic() + 1.0
     while time.monotonic() < until:

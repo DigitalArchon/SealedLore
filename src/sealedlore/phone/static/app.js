@@ -112,9 +112,13 @@
   // What changes the open story says which story this page takes that to
   // be: the desktop refuses it when another is open by then, and this page
   // (which was behind) catches up.
+  // And which private scene it takes to be open (or none): a page that hadn't
+  // heard a scene had ended (its tab asleep, its stream gone) still showed the
+  // scene's text and sent it, as an ordinary turn, to the story's own model.
   async function act(path, body) {
     const story = S.state && S.state.story ? S.state.story.id : null;
-    const answer = await call("POST", path, Object.assign({ story }, body));
+    const scene = (S.state && S.state.scene) || null;
+    const answer = await call("POST", path, Object.assign({ story, scene }, body));
     if (answer.status === 409 && answer.data.another_story) refreshAll();
     return answer;
   }
@@ -270,8 +274,12 @@
   async function refreshAll() {
     S.asking = null;
     try {
+      const heard = S.heard;
       const answer = await call("GET", "/api/state");
-      takeState(answer.data);
+      // Unless the stream has told of a newer one meanwhile: taken then, the
+      // older answer undid it (a scene just begun read as ended, the box
+      // cleared, and the scene's text shown without its question).
+      if (S.heard === heard) takeState(answer.data);
       if (S.state.shared) {
         await Promise.all([loadComposer(), loadLatest()]);
       } else {
@@ -293,7 +301,26 @@
     const before = S.state;
     S.state = state;
     if (leftScene(before, state)) dropSceneText();
+    else if (leftStory(before, state)) dropOffers();
     return before || {};
+  }
+
+  // Another story is open than the one this page showed, or none it may show.
+  function leftStory(before, now) {
+    const was = before && before.shared && before.story ? before.story.id : null;
+    const is = now && now.shared && now.story ? now.story.id : null;
+    return was !== null && was !== is;
+  }
+
+  // What a model offered for the story left: suggestions for a turn, and a
+  // turn that came back. A private model's suggestions stood over the next
+  // story's box, a tap and Send from that story's own model. (What was typed
+  // stays, as the manual says: it is the author's own.)
+  function dropOffers() {
+    S.suggestions = null;
+    S.returned = null;
+    renderSuggestions();
+    syncSendButton();
   }
 
   // The private scene that was open is not the one open now: it ended, or
@@ -323,7 +350,7 @@
     }
     renderSuggestions();
     syncSendButton();
-    if (held) toast("The private scene has ended: what was typed or suggested in it was cleared from this page.");
+    if (held) toast("The private scene is no longer open here: what was typed or suggested in it was cleared from this page.");
   }
 
   async function loadComposer() {
@@ -1386,6 +1413,7 @@
     switch (name) {
       case "hello":
       case "state": {
+        S.heard = (S.heard || 0) + 1;
         const before = takeState(data);
         const storyBefore = before.story ? before.story.id : null;
         const storyNow = data.story ? data.story.id : null;

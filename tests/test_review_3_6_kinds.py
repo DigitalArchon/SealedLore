@@ -6,7 +6,11 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import os
 import random
+import re
+import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -23,6 +27,7 @@ from sealedlore.models.config import ProviderConfig
 from sealedlore.models.image import GeneratedImage
 from sealedlore.models.plot_file import FactDoc, PlotDocument
 from sealedlore.models.scene import SceneState
+from sealedlore.phone import api as phone_api
 from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.local_images import dimensions
 from sealedlore.providers.private_mode import PrivateModeProvider
@@ -33,8 +38,11 @@ from sealedlore.storage.paths import COLLECTION_ID, collection_dir
 from sealedlore.storage.repository import load_story_bundle, save_story_bundle
 from sealedlore.storage.tavern_cards import CardError, read_card
 from tests.test_passage_views import BOTH, moved, passage, view_calls
+from tests.test_phone_api import make
 from tests.test_private import MARKER, build, enter, play, turn
 from tests.test_reactions import a_cast
+from tests.test_review_3_5_phone import CHANGES, answer
+from tests.test_review_3_6_kinds_fixout import _jobs, _step_script
 from tests.test_tee import CHECKED, SENT, UP_TO_DATE, receipt_server, streamed
 
 # --- a memory-only scene never reaches the disk, whoever saves beside it -------------------
@@ -518,3 +526,97 @@ def test_a_facts_value_with_a_long_gap_in_it_is_checked_at_once():
     # A guard: what breaks a value still does.
     broken = PlotDocument(facts=[FactDoc(name="door", initial="shut - or not")])
     assert any("can't be a value" in p.message for p in check_plot_document(broken)[1])
+
+
+# --- what a reader of the fixes found: the phones' page behind a private scene's end --------
+
+
+@pytest.mark.parametrize(("path", "body"), CHANGES)
+def test_what_a_page_sends_for_a_scene_that_has_ended_is_refused(path, body):
+    """The page lets go of a private scene's text when it hears the scene has
+    ended. One that hadn't heard (its tab asleep, its stream gone) still
+    showed that text, and its Send was taken as an ordinary turn: the scene's
+    words to the story's own model, and into nodes.json. The page says which
+    scene it takes to be open, and the desktop refuses when that isn't so."""
+    api, backend = make()
+    scene: list[str | None] = [None]  # which scene is open on the desktop
+    backend.state = lambda: {"busy": False, "scene": scene[0]}
+    status, said = answer(api, "POST", path, {**body, "story": "shared", "scene": "span-1"})
+    assert (status, said.get("error")) == (409, phone_api.ANOTHER_SCENE)
+    assert said["another_story"] is True  # the page catches up by it, and lets go of the text
+    assert backend.calls == []
+    # The other way round too: a scene begun that the page hasn't heard of.
+    scene[0] = "span-2"
+    status, _ = answer(api, "POST", path, {**body, "story": "shared", "scene": None})
+    assert status == 409 and backend.calls == []
+    # A guard: as the page shows it, it goes.
+    status, _ = answer(api, "POST", path, {**body, "story": "shared", "scene": "span-2"})
+    assert status in (200, 202) and len(backend.calls) == 1
+
+
+def test_the_page_names_the_scene_and_lets_go_of_what_another_storys_model_offered():
+    """Read from the page: what it sends names the scene it shows; another
+    story opened drops the suggestions and the turn that came back (a private
+    model's suggestions stood over the next story's box); and a state fetched
+    before a newer one came by the stream is not taken after it."""
+    script = (Path(phone_api.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    act = script[script.index("async function act(") : script.index("function messageOf(")]
+    assert "S.state.scene" in act and "{ story, scene }" in act
+    take = script[script.index("function takeState(") : script.index("function leftScene(")]
+    assert "leftStory(before, state)" in take and "dropOffers()" in take
+    offers = script[script.index("function dropOffers(") :][:400]
+    assert "S.suggestions = null" in offers and "S.returned = null" in offers
+    refresh = script[
+        script.index("async function refreshAll(") : script.index("function takeState(")
+    ]
+    assert "if (S.heard === heard) takeState(answer.data);" in refresh
+
+
+# --- what a reader of the fixes found: the release's other files ----------------------------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the workflow's shell is the Linux runner's")
+def test_the_release_holds_every_file_it_attaches_to_what_the_build_job_uploaded(tmp_path: Path):
+    """The release job held the AppImage to the build job's own checksum, and
+    took the update information, the checksum file and whatever lay in tor's
+    folder from the same artifact as they came: an updater follows the first
+    to the file it fetches, and the last is attached by whatever is there."""
+    build, release = _jobs()
+    assert "      files: ${{ steps.files.outputs.files }}\n" in build
+    summed = build.index("      - name: What is uploaded, by its checksums\n")
+    assert summed < build.index("actions/upload-artifact@")
+    check = "Everything with it is what the build job uploaded"
+    checked = release.index(f"      - name: {check}\n")
+    assert checked < release.index("actions/attest@") < release.index("gh release create")
+
+    name = "SealedLore-9.9.9-x86_64.AppImage"
+    dist = tmp_path / "dist"
+    (dist / "tor").mkdir(parents=True)
+    for file, holds in ((name, b"the app"), (f"{name}.sha256", b"sum"), (f"{name}.zsync", b"z")):
+        (dist / file).write_bytes(holds)
+    (dist / "tor" / "tor_1.deb").write_bytes(b"tor")
+
+    def run(script: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], **env},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    told = tmp_path / "output"
+    assert run(_step_script(build, "What is uploaded, by its checksums"), GITHUB_OUTPUT=str(told))
+    uploaded = told.read_text(encoding="utf-8").strip().removeprefix("files=")
+    assert re.fullmatch(r"[0-9a-f]{64}", uploaded)
+    script = _step_script(release, check)
+    assert run(script, UPLOADED=uploaded).returncode == 0
+    assert run(script, UPLOADED="").returncode == 1  # no sum from the build job: no release
+    (dist / f"{name}.zsync").write_bytes(b"points somewhere else")
+    changed = run(script, UPLOADED=uploaded)
+    assert changed.returncode == 1 and "nothing is attested or released" in changed.stderr
+    (dist / f"{name}.zsync").write_bytes(b"z")
+    assert run(script, UPLOADED=uploaded).returncode == 0
+    (dist / "tor" / "another.deb").write_bytes(b"put there by another job of the run")
+    assert run(script, UPLOADED=uploaded).returncode == 1

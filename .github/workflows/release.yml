@@ -44,6 +44,9 @@ jobs:
       # What it built, by its checksum: a job's outputs are its own, where the
       # artifact below is the whole run's (the release job's check).
       sha256: ${{ steps.build.outputs.sha256 }}
+      # And everything it uploads beside it (the checksum file, the update
+      # information, tor's files): one checksum of all their checksums.
+      files: ${{ steps.files.outputs.files }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,6 +116,16 @@ jobs:
       - name: Tor's files for this release
         run: packaging/appimage/tor-release-files.sh "$GITHUB_REF_NAME" dist/tor
 
+      # Every file the artifact will hold, by name and checksum, as one sum:
+      # the release job holds all it downloads to this, not the AppImage alone.
+      - name: What is uploaded, by its checksums
+        id: files
+        run: |
+          cd dist
+          files="$(find SealedLore-*-x86_64.AppImage* tor -type f 2>/dev/null \
+            | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1)"
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: appimage
@@ -165,6 +178,25 @@ jobs:
             echo "dist/$APPIMAGE (sha256 $got) isn't the file the build job built" \
               "(sha256 ${BUILT:-not given}): the artifact changed after the build, so" \
               "nothing is attested or released" >&2
+            exit 1
+          fi
+
+      # The same for everything else that came with it: the update
+      # information (which an updater follows to the file it fetches), the
+      # checksum file (which goes into the notes) and tor's files (attached by
+      # whatever is in their folder). All of it is what the build job
+      # uploaded, no file more and none changed, or nothing is released.
+      - name: Everything with it is what the build job uploaded
+        env:
+          UPLOADED: ${{ needs.build.outputs.files }}
+        run: |
+          cd dist
+          got="$(find . -type f | sed 's|^\./||' | LC_ALL=C sort \
+            | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1)"
+          if [ -z "$UPLOADED" ] || [ "$got" != "$UPLOADED" ]; then
+            echo "what was downloaded (sum $got) isn't what the build job uploaded" \
+              "(sum ${UPLOADED:-not given}): a file was added to the artifact or changed" \
+              "after the build, so nothing is attested or released" >&2
             exit 1
           fi
 

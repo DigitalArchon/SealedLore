@@ -42,6 +42,9 @@ from sealedlore.phone.http import HttpError, Request, RequestParser, error_respo
 # most systems, the app's own among them), a timer, and at most the request
 # it may send and the one answer it may leave unread (`_Connection._may_owe`).
 MAX_CONNECTIONS = 256
+# The requests a connection no paired phone has used may have waiting for
+# their answers (`_Connection._read`): the page asks for one thing at a time.
+STRANGER_AHEAD = 8
 IDLE_MS = 20_000  # a kept-alive connection waits this long for its next request
 REQUEST_MS = 20_000  # a request, head and body, arrives whole within this
 HEARTBEAT_MS = 20_000
@@ -270,6 +273,15 @@ class _Connection(QObject):
             # client's bad request.
             traceback.print_exc()
             self._write(render(error_response(400), keep_alive=False))
+            self.close()
+            return
+        if not self.trusted and len(self._waiting) + len(requests) > STRANGER_AHEAD:
+            # No page asks ahead of its answers. One read of a stranger's
+            # connection holds thousands of small requests, each kept until
+            # it could be answered: with every slot taken so, half a million
+            # of them, and seconds of the window's thread to go through them.
+            self._waiting.clear()
+            self._write(render(error_response(429), keep_alive=False))
             self.close()
             return
         self._waiting.extend(requests)

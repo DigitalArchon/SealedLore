@@ -291,7 +291,7 @@ def test_a_stranger_s_connection_is_owed_one_answer_at_a_time(server):
     once it has taken the answer before."""
     server.api._static["/big.js"] = (PAGE, "application/javascript")
     client = never_reading(server)
-    client.send(page_request() * 50)
+    client.send(page_request() * 6)
     # Until the server has read them all and stopped answering: some of an
     # answer is unsent, and the requests after it wait.
     assert in_time(lambda: unsent(server) > 0 and any(c._waiting for c in server._connections)), (
@@ -305,3 +305,15 @@ def test_a_stranger_s_connection_is_owed_one_answer_at_a_time(server):
     reader.send(page_request() * 3)
     assert in_time(lambda: reader.read().count(b"200 OK") == 3)
     assert in_time(lambda: len(reader.read()) > 3 * len(PAGE))
+
+
+def test_a_stranger_who_asks_far_ahead_is_let_go_of(server):
+    """One read of a connection holds thousands of small requests, and each
+    was kept until it could be answered: with the slots now eight times as
+    many, strangers who never read had half a million of them held here, and
+    seconds of the window's thread to go through them. (Found by a reader of
+    the fix that added the slots.)"""
+    client = Client(server)
+    client.send(state_request(token=None) * 500)
+    assert in_time(client.closed), "a stranger's 500 requests were kept waiting"
+    assert all(len(c._waiting) <= phone_server.STRANGER_AHEAD for c in server._connections)
