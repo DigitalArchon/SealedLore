@@ -461,8 +461,11 @@ class VideoDialog(QDialog):
                 values[key] = control.isChecked()
             elif isinstance(control, QDoubleSpinBox):
                 if control.value() != control.minimum():
+                    # A whole number as one: "steps", listed as an integer
+                    # with default 30, went as 30.0.
                     number = control.value()
-                    values[key] = int(number) if control.decimals() == 0 else number
+                    whole = control.decimals() == 0 or float(number).is_integer()
+                    values[key] = int(number) if whole else number
             elif isinstance(control, QLineEdit) and control.text().strip():
                 values[key] = control.text()
         return values

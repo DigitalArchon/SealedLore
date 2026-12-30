@@ -79,9 +79,13 @@ class StorySuggestionsRuntime:
         already, and it suggested them again at every reading."""
         shown = {id(c) for c in cards}
         hidden = self.hidden_ids() | self.held_back_ids()
+        # Each entry as it reads with the names in, as whether it is held
+        # back is decided (`held_back_ids`): one titled "{{user}}'s debt",
+        # compared as written, kept no suggestion that named it back.
+        names = self.placeholder_names()
         return (
             [c for c in (*self.cast, *self.supporting) if id(c) not in shown],
-            [e for e in self.bundle.lore if e.id in hidden],
+            [names.entry(e) for e in self.bundle.lore if e.id in hidden],
         )
 
     def story_suggestion_request(self, prose: str) -> ChatRequest:

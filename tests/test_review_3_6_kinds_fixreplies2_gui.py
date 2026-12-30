@@ -149,3 +149,20 @@ def test_a_set_of_four_for_one_asked_for_is_all_shown_and_nothing_more_is_said(
     assert len(_draw(app, picture_window, 4)) == 4
     assert picture_window.statusBar().currentMessage() == "Picture ready."
     assert picture_window._picture_clients == {}
+
+
+# --- what a reader of these fixes found ------------------------------------------------------
+
+
+def test_a_whole_number_setting_goes_as_a_whole_number(app, window):  # noqa: F811
+    """The box has two decimals for any number but the seed, and what the box
+    said is what was sent: "steps", listed with default 30, went as 30.0."""
+    steps = VideoParam("steps", "Steps", "number", default=30, minimum=1, maximum=50)
+    cfg = VideoParam("cfg", "Cfg", "number", default=0.5, minimum=0.0, maximum=1.0)
+    dialog = _video_dialog(window, steps, cfg)
+    dialog._controls["steps"].setValue(30)
+    dialog._controls["cfg"].setValue(0.75)
+    sent = _request(dialog)
+    assert sent["steps"] == 30 and type(sent["steps"]) is int
+    assert sent["cfg"] == 0.75  # a guard: what isn't whole goes as it is
+    dialog.deleteLater()

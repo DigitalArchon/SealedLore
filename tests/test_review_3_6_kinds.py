@@ -1066,7 +1066,8 @@ def test_a_duration_that_is_no_whole_number_goes_as_it_is_listed_there_too(api: 
     def sent(chosen: str):  # noqa: ANN202
         return build_video_payload(model, "p", model.clean({"duration": chosen}), FrameInputs())
 
-    assert sent("5.0")["duration"] == "5.0"
+    # As the number it is (a reader of this fix: it went as the text "5.0").
+    assert sent("5.0")["duration"] == 5.0 and type(sent("5.0")["duration"]) is float
     assert sent("\u00b2")["duration"] == "\u00b2"
     assert sent("5")["duration"] == 5 and type(sent("5")["duration"]) is int
 
@@ -1368,3 +1369,70 @@ def test_the_list_says_what_opening_says_of_an_emptied_nodes_json(tmp_path: Path
         load_story_bundle(bundle.story.id, root=tmp_path)
     [listing] = story_listings(tmp_path)
     assert listing.error and "backup can't be read" in listing.error
+
+
+# --- what a reader of the fixes found: a reply of bracketed prose, by the square of its length
+
+
+def test_a_reply_of_bracketed_prose_is_given_up_in_time():
+    """The last repair of a reply that isn't JSON tries every opener, and
+    json says where each failed by counting from the start of the text:
+    prose of 2 MB with a bracketed aside every few words (an endpoint's, no
+    model's) took 28 s on the job's thread, where Stop can't reach."""
+    from sealedlore.engine import jsonreply
+
+    aside = "[see {the} notes] "
+    reply = aside * (2_000_000 // len(aside))
+    began = time.process_time()
+    with pytest.raises(ValueError):
+        jsonreply.extract_json(reply, dict, "scene")
+    assert time.process_time() - began < 12  # about 2 s here; 28 s before
+    # A guard: a reply a model could write, asides and all, is read as ever.
+    real = aside * 2_000 + 'So: {"location": "The yard", "arrived": ["Elena Ruiz"]} [done]'
+    assert jsonreply.extract_json(real, dict, "scene") == {
+        "location": "The yard",
+        "arrived": ["Elena Ruiz"],
+    }
+
+
+# --- what a reader of the fixes found: a held-back title written with a placeholder ----------
+
+
+def test_a_suggestion_naming_held_back_lore_by_its_filled_title_is_told_to_no_model(
+    tmp_path: Path, story, cast
+):
+    """Lore held back until the author names it is named to no model, the
+    list of what was suggested already included. Whether an entry is held
+    back goes by its title with the names in; what names it was compared
+    with the title as written, so an entry titled "{{user}}'s debt" kept no
+    suggestion about it back."""
+    from sealedlore.engine.session import StorySession
+    from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+    from sealedlore.models.lore import LoreEntry
+    from sealedlore.models.story_suggestion import StorySuggestion
+    from sealedlore.providers.mock import MockChatProvider
+    from tests.test_session import make_config
+    from tests.test_session import turn as plain_turn
+
+    session = StorySession(
+        StoryBundle(story=story, cast=cast),
+        make_config(),
+        MockChatProvider(),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+        learn_corrections=False,
+    )
+    list(session.send(plain_turn()))
+    name = session.placeholder_names().user
+    assert name
+    debt = LoreEntry(title="{{user}}'s debt", content="Owed to the Camp.", until_mentioned=True)
+    session.bundle.lore.append(debt)
+    assert debt.id in session.held_back_ids()
+    session.story.story_suggestions += [
+        StorySuggestion(kind="lore_new", title=f"{name}'s debt to the Camp", content="Forty."),
+        StorySuggestion(kind="lore_new", title="The mill race", content="Fast."),
+    ]
+    request = session.story_suggestion_request("They walked on.")
+    sent = "\n".join(part.text for message in request.messages for part in message.parts)
+    assert "The mill race" in sent  # a guard: what names nothing hidden is told
+    assert "debt to the Camp" not in sent

@@ -13,7 +13,7 @@ import difflib
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -316,6 +316,54 @@ HISTORY_NOTE = (
 )
 
 
+# The most of the dialog's height the notes and findings of a review take
+# before they scroll, and the least they are given.
+NOTES_MOST = 220
+NOTES_LEAST = 60
+
+
+class _Notes(QScrollArea):
+    """What a review couldn't change and what it found about SealedLore
+    itself, as tall as they are up to `NOTES_MOST` and scrolled past that.
+    As plain labels in the dialog they took whatever height they asked for:
+    with fifty notes (a review of a large lorebook brings a note for each
+    change it couldn't make) the list of changes to tick was one row high,
+    and the notes past the thirty-sixth were cut off with no way to reach
+    them."""
+
+    def __init__(self, *parts: QWidget) -> None:
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget()
+        box = QVBoxLayout(inner)
+        box.setContentsMargins(0, 0, 0, 0)
+        for part in parts:
+            box.addWidget(part)
+        self.setWidget(inner)
+
+    def _wanted(self) -> int:
+        inner = self.widget()
+        width = max(self.viewport().width(), 200)
+        layout = inner.layout()
+        return (
+            layout.heightForWidth(width)
+            if layout.hasHeightForWidth()
+            else inner.sizeHint().height()
+        )
+
+    def sizeHint(self) -> QSize:
+        return QSize(super().sizeHint().width(), min(self._wanted(), NOTES_MOST))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, min(self._wanted(), NOTES_LEAST))
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001
+        super().resizeEvent(event)
+        self.updateGeometry()  # the labels wrap: their height follows the width
+
+
 class ReviewResultDialog(QDialog):
     def __init__(
         self,
@@ -387,8 +435,9 @@ class ReviewResultDialog(QDialog):
         history.setWordWrap(True)
         history.setVisible(review.history_bound and not read_only)
 
-        # Outside the scroll: often the most useful part of the answer, and
-        # easy to miss below a long list of changes.
+        # Outside the changes' scroll: often the most useful part of the
+        # answer, and easy to miss below a long list of changes. In one of
+        # their own (`_Notes`), so that many of them can be read.
         cannot_fix = QLabel(
             "<b>Can't be fixed with settings</b><br>"
             + "<br>".join("• " + _escape(note) for note in review.cannot_fix)
@@ -466,8 +515,10 @@ class ReviewResultDialog(QDialog):
         layout.addWidget(summary)
         layout.addWidget(history)
         layout.addWidget(scroll, 1)
-        layout.addWidget(cannot_fix)
-        layout.addWidget(findings)
+        self.changes_scroll = scroll
+        self.notes = _Notes(cannot_fix, findings)
+        self.notes.setVisible(bool(review.cannot_fix or review.app_findings))
+        layout.addWidget(self.notes)
         layout.addWidget(self.cost_note)
         layout.addLayout(tools)
         layout.addWidget(buttons)

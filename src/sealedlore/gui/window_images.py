@@ -744,7 +744,10 @@ class ImagesWindow:
             self.people_page.forget_pictures()
             self._refresh_people()
             self.refresh_images()
-            self.statusBar().showMessage(f"Picture ready: {', '.join(names)}.", 8000)
+            # Each name once: four pictures for one card read "Serrik Vaun,
+            # Serrik Vaun, Serrik Vaun, Serrik Vaun".
+            ready = ", ".join(dict.fromkeys(names))
+            self.statusBar().showMessage(f"Picture ready: {ready}.", 8000)
             # A place's picture landed: behind the story, if the story is there.
             self._sync_place_picture()
             self._start_waiting()

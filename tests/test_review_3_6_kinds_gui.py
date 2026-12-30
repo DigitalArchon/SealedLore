@@ -783,3 +783,52 @@ def test_a_card_kept_with_a_picture_left_out_for_its_size_says_why(  # noqa: PLR
     assert kept_window._card_file_from(tmp_path / "big.png", _png(200)) == LEFT_OUT_BY_CLEANER
     kept = kept_window._card_file_from(tmp_path / "small.png", _png(50))
     assert isinstance(kept, tuple) and ref_images.image_of(kept[0]).width() == 50
+
+
+# --- what a reader of the replies' fixes found: a review's notes took the dialog -------------
+
+
+def test_a_reviews_many_notes_leave_its_changes_their_room(app):  # noqa: F811
+    """What a review couldn't change stood in the dialog as one label, a line
+    a note, outside anything that scrolls. A review of a large lorebook
+    brings a note for each change it couldn't make: with fifty, the list of
+    changes to tick was one row high and the notes past the thirty-sixth
+    couldn't be reached. They scroll in a part of their own."""
+    from sealedlore.engine.authoring import parse_review
+    from sealedlore.gui.review_dialog import NOTES_MOST, ReviewResultDialog
+    from sealedlore.models.lore import LoreEntry
+    from tests.test_ui_tidy import needs_real_fonts
+
+    needs_real_fonts()  # heights of wrapped text
+    lore = [LoreEntry(title=f"Entry {i}", content=f"What happens in year {i}.") for i in range(80)]
+    bundle = StoryBundle(story=Story(title="T"), cast=[Character(name="Jane Moss")], lore=lore)
+
+    def shown(unknown: int) -> ReviewResultDialog:
+        changes = [
+            {
+                "kind": "lore_disable",
+                "target": f"Entry {i}" if i >= unknown else f"The year {i}",
+                "reason": "Not yet.",
+            }
+            for i in range(80)
+        ]
+        review = parse_review(json.dumps({"summary": "Switched off.", "changes": changes}), bundle)
+        dialog = ReviewResultDialog(review, bundle)
+        dialog.resize(1000, 900)
+        dialog.show()
+        for _ in range(5):
+            app.processEvents()
+        return dialog
+
+    many = shown(60)
+    assert many.notes.isVisible() and many.notes.height() <= NOTES_MOST
+    assert many.notes.verticalScrollBar().maximum() > 0  # the rest are reached by scrolling
+    assert many.changes_scroll.height() >= 300  # it was 69 px
+    many.close()
+    # A guard: with none there is no such part, and a few take only their own height.
+    none, few = shown(0), shown(2)
+    assert not none.notes.isVisible()
+    assert few.notes.isVisible() and few.notes.verticalScrollBar().maximum() == 0
+    assert few.notes.height() < NOTES_MOST
+    none.close()
+    few.close()

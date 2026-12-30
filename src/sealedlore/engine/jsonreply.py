@@ -264,14 +264,27 @@ def _next(text: str, index: int) -> str:
     return text[at : at + 1]
 
 
+# The most the last repair spends on openers that begin no JSON, in
+# characters json goes back over to say where each failed (about a second).
+REPAIR_WORK = 4_000_000_000
+
+
 def _last_whole(text: str, opener: str, kind: type) -> Any:
     """The last complete top-level value of `kind` in the text, if any parse.
     Nothing is read of a text `outside_json` would refuse for what it holds:
-    the decoder here is json's own, which counts nothing."""
+    the decoder here is json's own, which counts nothing.
+
+    Nothing either of a text whose openers that begin no JSON cost more than
+    `REPAIR_WORK`: json says where each failed by counting the lines from the
+    start of the text, so the time went by the square of the reply (prose of
+    2 MB with a bracketed aside every few words, which no model writes and an
+    endpoint can send, held the job's thread for half a minute, out of Stop's
+    reach)."""
     if _holds_too_many(text):
         return None
     decoder = json.JSONDecoder()
     found: Any = None
+    spent = 0
     position = text.find(opener)
     while position >= 0:
         try:
@@ -279,6 +292,9 @@ def _last_whole(text: str, opener: str, kind: type) -> Any:
         except ValueError:
             # Not JSON from here; or a whole number of more digits than
             # Python reads, which json says with a bare ValueError.
+            spent += position
+            if spent > REPAIR_WORK:
+                return None
             position = text.find(opener, position + 1)
             continue
         if isinstance(value, kind):

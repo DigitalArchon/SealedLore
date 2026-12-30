@@ -436,6 +436,11 @@ EDIT_PLOT_TIP = (
 )
 
 
+# How many of a review's changes that couldn't be applied are listed in the box
+# that says so.
+PROBLEMS_SHOWN = 20
+
+
 class MainWindow(
     FollowUpWindow,
     PlotWindow,
@@ -5506,10 +5511,12 @@ class MainWindow(
         elif left:
             self.statusBar().showMessage(left.strip(), 15000)
         if problems:
-            self._warn_plain(
-                "Some changes weren't applied",
-                "\n".join(f"• {problem}" for problem in problems),
-            )
+            # The first of them: a line each for up to a thousand (what a
+            # review may propose) was a box taller than the screen.
+            shown = [f"• {problem}" for problem in problems[:PROBLEMS_SHOWN]]
+            if len(problems) > PROBLEMS_SHOWN:
+                shown.append(f"… and {len(problems) - PROBLEMS_SHOWN:,} more.")
+            self._warn_plain("Some changes weren't applied", "\n".join(shown))
         self._offer_restart_after_review(review, applied, directed=send_direction)
 
     def _characters_changed_by(self, changes: Sequence[SettingsChange]) -> list[Character]:
