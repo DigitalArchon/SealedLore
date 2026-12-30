@@ -262,28 +262,35 @@ class LorebooksWindow:
             self.lorebooks_page.name.setFocus()
             self.lorebooks_page.name.selectAll()
 
-    def _read_lorebook_file(
-        self, path: Path, *, quietly: bool = False, data: bytes | None = None
-    ) -> ReadLorebook | None:
+    def _read_lorebook_file(self, path: Path, *, data: bytes | None = None) -> ReadLorebook | None:
         """A lorebook file (any kind SillyTavern imports), else a card's own
-        lorebook; said in words when it is neither, unless `quietly`. `data`:
-        its bytes, read already (a file on a network share)."""
+        lorebook; said in words when it is neither. `data`: its bytes, read
+        already (a file on a network share)."""
+        read = self._lorebook_in(path, data)
+        if isinstance(read, str):
+            self._warn_plain("Could not read the lorebook", read)
+            return None
+        return read
+
+    def _lorebook_in(
+        self, path: Path, data: bytes | None, waiting: user_files.Waiting | None = None
+    ) -> ReadLorebook | str:
+        """As `_read_lorebook_file`, or why there is none, for the caller to
+        say; under `waiting`'s dialog where it is one of several."""
         problem = f"{path.name} has no lorebook in it."
         if path.suffix.lower() in LOREBOOK_SUFFIXES:
             try:
-                return self._open_lorebook(path, data)
+                return self._open_lorebook(path, data, waiting)
             except LorebookError as exc:
                 problem = str(exc)
-        card = self._read_card(path, quietly=True, data=data)
+        card = self._read_card(path, quietly=True, data=data, waiting=waiting)
         if card is not None and card.book is not None:
             return ReadLorebook(card.book)
-        if not quietly:
-            self._warn_plain("Could not read the lorebook", problem)
-        return None
+        return problem
 
-    def _name_for(self, path: Path, data: bytes | None = None) -> str:
+    def _name_for(self, path: Path, data: bytes | None, waiting: user_files.Waiting) -> str:
         card = (
-            self._read_card(path, quietly=True, data=data)
+            self._read_card(path, quietly=True, data=data, waiting=waiting)
             if path.suffix.lower() != ".json"
             else None
         )
@@ -302,17 +309,25 @@ class LorebooksWindow:
         except user_files.Cancelled:
             return
         last = None
-        for path, data in zip(paths, found, strict=True):
-            if isinstance(data, OSError):
-                self._warn_plain("Could not read the lorebook", f"{path.name}: {data}")
-                continue
-            try:
-                read = self._read_lorebook_file(path, data=data)
-                name = self._name_for(path, data) if read is not None else ""
-            except user_files.Cancelled:
-                break  # the ones read by now are kept, and shown
-            if read is not None:
+        problems: list[str] = []
+        # One dialog for them all: with one each, forty that took a moment
+        # apiece held the window a quarter of a minute with nothing said.
+        with user_files.Waiting("Reading the lorebooks…", self._dialog_parent()) as waiting:
+            for path, data in zip(paths, found, strict=True):
+                if isinstance(data, OSError):
+                    problems.append(f"{path.name}: {data}")
+                    continue
+                try:
+                    read = self._lorebook_in(path, data, waiting)
+                    if isinstance(read, str):
+                        problems.append(read)
+                        continue
+                    name = self._name_for(path, data, waiting)
+                except user_files.Cancelled:
+                    break  # the ones read by now are kept, and shown
                 last = self.keep_lorebook(read, name, path.name) or last
+        if problems:
+            self._warn_plain("Could not read the lorebook", "\n".join(problems))
         if last is not None:
             self.show_lorebooks(True, last.id)
             self.statusBar().showMessage(f"{last.name} is kept in Lorebooks.", 8000)

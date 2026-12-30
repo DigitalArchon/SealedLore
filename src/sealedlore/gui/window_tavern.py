@@ -164,18 +164,24 @@ class TavernWindow:
         box.exec()
 
     def _read_card(
-        self, path: Path, *, quietly: bool = False, data: bytes | None = None
+        self,
+        path: Path,
+        *,
+        quietly: bool = False,
+        data: bytes | None = None,
+        waiting: user_files.Waiting | None = None,
     ) -> TavernCard | None:
         """The card at `path` (`data`: its bytes, read already), or None
         (said, unless `quietly`): read, and its pictures and clips cleaned of
-        their hidden data, off the window's thread. Raises
-        `user_files.Cancelled`."""
+        their hidden data, off the window's thread, under `waiting`'s dialog
+        where it is one of several. Raises `user_files.Cancelled`."""
         try:
             return user_files.read_in(
                 path,
                 # (Quietly: for its lorebook alone.)
                 lambda: read_card(path, data) if quietly else clean_card(read_card(path, data)),
                 parent=self._dialog_parent(),
+                waiting=waiting,
             )
         except CardError as exc:
             if not quietly:
@@ -310,9 +316,9 @@ class TavernWindow:
             # Left out of what comes back if nothing could clean it, or it
             # has more pixels than are read: then it is no picture SealedLore
             # keeps (as it came, one past that limit was kept as it came).
-            said = list(card.cleaned)
+            said: list[str] = []  # of this picture alone
             picture = clean_incoming({"card": card.picture}, said).get("card", b"")
-            notes += dict.fromkeys(said)
+            notes += dict.fromkeys([*card.cleaned, *said])
             suffix = picture_kind(picture)
             if suffix is not None:
                 ref = store_reference(picture, suffix, session.pictures, PORTRAIT_CAPTION)
@@ -946,11 +952,17 @@ class TavernWindow:
 
         return expression_refs(named, keep, labels)
 
-    def _open_lorebook(self, path: Path, data: bytes | None) -> ReadLorebook:
-        """A lorebook's file, read off the window's thread. Raises
-        LorebookError and `user_files.Cancelled`."""
+    def _open_lorebook(
+        self, path: Path, data: bytes | None, waiting: user_files.Waiting | None = None
+    ) -> ReadLorebook:
+        """A lorebook's file, read off the window's thread, under `waiting`'s
+        dialog where it is one of several. Raises LorebookError and
+        `user_files.Cancelled`."""
         return user_files.read_in(
-            path, lambda: open_lorebook(path, data), parent=self._dialog_parent()
+            path,
+            lambda: open_lorebook(path, data),
+            parent=self._dialog_parent(),
+            waiting=waiting,
         )
 
     def _read_expressions(

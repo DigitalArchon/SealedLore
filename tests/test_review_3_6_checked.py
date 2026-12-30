@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import zipfile
 from pathlib import Path
 
@@ -95,6 +96,73 @@ def test_the_least_wordy_backup_is_well_inside_what_one_of_its_length_may_hold(t
     text = path.read_text(encoding="utf-8")
     assert (text.count("[") + text.count("{")) * 1.5 < len(text) // 32
     assert text.count(",") * 1.5 < len(text) // 8
+
+
+PASTED = {
+    # A table, and rows as a program prints them: their commas and brackets
+    # are the story's own words, once more in each request logged after.
+    "a table": "\n".join(",".join(str((r * c * 7) % 97) for c in range(1, 25)) for r in range(300)),
+    "rows of json": json.dumps(
+        [{"at": [r % 97, r % 89], "said": 'He "left"\\'} for r in range(900)]
+    ),
+}
+
+
+@pytest.mark.parametrize("what", list(PASTED))
+def test_what_a_story_says_is_not_counted_as_what_its_backup_holds(tmp_path, monkeypatch, what):
+    """A backup made by Export, of a chat about a pasted table, was refused
+    by Import… as holding "far more lists, objects or values than any story
+    backup of its size"."""
+    log = [
+        {"id": str(n), "kind": "request", "messages": [{"role": "user", "content": PASTED[what]}]}
+        for n in range(12)
+    ]
+    path = _backup(tmp_path / "pasted.sealedlore-archive.json", log)
+    text = path.read_text(encoding="utf-8")
+    monkeypatch.setattr(archive, "CONTAINERS_USUAL", 1000)
+    monkeypatch.setattr(archive, "VALUES_USUAL", 1000)
+    lists, values = archive._may_hold(text)
+    assert text.count("[") + text.count("{") > lists or text.count(",") > values
+    bundle, back = archive.read_archive(path)
+    assert (bundle.story.title, back) == ("A long story", log)
+    assert archive.file_format(path) == archive.ARCHIVE_FORMAT
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])
+@pytest.mark.parametrize(
+    "before",
+    ['"\\"", ', '"\\\\", ', '"\\u005b\\\\\\"", ', '"", ', '"\n", "é\u201c", '],
+)
+def test_no_string_hides_the_lists_after_it(before, encoding):
+    """Only what a string holds is left out of the count, however it ends
+    and whatever the text is written in."""
+    data = f"[{before}{'[],' * 40}[]]"
+    for given in (data, data.encode(encoding)):
+        if isinstance(given, str) and encoding != "utf-8":
+            continue
+        with pytest.raises(atomic.TooManyItems):
+            atomic.loads(given, 30)
+        with pytest.raises(atomic.TooManyItems):
+            atomic.loads(given, 1000, 30)
+    inside = json.dumps(["[]," * 40, '"' + "[]," * 40 + "\\"], ensure_ascii=False)
+    for given in (inside, inside.encode(encoding)):
+        assert atomic.loads(given, 30, 30) == json.loads(inside)
+
+
+def test_counting_a_made_file_takes_no_time_to_speak_of():
+    """A string that never ends, of nothing but strokes and quotation marks:
+    read again from each of them, a megabyte took minutes, with the whole
+    app held (`re` lets nothing else run)."""
+    for made in (
+        '"' + '\\"' * 1_000_000,
+        '"' * 2_000_000,
+        '["' + "\\" * 2_000_001,
+        "[" * 2_000_000,
+    ):
+        began = time.process_time()
+        with pytest.raises((json.JSONDecodeError, RecursionError)):
+            atomic.loads(made + "," * 100, 50, 50)
+        assert time.process_time() - began < 3
 
 
 def test_a_backup_written_again_in_another_order_is_still_told(tmp_path):

@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import errno
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path, PurePath
 
@@ -51,9 +52,11 @@ from sealedlore.gui.image_codec import (
     read_size,
 )
 from sealedlore.gui.picture_words import AGAIN_LABEL, EDIT_LABEL
+from sealedlore.gui.plain_text import short
 from sealedlore.gui.wrap_row import WrapRow
 from sealedlore.ids import new_id
 from sealedlore.models.image import ImageRef
+from sealedlore.storage import disk
 from sealedlore.storage.image_meta import (
     PIXELS_MOST,
     MetadataError,
@@ -379,7 +382,11 @@ def clean_incoming(files: dict[str, bytes], said: list[str] | None = None) -> di
 
 def _encoded_clean(image: QImage) -> bytes:
     """A picture drawn again with nothing hidden in it: a PNG where it has
-    transparency, else a JPEG."""
+    transparency, else a JPEG. (Never begun once Cancel has let go of what it
+    was for: a large PNG takes seconds to write, with every other picture
+    waiting for it, `image_codec.CODEC_LOCK`.)"""
+    if let_go_here():
+        raise Stopped()
     if image.hasAlphaChannel():
         return strip_metadata(_encoded(image, "PNG"))
     return strip_metadata(_encoded(image, "JPEG", 92))
@@ -489,13 +496,23 @@ class _GivenUp(ValueError):
     pressed: the rest aren't tried."""
 
 
-def _picture_on_a_share(source: Path, folder: Path) -> tuple[bytes, str]:
+def _picture_on_a_share(
+    source: Path, folder: Path, waiting: user_files.Waiting
+) -> tuple[bytes, str]:
     """A plot file's picture on a network share, as `picture_bytes` gives
-    one. Nothing of the share is looked at on the window's thread, not even
-    whether the file is there: what reads it says so, and whether a link
-    leads it out of the plot file's folder."""
+    one, read and made ready off the window's thread. Nothing of the share is
+    looked at on it, not even whether the file is there: what reads it says
+    so, and whether a link leads it out of the plot file's folder."""
+
+    def read(cancel: threading.Event) -> tuple[bytes, str]:
+        data = disk.read_bytes(source, cancel=cancel, limit=PICTURE_FILE_MOST, within=folder)
+        image = image_of(data)
+        if image.isNull():
+            raise ValueError(f"{source.name} isn't a picture this app can read")
+        return _prepared(image, data, source.suffix)
+
     try:
-        data = user_files.read_bytes(source, limit=PICTURE_FILE_MOST, within=folder)
+        return waiting.run(read, f"Reading {short(source.name)} from the network share…")
     except user_files.Cancelled as exc:
         raise _GivenUp("it wasn't read, as Cancel was pressed") from exc
     except user_files.ShareGone as exc:
@@ -506,13 +523,11 @@ def _picture_on_a_share(source: Path, folder: Path) -> tuple[bytes, str]:
         if str(exc) == os.strerror(errno.ENOENT):
             raise ValueError(_NO_SUCH_PICTURE) from exc
         raise ValueError(f"it couldn't be read ({exc})") from exc
-    image = image_of(data)
-    if image.isNull():
-        raise ValueError(f"{source.name} isn't a picture this app can read")
-    return _prepared(image, data, source.suffix)
 
 
-def load_plot_pictures(parsed: ParsedPlotFile, folder: Path) -> list[PlotProblem]:
+def load_plot_pictures(
+    parsed: ParsedPlotFile, folder: Path, *, parent: QWidget | None = None
+) -> list[PlotProblem]:
     """Bring a plot file's pictures into the scenario it was read into.
 
     Each `- picture:` line names a file beside the plot file. It is read as
@@ -525,9 +540,9 @@ def load_plot_pictures(parsed: ParsedPlotFile, folder: Path) -> list[PlotProblem
     made smaller where it must be, off the window's thread, from a network
     share (`_picture_on_a_share`) or a disk here; once the share doesn't
     answer, or Cancel is pressed, the rest are left out too, never waited for
-    one by one.
+    one by one. `parent`: the window its dialog, with Cancel, goes over.
     """
-    with user_files.Waiting("Reading its pictures…") as waiting:
+    with user_files.Waiting("Reading its pictures…", parent) as waiting:
         return _plot_pictures(parsed, folder, waiting)
 
 
@@ -551,12 +566,15 @@ def _plot_pictures(
             if user_files.remote(source):
                 if given_up is not None:
                     raise given_up
-                data, suffix = _picture_on_a_share(source, folder)
+                data, suffix = _picture_on_a_share(source, folder, waiting)
             else:
                 if not source.is_file():
                     raise ValueError(_NO_SUCH_PICTURE)
                 try:
-                    data, suffix = waiting.run(lambda _cancel, source=source: picture_bytes(source))
+                    data, suffix = waiting.run(
+                        lambda _cancel, source=source: picture_bytes(source),
+                        f"Reading {short(source.name)}…",
+                    )
                 except user_files.Cancelled as exc:
                     raise _GivenUp("it wasn't read, as Cancel was pressed") from exc
         except (OSError, ValueError) as exc:

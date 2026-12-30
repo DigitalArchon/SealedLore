@@ -278,11 +278,12 @@ def _items(data: dict[str, Any], section: str, name: str) -> list[Any]:
 
 def _may_hold(text: str) -> tuple[int, int]:
     """How many lists and objects, and how many values, a backup of this
-    length may hold. A made one is nothing but them, a few letters each, and
-    takes thirty times its size once read; one of SealedLore's has twice this
-    many letters to each at least, whatever is written in it, and holds as
-    many as its story is long: a request logged is up to three thousand of
-    them, so a fixed most turned away the backup of a long story."""
+    length may hold (what its strings say isn't counted: storage/atomic.py).
+    A made one is nothing but them, a few letters each, and takes thirty
+    times its size once read; one of SealedLore's has twice this many letters
+    to each at least, and holds as many as its story is long: a request
+    logged is up to three thousand of them, so a fixed most turned away the
+    backup of a long story."""
     return max(CONTAINERS_USUAL, len(text) // 32), max(4 * VALUES_USUAL, len(text) // 8)
 
 

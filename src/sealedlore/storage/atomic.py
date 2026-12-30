@@ -267,12 +267,35 @@ class TooManyItems(json.JSONDecodeError):
 VALUES_USUAL = 2_000_000
 
 
+# A string of JSON, to its closing quotation mark or, with none, to the end.
+# (Nothing in it is ever given back to be tried again, and one with no end
+# takes the rest of the text at once: a megabyte of strokes and quotation
+# marks would otherwise be read again from each of them.)
+_JSON_STRING = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+"?', re.DOTALL)
+
+
 def _too_many_items(data: str | bytes | bytearray, most: int, values: int | None = None) -> bool:
-    text = isinstance(data, str)
-    if len(data) > most:  # each takes a character at least
-        if data.count("[" if text else b"[") + data.count("{" if text else b"{") > most:
-            return True
-    return values is not None and len(data) > values and data.count("," if text else b",") > values
+    """Whether JSON holds more lists and objects than `most`, or more commas
+    than `values`. Counted as the text stands first, which costs nothing;
+    where that is too many, again without what its strings hold: a story's
+    log of pasted tables and lists has millions of both in its own words,
+    and its backup was refused as no backup."""
+
+    def over(text: str | bytes | bytearray) -> bool:
+        plain = isinstance(text, str)
+        if len(text) > most:  # each takes a character at least
+            if text.count("[" if plain else b"[") + text.count("{" if plain else b"{") > most:
+                return True
+        if values is None or len(text) <= values:
+            return False
+        return text.count("," if plain else b",") > values
+
+    if not over(data):
+        return False
+    if not isinstance(data, str):
+        # As json reads bytes: a quotation mark of UTF-16 is two of them.
+        data = data.decode(json.detect_encoding(data), "replace")
+    return over(_JSON_STRING.sub("", data))
 
 
 class NumberTooLong(json.JSONDecodeError):

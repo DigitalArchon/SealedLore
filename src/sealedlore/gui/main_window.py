@@ -1914,7 +1914,7 @@ class MainWindow(
         if parsed.ok and parsed.pictures:
             # The pictures its cards name, from the folder the file is in. One
             # that can't be read is a note among the others, never a stop.
-            parsed.problems += load_plot_pictures(parsed, path.parent)
+            parsed.problems += load_plot_pictures(parsed, path.parent, parent=self)
             parsed.problems.sort(key=lambda problem: problem.line)
         if not parsed.problems:
             return parsed

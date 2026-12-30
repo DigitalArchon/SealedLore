@@ -98,6 +98,7 @@ from sealedlore.engine.looks import COMMON_EXPRESSIONS, COMMON_LOOKS, look_words
 from sealedlore.engine.plot_md import PICTURE_SUFFIXES
 from sealedlore.engine.prompt_texts import DEFAULT_TEXTS, PromptTexts
 from sealedlore.gui import text_size, theme
+from sealedlore.gui.image_codec import codec_if_free
 from sealedlore.gui.picture_cache import COVER, PictureCache
 from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.ref_images import StoryPictures, fit
@@ -156,6 +157,9 @@ class Thumbs:
     listing pictures (`fill`) is built at once and its pictures come in."""
 
     PER_TICK = 3
+    # While another thread is at a picture (one made smaller as a file is read
+    # in: up to four seconds), how soon to look again.
+    BUSY_MS = 50
     # A screen of the board's largest cells is under 30 MB.
     BUDGET = 128 * 1024 * 1024
 
@@ -227,6 +231,12 @@ class Thumbs:
         self._puts.clear()
 
     def _work(self) -> None:
+        with codec_if_free() as free:
+            self._timer.setInterval(0 if free else self.BUSY_MS)
+            if free:
+                self._read_some()
+
+    def _read_some(self) -> None:
         store = self._pictures()
         for _ in range(self.PER_TICK):
             if not self._queue:

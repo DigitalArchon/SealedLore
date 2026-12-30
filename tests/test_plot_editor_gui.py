@@ -34,6 +34,7 @@ from sealedlore.gui.plot_editor_pages import (  # noqa: E402
     WayPage,
     condition_key,
 )
+from sealedlore.gui.setup_dialog import SetupDialog  # noqa: E402
 
 SAMPLE = Path(__file__).resolve().parents[1] / "SampleStories" / "Doomsville.md"
 # Doomsville with every part of the format the sample leaves out.
@@ -559,9 +560,19 @@ def test_the_main_window_opens_the_editor_and_starts_a_story(app, tmp_path: Path
     editor.path = tmp_path / "Doomsville.md"
     # Its portraits go with it, as Save as… takes them.
     shutil.copytree(SAMPLE.parent / "pictures", tmp_path / "pictures")
-    # Starting a story asks who to play; the test just closes that.
-    QTimer.singleShot(0, lambda: QApplication.activeModalWidget().reject())
+    # Its setup is shown first; the test just closes that, once it is up (the
+    # plot's pictures are read before it, with an event loop of their own).
+    answer = QTimer(window)
+
+    def close_the_setup() -> None:
+        if isinstance(dialog := QApplication.activeModalWidget(), SetupDialog):
+            answer.stop()
+            dialog.reject()
+
+    answer.timeout.connect(close_the_setup)
+    answer.start(10)
     editor.start_story()
+    assert not answer.isActive()
     app.processEvents()
     assert window.session is not None
     assert window.session.story.title == "Doomsville"

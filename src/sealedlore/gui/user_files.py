@@ -37,7 +37,13 @@ from pathlib import Path
 from typing import ParamSpec, TypeVar
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QMessageBox,
+    QProgressDialog,
+    QWidget,
+)
 
 from sealedlore import threads
 from sealedlore.gui import file_dialogs
@@ -100,6 +106,19 @@ def remote(path: str | Path) -> bool:
     return disk.remote(path)
 
 
+def _standing() -> QWidget | None:
+    """The window a dialog belongs over when none is in front: the dialog
+    that is up, else the app's own window."""
+    return QApplication.activeModalWidget() or next(
+        (
+            window
+            for window in QApplication.topLevelWidgets()
+            if isinstance(window, QMainWindow) and window.isVisible()
+        ),
+        None,
+    )
+
+
 class Waiting:
     """One progress dialog, with Cancel, for one or more pieces of work done
     off the window's thread in turn (`run`), so a folder written a file at a
@@ -107,7 +126,13 @@ class Waiting:
     together have taken SHOW_AFTER_MS."""
 
     def __init__(self, words: str, parent: QWidget | None = None) -> None:
-        self._parent = parent or QApplication.activeWindow()
+        # With no window given, and none in front (none is, a moment after
+        # the desktop's own file dialog has closed), over whichever stands:
+        # with nothing under it the dialog held no window back, and a click
+        # on the one behind began the same import again beside this one.
+        over = parent or QApplication.activeWindow()
+        self._modality = Qt.WindowModal if over is not None else Qt.ApplicationModal
+        self._parent = over or _standing()
         self._words = words
         self._progress: QProgressDialog | None = None
         self._began: float | None = None
@@ -128,7 +153,7 @@ class Waiting:
     def _dialog(self) -> QProgressDialog:
         if self._progress is None:
             progress = QProgressDialog(self._words, "Cancel", 0, 0, self._parent)
-            progress.setWindowModality(Qt.WindowModal)
+            progress.setWindowModality(self._modality)
             progress.setMinimumDuration(10**9)  # shown by `_wait`, below, and no other
             progress.setMinimumWidth(420)
             progress.canceled.connect(self._pressed)
@@ -204,10 +229,12 @@ class Waiting:
         finally:
             _under_way -= 1
             progress.canceled.disconnect(cancelled)
-        if outcome.get("cancelled"):
+        if self._given_up:
             # Whatever the thread has done since: let go of, it may have ended
             # by now with a complaint of its own (`threads.Stopped`), which no
             # caller expects, or with a value, which nobody wants any more.
+            # (Or it had ended a moment before Cancel was pressed, and the
+            # window had yet to look: the press did nothing at all.)
             raise Cancelled()
         if "error" in outcome:
             raise outcome["error"]  # type: ignore[misc]
@@ -255,12 +282,21 @@ def off_the_window(
         return waiting.run(work)
 
 
-def read_in(path: str | Path, reader: Callable[[], T], *, parent: QWidget | None = None) -> T:
+def read_in(
+    path: str | Path,
+    reader: Callable[[], T],
+    *,
+    parent: QWidget | None = None,
+    waiting: Waiting | None = None,
+) -> T:
     """What `reader` makes of a file the author chose (`path` names it; its
     bytes, or where it is on this computer's own disks, are the reader's
-    affair), read and cleaned of its hidden data off the window's thread.
-    Raises whatever `reader` raises, and Cancelled."""
+    affair), read and cleaned of its hidden data off the window's thread;
+    under `waiting`'s dialog where it is one of several. Raises whatever
+    `reader` raises, and Cancelled."""
     words = f"Reading {short(Path(path).name)}…"
+    if waiting is not None:
+        return waiting.run(lambda _cancel: reader(), words)
     return off_the_window(words, lambda _cancel: reader(), parent=parent)
 
 

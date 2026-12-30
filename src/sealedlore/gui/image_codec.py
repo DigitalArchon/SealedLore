@@ -29,7 +29,8 @@ own icons are drawn by the stylesheet, not here.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize
 from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
@@ -39,6 +40,21 @@ from sealedlore.storage.image_meta import raster_kind
 # One lock for every decode and encode in the process (re-entrant: a decode
 # inside a cut-out inside an encode is fine on one thread).
 CODEC_LOCK = threading.RLock()
+
+
+@contextmanager
+def codec_if_free() -> Iterator[bool]:
+    """Whether a picture can be read or written now, and nobody else's until
+    the block ends: False while another thread is at one (a large PNG takes
+    seconds to write). For the window's thread, where it can come back for
+    its pictures in a moment and mustn't wait."""
+    free = CODEC_LOCK.acquire(blocking=False)
+    try:
+        yield free
+    finally:
+        if free:
+            CODEC_LOCK.release()
+
 
 # The pictures made of pixels the app takes, by their own bytes, as Qt names
 # their readers. Nothing else (a drawing, a document) is ever decoded.

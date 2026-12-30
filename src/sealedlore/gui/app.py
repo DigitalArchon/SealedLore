@@ -19,7 +19,7 @@ from PySide6 import QtCore
 from PySide6.QtCore import QCoreApplication, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from sealedlore import __version__
+from sealedlore import __version__, threads
 from sealedlore.core_dumps import no_core_dumps
 from sealedlore.gui import file_dialogs, plain_text, theme, x11_check
 from sealedlore.gui.collector import install_collector_pause
@@ -186,16 +186,19 @@ def _left_behind() -> bool:
     """Whether anything would keep the process from ending, or end it badly,
     once the window has closed: a thread that isn't a daemon (Python joins
     every one as the interpreter ends, with no limit, whoever made it: a
-    library's pool, say), or a job's QThread still running (one let go of by
+    library's pool, say), a job's QThread still running (one let go of by
     a Close or a Stop it couldn't take in time, gui/workers.py), which Qt
-    treats as fatal when it is destroyed as Python goes."""
+    treats as fatal when it is destroyed as Python goes, or one of the app's
+    own daemon threads: one let go of by a Cancel (gui/user_files.py) may be
+    in Qt's picture code, which was gone from under it as Python went, and
+    the app crashed as it closed."""
     main = threading.main_thread()
     if any(
         thread.is_alive() and not thread.daemon and thread is not main
         for thread in threading.enumerate()
     ):
         return True
-    return bool(still_running())
+    return bool(still_running()) or threads.alive() > 0
 
 
 def _nothing() -> None:
@@ -213,9 +216,10 @@ def _leave(code: int) -> int:
     SealedLore was already running."""
     if not _left_behind():
         return code
-    if still_running():
+    if still_running() or threads.alive() > 0:
         # Qt's own exit handler deletes what PySide holds, a thread still
-        # running among it, which aborts: the process ends without it.
+        # running among it, which aborts, or what one is still using, which
+        # crashes: the process ends without it.
         atexit.unregister(getattr(QtCore, "__moduleShutdown", _nothing))
     atexit._run_exitfuncs()
     for stream in (sys.stdout, sys.stderr):

@@ -932,7 +932,7 @@ class CollectionWindow:
         added: list[Character] = []
         notes: list[str] = []
         with user_files.Waiting("Reading the cards…", self._dialog_parent()) as waiting:
-            for path, data in zip(map(Path, paths), found, strict=True):
+            for number, (path, data) in enumerate(zip(map(Path, paths), found, strict=True), 1):
                 if isinstance(data, OSError):
                     notes.append(f"{path.name}: {data}")
                     continue
@@ -941,6 +941,8 @@ class CollectionWindow:
                         lambda _cancel, path=path, data=data: clean_card(read_card(path, data)),
                         f"Reading {short(path.name)}…",
                     )
+                    if number == len(paths):
+                        waiting.last_call()
                 except user_files.Cancelled:
                     if not added and not notes:
                         return
@@ -1596,7 +1598,7 @@ class CollectionWindow:
         notes: list[str] = []
         added = 0
         with user_files.Waiting("Reading the files…", self._dialog_parent()) as waiting:
-            for name, data in zip(chosen, found, strict=True):
+            for number, (name, data) in enumerate(zip(chosen, found, strict=True), 1):
                 path = Path(name)
                 said: list[str] = []
                 if isinstance(data, OSError):
@@ -1604,6 +1606,8 @@ class CollectionWindow:
                 else:
                     try:
                         read = self._card_file_from(path, data, said, waiting=waiting)
+                        if number == len(chosen):
+                            waiting.last_call()
                     except user_files.Cancelled:
                         if added:
                             notes.append("Cancel was pressed: the rest weren't added.")
