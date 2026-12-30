@@ -8,16 +8,18 @@ import hashlib
 import json
 import random
 import re
+import threading
 import time
 import tracemalloc
 
 import httpx
 import pytest
 
-from sealedlore.engine import jsonreply, places, plot_draft
+from sealedlore.engine import jsonreply, places, plot_draft, session_portraits
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.plot_draft import read_reply, tidy_reply
 from sealedlore.engine.plot_file import render_plot_markdown
+from sealedlore.engine.portraits import fallback_prompt, parse_portrait_prompts
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.providers import streaming
@@ -26,7 +28,10 @@ from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.streaming import read_lines
 from sealedlore.providers.tee_price import Carried
 from sealedlore.storage.archive import read_archive, write_archive
-from sealedlore.storage.repository import StoryBundle, load_story_bundle
+from sealedlore.storage.repository import StoryBundle, load_story_bundle, read_api_log
+from tests.test_portraits import reply as portraits
+from tests.test_portraits import session_on as doomsville
+from tests.test_portraits import style_of, written
 from tests.test_session import make_config, turn
 
 # --- a reply in tiny pieces ------------------------------------------------------------
@@ -492,3 +497,94 @@ def test_a_reply_may_nest_twenty_levels_and_no_more():
     assert extract_json(corrected, dict, "scene") == {"b": 1}
     with pytest.raises(ValueError, match="the scene was nested deeper than 200 levels"):
         extract_json(json.dumps({"a": _nested(300)}), dict, "scene")
+
+
+# --- prompts for the cards' pictures ------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [7, True, "John", 0.5, {"name": "John", "prompt": "A man."}])
+def test_card_prompts_given_as_anything_but_a_list_are_no_prompts(value, tmp_path, monkeypatch):
+    """Draw pictures for the cards…: a writer that answered {"portraits": 7}
+    failed the whole job with "'int' object is not iterable", every row left
+    empty, the prompts another call had written (and been paid for) with it."""
+    monkeypatch.setattr(session_portraits, "PORTRAIT_BATCH", 1)
+    odd = json.dumps({"portraits": value, "lore": value})
+    session, provider = doomsville(tmp_path, [portraits(("John", "A tired man.")), odd])
+    john, jane = session.without_pictures()[0]
+    assert parse_portrait_prompts(odd, [john, jane]) == {}
+    prompts, problem = session.write_card_prompts([john, jane])
+    assert len(provider.payloads) == 2
+    assert prompts[john.id] == written(session, "A tired man.")
+    assert prompts[jane.id] == fallback_prompt(jane, image_style=style_of(session))
+    assert problem == ("The prompt writer left out Jane: their prompts are built from their cards.")
+
+
+def _unread(text, people, entries):
+    """A reply the parser fails on in a way of its own, for one card."""
+    if "tired woman" in text:
+        raise RuntimeError("a shape nobody met")
+    return parse_portrait_prompts(text, people, entries)
+
+
+def test_a_call_for_card_prompts_that_fails_in_any_way_costs_only_its_own_cards(
+    tmp_path, monkeypatch
+):
+    """Whatever goes wrong with one call is that call's: the prompts the
+    others wrote stay, its own cards are built from their cards, and it is
+    said (and kept in the log, to be found)."""
+    monkeypatch.setattr(session_portraits, "PORTRAIT_BATCH", 1)
+    monkeypatch.setattr(session_portraits, "parse_portrait_prompts", _unread)
+    replies = [portraits(("Jane", "A tired woman.")), portraits(("John", "A tired man."))]
+    session, provider = doomsville(tmp_path, replies)
+    john, jane = session.without_pictures()[0]
+    prompts, problem = session.write_card_prompts([jane, john])
+    assert prompts[john.id] == written(session, "A tired man.")
+    assert prompts[jane.id] == fallback_prompt(jane, image_style=style_of(session))
+    assert problem == (
+        "The prompt writer failed (RuntimeError: a shape nobody met): their prompts are "
+        "built from their cards."
+    )
+    kinds = [entry["kind"] for entry in read_api_log(session.story.id, root=tmp_path)]
+    assert kinds.count("portrait_prompt_response") == 2 and "side_call_error" in kinds
+
+
+def test_the_second_line_of_card_prompts_never_ends_without_a_word(tmp_path, monkeypatch):
+    """With two calls at a time, the same on the second line ended its
+    thread: nothing was said but that the writer had left those cards out."""
+    here = threading.current_thread()
+
+    def unread_on_the_second_line(text, people, entries):
+        if threading.current_thread() is not here:
+            raise RuntimeError("a shape nobody met")
+        return parse_portrait_prompts(text, people, entries)
+
+    monkeypatch.setattr(session_portraits, "PORTRAIT_BATCH", 1)
+    monkeypatch.setattr(session_portraits, "parse_portrait_prompts", unread_on_the_second_line)
+    died: list[str] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: died.append(repr(args.exc_value)))
+    # Each answers for both: a call's reply is read for its own cards only.
+    both = portraits(("John", "A tired man."), ("Jane", "A tired woman."))
+    session, provider = doomsville(tmp_path, [both])
+    other = MockChatProvider([both])
+    # The second line has its call before the first line's comes back.
+    taken = threading.Event()
+    first, second = provider.stream, other.stream
+
+    def held(request):
+        assert taken.wait(30)
+        return first(request)
+
+    def taking(request):
+        taken.set()
+        return second(request)
+
+    provider.stream, other.stream = held, taking
+    provider.sibling = lambda: other
+    john, jane = session.without_pictures()[0]
+    prompts, problem = session.write_card_prompts([john, jane])
+    assert died == []
+    assert len(provider.payloads) == 1 and len(other.payloads) == 1
+    theirs, ours = (john, jane) if "John" in json.dumps(other.payloads[0]) else (jane, john)
+    assert prompts[theirs.id] == fallback_prompt(theirs, image_style=style_of(session))
+    assert prompts[ours.id] == written(session, f"A tired {'man' if ours is john else 'woman'}.")
+    assert problem and problem.startswith("The prompt writer failed (RuntimeError: a shape")

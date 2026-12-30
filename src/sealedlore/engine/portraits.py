@@ -275,15 +275,17 @@ def parse_portrait_prompts(
 ) -> dict[str, str]:
     """The writer's prompts by card id. A name it gave that is no card asked
     about is dropped; whoever it left out has no entry (the caller builds
-    theirs from the card). A lore entry with nothing to see has "". Raises
-    ValueError on a reply with no JSON."""
+    theirs from the card). A lore entry with nothing to see has "". Anything
+    given where the list of them belongs (a number, a word) is no prompts.
+    Raises ValueError on a reply with no JSON."""
     reply = extract_json(text, dict, "picture prompts")
     prompts: dict[str, str] = {}
     for key, field, cards in (
         ("portraits", "name", {c.name.strip().lower(): c.id for c in characters}),
         ("lore", "title", {e.title.strip().lower(): e.id for e in lore}),
     ):
-        for item in reply.get(key) or []:
+        items = reply.get(key)
+        for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict):
                 continue
             card_id = cards.get(str(item.get(field) or "").strip().lower())

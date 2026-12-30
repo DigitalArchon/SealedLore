@@ -196,7 +196,16 @@ class PortraitRuntime:
                         if not queue:
                             return
                         people, entries = queue.pop(0)
-                    write(people, entries, client)
+                    try:
+                        write(people, entries, client)
+                    except Exception as exc:
+                        # Whatever went wrong with one call is that call's
+                        # alone: the others' prompts are written and paid
+                        # for, and a line that ended here left its cards out
+                        # with nothing said of why.
+                        words = self._side_failure("prompts for the cards' pictures", exc)
+                        with lock:
+                            problems.append(f"The prompt writer failed ({words})")
 
             sibling = getattr(self.provider, "sibling", None)
             helper = None
