@@ -5,11 +5,18 @@ where it says it is a guard."""
 from __future__ import annotations
 
 import hashlib
+import random
+import re
+import time
 import tracemalloc
 
 import httpx
 import pytest
 
+from sealedlore.engine import jsonreply, places, plot_draft
+from sealedlore.engine.jsonreply import extract_json
+from sealedlore.engine.plot_draft import read_reply, tidy_reply
+from sealedlore.engine.plot_file import render_plot_markdown
 from sealedlore.providers import streaming
 from sealedlore.providers.base import ProviderError
 from sealedlore.providers.streaming import read_lines
@@ -163,3 +170,231 @@ def test_large_pieces_are_handed_on_as_they_are_and_in_order(monkeypatch):
     list(read_lines(_streamed(pieces), carried))
     assert carried._pieces == [b"ab", b"c" * 8, b"d" * 9, b"ef" + b"g" * 6, b"h", b"i" * 20, b"j"]
     assert carried.data == b"".join(pieces)
+
+
+# --- a reply with a long run of blank lines ----------------------------------------------
+
+PLOT = (
+    "# Facts\n\n- alarm: no — whether the town is roused\n\n"
+    "# Events\n\n## **The bell**\n- **pacing**: any time\n- **trigger:** Someone rings it.\n\n"
+    "The bell rings.\n"
+)
+
+
+def _cpu(work) -> float:
+    began = time.process_time()
+    work()
+    return time.process_time() - began
+
+
+@pytest.mark.parametrize("pad", ["\n", " \n", "\t\n", " ", "\t", "\r", "\n\n- "])
+def test_a_plot_padded_with_blank_lines_is_read_at_once(pad):
+    """A model stuck writing newlines until its limit, or one that pads the
+    end of a good plot with them: the plot's fence and bold settings were
+    looked for from every blank line across all that followed, 3 s for 20,000
+    newlines and four times that for each doubling, with Stop able only to
+    let go of it."""
+    run = pad * (60_000 // len(pad))
+    for reply in (PLOT + run, run + PLOT, PLOT + run + "## Another\n\nIt rings again.\n", run):
+        assert _cpu(lambda reply=reply: tidy_reply(reply)) < 1.0
+    document = read_reply("```markdown\n" + PLOT + "```" + run).document
+    assert [event.title for event in document.events] == ["The bell"]
+    assert document.events[0].pacing == "any" and document.events[0].trigger == "Someone rings it."
+
+
+@pytest.mark.parametrize("pad", ["\n", " \n", " ", "\t", "\r\n"])
+def test_a_json_reply_with_a_long_run_of_blank_lines_is_read_at_once(pad):
+    """Every JSON reply has its fence taken off first, and the closing fence
+    was looked for from every space of a run of them: a second and a half for
+    40,000 newlines inside a reply, four times that for each doubling."""
+    run = pad * (120_000 // len(pad))
+    replies = {
+        '{"location": "The gate",' + run + '"situation": "x"}': {
+            "location": "The gate",
+            "situation": "x",
+        },
+        "Here it is:" + run + '{"location": "The gate"}': {"location": "The gate"},
+        "```json\n" + run + '{"location": "The gate"}' + run + "```": {"location": "The gate"},
+        '{"location": "The gate"}' + run + "Hope that helps.": {"location": "The gate"},
+    }
+    for reply, expected in replies.items():
+        found: list = []
+        took = _cpu(lambda reply=reply, found=found: found.append(extract_json(reply, dict, "s")))
+        assert took < 1.0 and found == [expected]
+
+
+# The patterns as they were, for what they took off.
+_OLD_JSON_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
+_OLD_PLOT_FENCE = re.compile(r"^\s*(?:```|~~~)[\w-]*\s*$", re.MULTILINE)
+_OLD_BOLD_KEY = re.compile(r"^(\s*[-*]\s+)\*\*([A-Za-z][A-Za-z _-]*?)(:?)\*\*(:?)", re.MULTILINE)
+
+
+def test_a_json_replys_fence_comes_off_exactly_as_before():
+    """A guard: for any text, what is left once the fence is off is what was
+    left before."""
+    chance = random.Random(31)
+    pieces = ["```", "```json", "``", " ", "  ", "\n", "\n\n", "\t", "\r\n", "{", "}", '"a"']
+    pieces += ["x", "json"]
+    for _ in range(6000):
+        text = "".join(chance.choice(pieces) for _ in range(chance.randint(0, 14)))
+        assert jsonreply._FENCE.sub("", text) == _OLD_JSON_FENCE.sub("", text), repr(text)
+
+
+def test_bold_settings_are_made_plain_exactly_as_before():
+    """A guard: the same for a plot's settings written in bold."""
+    chance = random.Random(32)
+    pieces = ["- ", "* ", "-", "*", "**when**:", "**when:**", "**Three** crates", "**a b**"]
+    pieces += [" ", "  ", "\n", "\n\n", "\t", "day 3", ":", "**", "\u00a0", "\r"]
+    for _ in range(6000):
+        text = "".join(chance.choice(pieces) for _ in range(chance.randint(0, 12)))
+        old = _OLD_BOLD_KEY.sub(plot_draft._plain_key, text)
+        assert plot_draft._BOLD_KEY.sub(plot_draft._plain_key, text) == old, repr(text)
+
+
+def _old_tidy(text: str) -> str:
+    text = _OLD_PLOT_FENCE.sub("", text.replace("\r\n", "\n"))
+    text = _OLD_BOLD_KEY.sub(plot_draft._plain_key, text)
+    return plot_draft._BOLD_HEADING.sub(r"\1 \2", text)
+
+
+def _less_blank_lines(text: str) -> str:
+    return re.sub(r"\n[^\S\n]*(?=\n)", "", text).strip()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "```markdown\n" + PLOT + "```",
+        "```\n" + PLOT + "```\n",
+        "Here is your plot.\n\n```markdown\n" + PLOT + "```\n\nI hope it suits the story.",
+        "Here is your plot.\n\n   ```md\n\n" + PLOT + "\n  ```  \n",
+        "~~~\n" + PLOT + "\n\n~~~\n\n",
+        "\n\n```plot-file\r\n" + PLOT.replace("\n", "\r\n") + "```\r\n",
+        PLOT + "\n```\n\n```\n" + "## Another\n- when: day 2\n\nIt rings again.\n",
+        PLOT,
+    ],
+)
+def test_a_plots_fence_comes_off_as_before_on_ordinary_replies(reply):
+    """A guard: the fence a model wraps a plot in is taken off as it was,
+    with spaces before it, a blank line before it or a name after it. Only
+    the blank lines beside it stay where they were once taken with it, and
+    the plot read from the reply is the same."""
+    tidied = tidy_reply(reply)
+    assert "```" not in tidied and "~~~" not in tidied
+    assert _less_blank_lines(tidied) == _less_blank_lines(_old_tidy(reply))
+    read = plot_draft.read_plot_document(tidied)
+    was = plot_draft.read_plot_document(_old_tidy(reply))
+    assert render_plot_markdown(read.document).text == render_plot_markdown(was.document).text
+    assert read.problems == was.problems
+
+
+def test_a_new_places_title_is_cut_from_a_location_with_a_long_gap_at_once():
+    """A guard beside those: the same kind of pattern cut a new place's
+    title from the scene's location, which a model writes."""
+    gap = " " * 60_000
+    found = []
+    assert _cpu(lambda: found.append(places.place_title("the gate" + gap + "x"))) < 1.0
+    assert found == ["The gate"]
+    assert places.place_title("the old gate \u2014 at night") == "The old gate"
+    assert places.place_title("  Main street,\n Hellsville") == "Main street"
+    assert places.place_title("the gate" + gap + "- by the wall") == "The gate"
+    old = re.compile(r"\s+[—–-]\s+|;|,\s")
+    chance = random.Random(33)
+    pieces = [" ", "  ", "\n", "-", "—", "–", ";", ",", "gate", "the", "x"]
+    for _ in range(4000):
+        text = "".join(chance.choice(pieces) for _ in range(chance.randint(0, 10)))
+        # The title is what stands before the first cut.
+        assert places._CUT.split(text, maxsplit=1)[0] == old.split(text, maxsplit=1)[0], repr(text)
+        assert (
+            places._CUT.split(text.strip(), maxsplit=1)[0]
+            == (old.split(text.strip(), maxsplit=1)[0])
+        ), repr(text)
+
+
+# --- the repairs of a reply that isn't quite JSON -----------------------------------------
+
+
+def _old_without_trailing_commas(text: str) -> str:
+    out: list[str] = []
+    in_string = escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "," and text[index + 1 :].lstrip()[:1] in ("}", "]"):
+            continue
+        out.append(char)
+    return "".join(out)
+
+
+def _old_escape_inner_quotes(text: str) -> str:
+    out: list[str] = []
+    in_string = escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                rest = text[index + 1 :].lstrip()
+                if rest and rest[0] not in ",}]:":
+                    out.append('\\"')
+                    continue
+                in_string = False
+            elif char == "\n":
+                out.append("\\n")
+                continue
+        elif char == '"':
+            in_string = True
+        out.append(char)
+    return "".join(out)
+
+
+def test_the_repairs_of_a_reply_give_what_they_gave():
+    """A guard: the two repairs, as they were written before, give the same
+    text for any reply."""
+    chance = random.Random(34)
+    pieces = ["{", "}", "[", "]", ",", ",", '"', '"', "\\", ":", " ", "  ", "\n", "\t", "\r\n"]
+    pieces += ["\u00a0", "\u2028", "\u3000", "\x1c", "\x85", "a", "1", "true", "é"]
+    for _ in range(8000):
+        text = "".join(chance.choice(pieces) for _ in range(chance.randint(0, 24)))
+        assert jsonreply._without_trailing_commas(text) == _old_without_trailing_commas(text)
+        assert jsonreply._escape_inner_quotes(text) == _old_escape_inner_quotes(text)
+    # White space is what `str.lstrip` takes off, every character of it.
+    for code in range(0x3100):
+        char = chr(code)
+        assert (jsonreply._SPACE.fullmatch(char) is not None) == (not char.strip()), hex(code)
+    assert jsonreply._next(" \n\u2028\t}", 0) == "}" and jsonreply._next("x  ", 1) == ""
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind"),
+    [
+        ('{"a": [1' + "," * 400_000 + "]}", None),
+        ('{"a": [' + "1, " * 130_000 + "]}", dict),
+        ('{"quote": "' + 'He said "no" and then "yes". ' * 14_000 + '"}', dict),
+        ('{"a": "' + '" ' * 200_000 + '"}', dict),
+    ],
+    ids=["a run of commas", "a comma after every item", "dialogue unescaped", "quotation marks"],
+)
+def test_a_long_reply_that_needs_repair_is_read_in_time_by_its_length(reply, kind):
+    """A comma or a quotation mark was judged by what follows it, looked for
+    in a copy of all the rest of the reply: a run of 400,000 commas took four
+    seconds and four times that for each doubling, and a reply may be 32 MB."""
+    found = []
+
+    def read() -> None:
+        try:
+            found.append(extract_json(reply, dict, "scene"))
+        except ValueError:
+            found.append(None)
+
+    assert _cpu(read) < 2.0
+    assert found[0] is None if kind is None else isinstance(found[0], kind)

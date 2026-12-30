@@ -28,13 +28,20 @@ from typing import Any
 
 from sealedlore.storage.atomic import MAX_NESTING, outside_json, whole_characters
 
-_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
+# The fence a reply is wrapped in. A closing one is taken with the white space
+# before it, and that is looked for only from where a run of white space
+# begins (`(?<!\s)`): looked for from every space of the run, a reply with
+# 40,000 newlines in it took a second and a half, and four times that for each
+# doubling. What comes off is the same for every text.
+_FENCE = re.compile(r"^```(?:json)?\s*|(?:(?<!\s)\s*)?```$", re.MULTILINE)
 _CLOSER = {"{": "}", "[": "]"}
 # The most closers a reply may have left off its end for `_balanced` to add
 # them: more is a reply cut short, not one that slipped.
 MAX_MISSING = 2
 # What may follow the quotation mark that closes a JSON string.
 _AFTER_STRING = frozenset(",}]:")
+# White space, as `str.lstrip` takes it off: matched from a place in the text.
+_SPACE = re.compile(r"\s*")
 
 
 def extract_json(text: str, kind: type[dict] | type[list], what: str) -> Any:
@@ -187,10 +194,20 @@ def _without_trailing_commas(text: str) -> str:
                 in_string = False
         elif char == '"':
             in_string = True
-        elif char == "," and text[index + 1 :].lstrip()[:1] in ("}", "]"):
+        elif char == "," and _next(text, index + 1) in ("}", "]"):
             continue
         out.append(char)
     return "".join(out)
+
+
+def _next(text: str, index: int) -> str:
+    """The first character from `index` on that isn't white space, or "" when
+    there is none: looked at where it stands. Taken from a copy of the rest
+    of the reply with its white space stripped, as it once was at every comma
+    and every quotation mark, a repair took time by the square of the reply's
+    length: seconds for a few hundred kilobytes, hours for what may be read."""
+    at = _SPACE.match(text, index).end()
+    return text[at : at + 1]
 
 
 def _last_whole(text: str, opener: str, kind: type) -> Any:
@@ -223,8 +240,8 @@ def _escape_inner_quotes(text: str) -> str:
             elif char == "\\":
                 escaped = True
             elif char == '"':
-                rest = text[index + 1 :].lstrip()
-                if rest and rest[0] not in _AFTER_STRING:
+                after = _next(text, index + 1)
+                if after and after not in _AFTER_STRING:
                     out.append('\\"')
                     continue
                 in_string = False

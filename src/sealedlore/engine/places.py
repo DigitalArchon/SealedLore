@@ -30,7 +30,10 @@ PLACE_CAPTION = "the place, as the story first found it"
 PLACE_CAPTION_AGAIN = "the place, as it is now"
 
 _THE = re.compile(r"^the\s+", re.IGNORECASE)
-_CUT = re.compile(r"\s+[—–-]\s+|;|,\s")
+# A dash is taken with the white space round it, looked for only from where
+# that white space begins (`(?<!\s)`): from every space of a long gap, a
+# location took seconds to cut. What is cut is the same.
+_CUT = re.compile(r"(?<!\s)\s+[—–-]\s+|;|,\s")
 
 
 def place_for(location: str | None, entries: Sequence[LoreEntry]) -> LoreEntry | None:

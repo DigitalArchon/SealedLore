@@ -315,9 +315,13 @@ def build_repair_messages(
 
 # --- the reply --------------------------------------------------------------------
 
-_FENCE = re.compile(r"^\s*(?:```|~~~)[\w-]*\s*$", re.MULTILINE)
+# A fence and a setting each sit on one line, so the white space before one
+# is its own line's (`[^\S\n]`: any but a line end). Written `\s*`, it ran on
+# from every blank line across all that followed: a plot padded with 20,000
+# newlines took three seconds to tidy, and four times that for each doubling.
+_FENCE = re.compile(r"^[^\S\n]*(?:```|~~~)[\w-]*[^\S\n]*$", re.MULTILINE)
 # "- **when**: day 3" and "- **when:** day 3": a setting made bold.
-_BOLD_KEY = re.compile(r"^(\s*[-*]\s+)\*\*([A-Za-z][A-Za-z _-]*?)(:?)\*\*(:?)", re.MULTILINE)
+_BOLD_KEY = re.compile(r"^([^\S\n]*[-*]\s+)\*\*([A-Za-z][A-Za-z _-]*?)(:?)\*\*(:?)", re.MULTILINE)
 # "## **The raid**": a heading made bold.
 _BOLD_HEADING = re.compile(r"^(#{1,3})\s+\*\*(.+?)\*\*\s*$", re.MULTILINE)
 
@@ -329,8 +333,10 @@ def _plain_key(match: re.Match[str]) -> str:
 
 
 def tidy_reply(text: str) -> str:
-    """The reply as a plot file: the fence a model wraps it in, and the bold
-    it gives its settings and headings, taken off. Nothing else is changed."""
+    """The reply as a plot file: the fence a model wraps it in (the line
+    itself: blank lines beside it are the plot's reader's to pass over), and
+    the bold it gives its settings and headings, taken off. Nothing else is
+    changed."""
     text = _FENCE.sub("", text.replace("\r\n", "\n"))
     text = _BOLD_KEY.sub(_plain_key, text)
     return _BOLD_HEADING.sub(r"\1 \2", text)
