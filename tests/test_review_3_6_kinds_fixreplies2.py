@@ -11,7 +11,14 @@ import pytest
 
 from sealedlore.engine import jsonreply
 from sealedlore.engine.jsonreply import extract_json
+from sealedlore.engine.session import StorySession
+from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.models.lore import LoreEntry
+from sealedlore.models.story_suggestion import StorySuggestion
+from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import atomic
+from sealedlore.storage.repository import StoryBundle
+from tests.test_session import make_config, turn
 
 # --- a reply of millions of empty lists -----------------------------------------------------
 
@@ -75,3 +82,98 @@ def test_a_reply_of_many_lists_but_no_more_than_may_be_read_is_taken_as_before()
     # them, and a reply's worth of them refuses nothing.
     prose = "[see {the} notes] " * 10_000
     assert extract_json(prose + '{"a": 1}', dict, "choice") == {"a": 1}
+
+
+# --- suggestions beside lore that is only switched off --------------------------------------
+
+
+def _session(tmp_path, story, cast, lore=()) -> StorySession:
+    return StorySession(
+        StoryBundle(story=story, cast=cast, lore=list(lore)),
+        make_config(),
+        MockChatProvider(),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+        learn_corrections=False,
+    )
+
+
+def _sent(request) -> str:
+    return "\n".join(part.text for message in request.messages for part in message.parts)
+
+
+def _listed(request) -> list[str]:
+    """The titles a reading is given: the lorebook's own, then what was
+    suggested or turned down already."""
+    asked = [message for message in request.messages if message.role == "user"]
+    lines = "\n".join(part.text for message in asked for part in message.parts).splitlines()
+    return [line for line in lines if line.startswith("- ")]
+
+
+def test_lore_that_is_only_switched_off_takes_no_suggestion_out_of_what_was_suggested(
+    tmp_path, story, cast
+):
+    """What the summarisation model is told was suggested or turned down
+    already left out every title naming a card or an entry it isn't shown,
+    and it isn't shown lore that is switched off: one entry "Harrow" with the
+    keywords "the town" and "market", switched off, took "Market day" and
+    "The town well" out of the list, and the model suggested them again at
+    every reading."""
+    off = LoreEntry(
+        title="Harrow", content="A market town.", keywords=["the town", "market"], enabled=False
+    )
+    on = LoreEntry(title="The mill", content="Grinds.", keywords=["mill"])
+    session = _session(tmp_path, story, cast, lore=[off, on])
+    list(session.send(turn()))
+    assert not session.hidden_ids() and not session.held_back_ids()
+    session.story.story_suggestions.extend(
+        [
+            StorySuggestion(kind="lore_new", title="Market day", content="Every sixth day."),
+            StorySuggestion(kind="lore_new", title="The town well", content="Dry."),
+            StorySuggestion(kind="lore_new", title="The mill race", content="Fast."),
+        ]
+    )
+    session.story.suggestions_declined.extend(
+        ["lore:the market cross", "lore:the town watch", "lore:the weir"]
+    )
+    request = session.story_suggestion_request("They walked through the town to the market.")
+    assert _listed(request) == [
+        "- The mill",  # the lorebook's own titles: the entry switched off isn't among them
+        "- Market day",
+        "- The town well",
+        "- The mill race",
+        "- the market cross",
+        "- the town watch",
+        "- the weir",
+    ]
+    # The entry itself is shown to the reading no more than it was...
+    assert "Harrow" not in _sent(request) and "A market town." not in _sent(request)
+    # ...and a new entry may still not take its title.
+    reply = {
+        "lore_new": [
+            {"title": "Harrow", "content": "A town with a market.", "why": "Named."},
+            {"title": "The toll bridge", "content": "A penny a cart.", "why": "Crossed."},
+        ]
+    }
+    found = session.take_story_suggestions(json.dumps(reply), session.path())
+    assert [suggestion.title for suggestion in found] == ["The toll bridge"]
+
+
+def test_lore_switched_off_and_held_back_too_is_still_named_to_no_model(tmp_path, story, cast):
+    """A guard: what the author keeps back until they name it stays unsaid
+    whether or not it is switched off as well."""
+    kept = LoreEntry(title="The Grey Tithe", content="A tax.", until_mentioned=True, enabled=False)
+    session = _session(tmp_path, story, cast, lore=[kept])
+    list(session.send(turn()))
+    assert kept.id in session.held_back_ids()
+    session.story.story_suggestions.extend(
+        [
+            StorySuggestion(kind="lore_change", target_id=kept.id, title="The Grey Tithe"),
+            StorySuggestion(kind="lore_new", title="Who pays the Grey Tithe", content="All."),
+            StorySuggestion(kind="lore_new", title="The north gate", content="Barred."),
+        ]
+    )
+    session.story.suggestions_declined.append("lore:the grey tithe's collector")
+    request = session.story_suggestion_request("Serrik put his shoulder to the door.")
+    assert "Tithe" not in _sent(request) and "tithe" not in _sent(request)
+    assert _listed(request) == ["- The north gate"]

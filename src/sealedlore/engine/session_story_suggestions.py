@@ -57,26 +57,38 @@ class StorySuggestionsRuntime:
         )
 
     def _suggestion_sources(self):  # noqa: ANN202 - (lore, cards, reserved names)
-        """What the reader may see, and the names a new entry may not take."""
+        """What the reader may see, and the names a new entry may not take:
+        those of every card and entry it isn't shown, lore that is only
+        switched off among them (a new entry under one would stand beside
+        it)."""
         lore = [e for e in self.visible_lore() if e.enabled]
         cards = [*self.visible_cast(), *self.visible_supporting()]
-        kept_cards, kept_lore = self._kept_from_the_reader(lore, cards)
-        reserved = [e.title for e in kept_lore] + [c.name for c in kept_cards]
+        shown = {id(c) for c in cards} | {id(e) for e in lore}
+        reserved = [e.title for e in self.bundle.lore if id(e) not in shown]
+        reserved += [c.name for c in (*self.cast, *self.supporting) if id(c) not in shown]
         return lore, cards, reserved
 
-    def _kept_from_the_reader(self, lore, cards):  # noqa: ANN001, ANN202 - (cards, lore)
-        """The cards and the entries the reader isn't shown at this point of
-        the story: the plot's hidden ones, lore held back until mentioned,
-        lore switched off."""
-        shown = {id(c) for c in cards} | {id(e) for e in lore}
-        kept_cards = [c for c in (*self.cast, *self.supporting) if id(c) not in shown]
-        return kept_cards, [e for e in self.bundle.lore if id(e) not in shown]
+    def _hidden_from_the_reader(self, cards):  # noqa: ANN001, ANN202 - (cards, lore)
+        """The cards and the entries no model is to hear of at this point of
+        the story: the plot's hidden ones, a start set aside, lore held back
+        until the author names it. Whoever isn't among the `cards` the reader
+        is shown is hidden; an entry it isn't shown may be only switched off,
+        and that is no secret. Its keywords are the story's everyday words:
+        one entry "Harrow" (the town, market), switched off, took "Market
+        day" and "The town well" out of what the reader is told was suggested
+        already, and it suggested them again at every reading."""
+        shown = {id(c) for c in cards}
+        hidden = self.hidden_ids() | self.held_back_ids()
+        return (
+            [c for c in (*self.cast, *self.supporting) if id(c) not in shown],
+            [e for e in self.bundle.lore if e.id in hidden],
+        )
 
     def story_suggestion_request(self, prose: str) -> ChatRequest:
         lore, cards, _reserved = self._suggestion_sources()
         # Told what was suggested or turned down already, but for what names
-        # someone or something it isn't shown now (`tellable`).
-        kept_cards, kept_lore = self._kept_from_the_reader(lore, cards)
+        # someone or something hidden from it now (`tellable`).
+        kept_cards, kept_lore = self._hidden_from_the_reader(cards)
         model = self.summarization_model
         return ChatRequest(
             model=model,

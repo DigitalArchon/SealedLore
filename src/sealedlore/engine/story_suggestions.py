@@ -73,9 +73,9 @@ def _squeeze(text: str) -> str:
 
 def names_kept_back(title: str, cards: Sequence[Character], lore: Sequence[LoreEntry]) -> bool:
     """Whether a suggestion's title names one of `cards` or `lore`, which no
-    model is shown now (the plot's hidden ones, lore held back or off): a
-    character by a name they go by, an entry by its title or a keyword, as
-    whole words."""
+    model is to hear of now (the plot's hidden ones, lore held back until
+    mentioned; never lore that is only switched off): a character by a name
+    they go by, an entry by its title or a keyword, as whole words."""
     return any(mentions(title, card) for card in cards) or any(
         mentions_entry(title, entry) for entry in lore
     )
@@ -85,12 +85,13 @@ def tellable(
     pending: Sequence[StorySuggestion], *, cards: Sequence[Character], lore: Sequence[LoreEntry]
 ) -> list[StorySuggestion]:
     """The waiting suggestions a model may be told of now: not one that
-    changes, or names in its title, a card or an entry no model is shown now
-    (`cards`, `lore`). The plot hides again whoever came in on a branch the
-    author left, or in turns they took back, and what was suggested about
-    them there still waits: their name went out with it, in what the reader
-    is told was already suggested and in what the review is told is waiting.
-    Nothing is taken from the story: shown again, it is told again."""
+    changes, or names in its title, a card or an entry hidden from every
+    model now (`cards`, `lore`). The plot hides again whoever came in on a
+    branch the author left, or in turns they took back, and what was
+    suggested about them there still waits: their name went out with it, in
+    what the reader is told was already suggested and in what the review is
+    told is waiting. Nothing is taken from the story: shown again, it is told
+    again."""
     kept_back = {card.id for card in cards} | {entry.id for entry in lore}
     return [
         suggestion
