@@ -15,7 +15,7 @@ from math import gcd
 
 from sealedlore.engine.portraits import picture_size, portrait_size
 from sealedlore.models.config import Config
-from sealedlore.providers.images import parse_image_models
+from sealedlore.providers.images import parse_image_models, size_of
 
 FREE = "free"
 ORIGINAL = "original"
@@ -45,13 +45,12 @@ class PictureShape:
 
 
 def size_ratio(size: str) -> tuple[int, int] | None:
-    """ "1024x1536" or "1024*1536" in lowest terms, or None."""
-    parts = size.replace("*", "x").split("x")
-    if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+    """ "1024x1536" or "1024*1536" in lowest terms, or None when it is no
+    size (`size_of`)."""
+    sides = size_of(size)
+    if sides is None:
         return None
-    width, height = int(parts[0]), int(parts[1])
-    if not width or not height:
-        return None
+    width, height = sides
     common = gcd(width, height)
     return width // common, height // common
 

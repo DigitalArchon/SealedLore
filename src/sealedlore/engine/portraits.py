@@ -22,7 +22,7 @@ from sealedlore.messages import ContentPart, PromptMessage
 from sealedlore.models.character import Character
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story import Story
-from sealedlore.providers.images import ImageModelInfo
+from sealedlore.providers.images import ImageModelInfo, size_of
 
 # The words a prompt runs to: enough for a face and clothes, under the
 # 77-token reach of the SDXL models' text encoder for the gist of it.
@@ -80,11 +80,7 @@ def picture_size(model: ImageModelInfo | None, *, landscape: bool = False) -> st
     across. Else the model's first size; "1024x1024" (landscape "1024x768")
     when it isn't listed."""
     sizes = list(model.resolutions) if model is not None else []
-    shapes = []
-    for size in sizes:
-        parts = size.replace("*", "x").split("x")
-        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-            shapes.append((int(parts[0]), int(parts[1]), size))
+    shapes = [(*sides, size) for size in sizes if (sides := size_of(size))]
     if landscape:
         wide = sorted(s for s in shapes if s[0] > s[1] and s[0] <= 1360)
         if wide:
@@ -361,11 +357,9 @@ def size_like(model: ImageModelInfo | None, width: int, height: int) -> str:
     wanted = width / height
     shapes: list[tuple[float, int, str]] = []
     for size in model.resolutions if model is not None else ():
-        parts = size.replace("*", "x").split("x")
-        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
-            continue
-        w, h = int(parts[0]), int(parts[1])
-        if w and h:
+        sides = size_of(size)
+        if sides:
+            w, h = sides
             shapes.append((abs(w / h - wanted), -w * h, size))
     if shapes:
         return min(shapes)[2]
@@ -380,10 +374,10 @@ def portrait_size(model: ImageModelInfo | None) -> str:
     tall: list[tuple[float, int, str]] = []
     square: list[tuple[int, str]] = []
     for size in model.resolutions if model is not None else ():
-        parts = size.replace("*", "x").split("x")
-        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        sides = size_of(size)
+        if sides is None:
             continue
-        width, height = int(parts[0]), int(parts[1])
+        width, height = sides
         if width < height <= PORTRAIT_TALLEST:
             tall.append((abs(width / height - PORTRAIT_RATIO), -width * height, size))
         elif width == height <= PORTRAIT_SIDE:
@@ -404,10 +398,10 @@ def full_length_size(model: ImageModelInfo | None) -> str:
     tall: list[tuple[float, int, str]] = []
     square: list[tuple[int, str]] = []
     for size in model.resolutions if model is not None else ():
-        parts = size.replace("*", "x").split("x")
-        if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        sides = size_of(size)
+        if sides is None:
             continue
-        width, height = int(parts[0]), int(parts[1])
+        width, height = sides
         if width < height <= FULL_TALLEST:
             tall.append((abs(width / height - FULL_RATIO), -width * height, size))
         elif width == height <= FULL_SIDE:

@@ -14,7 +14,7 @@ from collections.abc import Sequence
 
 from sealedlore.models.image import ImageRef
 from sealedlore.models.lore import LoreEntry
-from sealedlore.providers.images import ImageModelInfo
+from sealedlore.providers.images import ImageModelInfo, size_of
 
 # A matched name shorter than this says nothing ("inn" in "beginning" is
 # kept off by the word boundary; "it" as a keyword would still match).
@@ -82,11 +82,7 @@ def place_size(model: ImageModelInfo | None) -> str:
     landscape listed up to 1360 across), else the largest square up to
     PLACE_SIDE, else the model's first size, or 1024x768."""
     sizes = list(model.resolutions) if model is not None else []
-    shapes = []
-    for size in sizes:
-        parts = size.replace("*", "x").split("x")
-        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-            shapes.append((int(parts[0]), int(parts[1]), size))
+    shapes = [(*sides, size) for size in sizes if (sides := size_of(size))]
     wide = sorted(s for s in shapes if s[0] > s[1] and s[0] <= 1360)
     if wide:
         return wide[-1][2]

@@ -15,7 +15,8 @@ import tracemalloc
 import httpx
 import pytest
 
-from sealedlore.engine import jsonreply, places, plot_draft, session_portraits
+from sealedlore.engine import jsonreply, picture_shapes, places, plot_draft, session_portraits
+from sealedlore.engine import portraits as card_pictures
 from sealedlore.engine.catalog import chat_models, model_info, short_count
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.plot_draft import read_reply, tidy_reply
@@ -23,9 +24,13 @@ from sealedlore.engine.plot_file import render_plot_markdown
 from sealedlore.engine.portraits import fallback_prompt, parse_portrait_prompts
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.models.character import Character
+from sealedlore.models.config import Config
+from sealedlore.models.lore import LoreEntry
 from sealedlore.providers import streaming
 from sealedlore.providers.base import ProviderError
 from sealedlore.providers.chutes_e2ee import listed_models
+from sealedlore.providers.images import ImageModelInfo, parse_image_models
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.streaming import read_lines
 from sealedlore.providers.tee_price import Carried
@@ -660,3 +665,95 @@ def test_a_real_context_length_is_read_as_before():
     provider = anthropic_with(lambda request: httpx.Response(200, json=page))
     info = chat_models(provider.fetch_model_prices())["claude-x"]
     assert (info.context_length, info.max_output_tokens) == (1_000_000, 128_000)
+
+
+# --- a picture model's listed sizes ---------------------------------------------------------
+
+# What a listing may write where a size belongs, and no size can be read from.
+NO_SIZES = [
+    "²x²",
+    "٣٢x٣٢",
+    "１０２４x１０２４",
+    "9" * 400 + "x1",
+    "1x" + "9" * 400,
+    "9" * 5000 + "x" + "9" * 5000,
+    "1234567890123x1",
+    "0x0",
+    "5x0",
+    "0x5",
+    "1024x",
+    "x",
+    "1024x1024x3",
+    "-1x-1",
+    "1e3x1e3",
+    "1024 x 1024",
+    "nanxnan",
+    "1k",
+    "16:9",
+    "",
+]
+
+
+def _sizes_read(model: ImageModelInfo, config: Config) -> list:
+    """Every reader of a model's sizes, and what each made of them."""
+    someone, somewhere = Character(name="Jane Moss"), LoreEntry(title="Hellsville", content="x")
+    return [
+        card_pictures.picture_size(model),
+        card_pictures.picture_size(model, landscape=True),
+        card_pictures.portrait_size(model),
+        card_pictures.full_length_size(model),
+        card_pictures.card_size(someone, model),
+        card_pictures.card_size(someone, model, "full"),
+        card_pictures.card_size(somewhere, model),
+        card_pictures.size_like(model, 800, 1200),
+        card_pictures.size_like(model, 1200, 800),
+        places.place_size(model),
+        [(s.key, s.width, s.height) for s in picture_shapes.picture_shapes(config)],
+    ]
+
+
+def _listed(*sizes: str) -> tuple[ImageModelInfo, Config]:
+    params = {"resolutions": list(sizes), "max_input_images": 2}
+    body = {"data": [{"id": "portrait-model", "name": "P", "supported_parameters": params}]}
+    (model,) = parse_image_models(body)
+    return model, Config(image_models=body["data"], portrait_model="portrait-model")
+
+
+@pytest.mark.parametrize("odd", NO_SIZES, ids=lambda odd: repr(odd)[:14])
+def test_a_listed_size_that_is_no_size_is_passed_over(odd):
+    """A picture model listed with a size of "²x²" (a digit to `isdigit`,
+    not to `int`), or of thousands of digits, and no picture could be added
+    from disk at all: the shapes a picture is cropped to are read from the
+    portrait model's sizes, and so are a portrait's, a place's and an edit's."""
+    good = ["1024x1024", "1024x1536", "1536x1024", "832*1248", "1360x768"]
+    assert _sizes_read(*_listed(odd, *good)) == _sizes_read(*_listed(*good))
+    assert _sizes_read(*_listed(*good[:2], odd, *good[2:])) == _sizes_read(*_listed(*good))
+    # Listed with nothing else: no fault either, and the shapes are the usual
+    # ones, as for a model whose sizes are names ("1k").
+    shapes = {key: (w, h) for key, w, h in _sizes_read(*_listed(odd))[-1]}
+    for kind in (picture_shapes.PORTRAIT, picture_shapes.PICTURE):
+        assert shapes[kind] == picture_shapes.FALLBACK[kind]
+    assert picture_shapes.size_ratio(odd) is None
+
+
+def test_listed_sizes_are_read_as_before():
+    """A guard."""
+    assert picture_shapes.size_ratio("1024x1536") == (2, 3)
+    assert picture_shapes.size_ratio("1536*1024") == (3, 2)
+    assert picture_shapes.size_ratio("123456789012x1") == (123456789012, 1)
+    model, config = _listed("512x512", "1024x1024", "1024x1536", "832x1248", "1360x768", "2k")
+    assert _sizes_read(model, config)[:10] == [
+        "512x512",
+        "1360x768",
+        "1024x1536",
+        "1024x1536",
+        "1024x1536",
+        "1024x1536",
+        "1360x768",
+        "1024x1536",
+        "1360x768",
+        "1360x768",
+    ]
+    shapes = {key: (w, h) for key, w, h in _sizes_read(model, config)[10]}
+    assert shapes[picture_shapes.PORTRAIT] == (2, 3)
+    assert shapes[picture_shapes.PICTURE] == (85, 48)

@@ -75,6 +75,29 @@ PATIENCE_SECONDS = 120.0
 STATUS_SECONDS = 60.0
 
 
+# The most digits a side of a listed size has: far past any picture, and held
+# there neither `int` nor a division of the sides can fail.
+SIZE_DIGITS = 12
+
+
+def size_of(size: object) -> tuple[int, int] | None:
+    """A size a listing writes as "1024x1536" (or "1024*1536"), as its width
+    and height, or None when it isn't one: a name ("1k", "16:9", "auto") or
+    anything else. The one reader of it. Only ASCII digits are a number ("²"
+    is a digit to `str.isdigit` and not to `int`), `SIZE_DIGITS` of them at
+    most (`int` refuses thousands, and a side of hundreds overflowed a
+    division), and both sides are above zero."""
+    if not isinstance(size, str):
+        return None
+    parts = size.replace("*", "x").split("x")
+    if len(parts) != 2:
+        return None
+    if not all(p.isascii() and p.isdigit() and len(p) <= SIZE_DIGITS for p in parts):
+        return None
+    width, height = int(parts[0]), int(parts[1])
+    return (width, height) if width > 0 and height > 0 else None
+
+
 @dataclass(frozen=True)
 class ImageModelInfo:
     id: str
