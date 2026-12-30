@@ -26,16 +26,19 @@ plays (`_blank_other_tracks`): a camera's or a phone's own clip has tracks
 of where and when it was shot (GPS as subtitles or as "metadata" samples, a
 timecode track naming its reel), and they were kept whole. Its samples are
 zeroed where they stand in `mdat` and its `trak` becomes a `free` box; the
-video and the sound are never touched, which is checked, not assumed. A
-video made by a video service has no such track, and is blanked exactly as
-before.
+video and the sound are never touched, which is checked, not assumed. What
+a track is goes by its handler, and under a handler that is neither a
+video's nor a sound's by what it says its samples are, as a player's does.
+A video made by a video service has no such track, and is blanked exactly
+as before.
 
 A file that isn't an MP4 this can walk is `MetadataError`, and so is one
 whose movie header is compressed (QuickTime's `cmov`), one whose pictures or
 sound are in another file it names (a data reference: the path can't be
 blanked without losing them), and one with such a track whose samples can't
-be found for certain. Never is a video given back as clean that still has
-one of those.
+be found for certain, whose own kind can't be, or whose tables name more
+than a clip of its size holds. Never is a video given back as clean that
+still has one of those.
 """
 
 from __future__ import annotations
@@ -44,7 +47,7 @@ import re
 import struct
 import sys
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 
 from sealedlore.storage.image_meta import PICTURE_BRANDS, MetadataError, bmff_brands
@@ -142,15 +145,60 @@ _ENCODER_TEXT = (b"x264 - core ", b"x265 (build ")
 _LIBAVCODEC = re.compile(rb"Lavc\d+\.\d+\.\d+")
 
 
+def _named(names: str) -> frozenset[bytes]:
+    """Sample entry types from their names: four bytes each, a name of
+    three ending in a space (`raw ` is written "raw")."""
+    return frozenset(name.ljust(4).encode("ascii") for name in names.split())
+
+
 # A track's handler types for pictures and for sound (`auxv`: a video's
 # alpha or depth, pictures too). A track of any other kind is blanked with
-# its samples (`_blank_other_tracks`); one that names no handler is left to
-# the walk, as it always was.
+# its samples (`_blank_other_tracks`), unless its sample entries are for
+# pictures or sound all the same; one that names no handler is left to the
+# walk, as it always was.
 _SEEN_OR_HEARD = {b"vide", b"auxv", b"soun"}
-# The most entries a sample table may have for its track's samples to be
-# looked for: nine hours of pictures at thirty a second. Past it a file with
-# a track to blank is refused; one without is never counted.
-_TABLE_MOST = 1_000_000
+# Sample entries for sound and for pictures by their own type: the ones
+# ffmpeg's QuickTime reader takes for either (the tables in its isom_tags.c,
+# as of ffmpeg 6.1), and ISO's own beside them. Where a track's handler says
+# neither (an old QuickTime movie's `MPEG` track, a picture sequence's
+# `pict`) a player goes by the entry, so the track is what its entries say:
+# blanked as "neither pictures nor sound", it lost its pictures in a file
+# given back as clean. `raw ` is in both of ffmpeg's tables; under such a
+# handler ffmpeg takes it for sound.
+_SOUND_ENTRIES = _named(
+    "mp4a ac-3 ec-3 ac-4 sac3 Opus alac fLaC samr sawb twos sowt lpcm ipcm fpcm in24 in32 fl32 "
+    "fl64 ulaw alaw raw NONE ima4 .mp1 .mp2 .mp3 mp3 dtsc dtsh dtsl dtse DTS mlpa mhm1 mha1 "
+    "agsm ilbc MAC3 MAC6 QDM2 QDMC Qclp Qclq sqcp sevc ssmv spex SPXN nmos NELL vdva dvca enca"
+)
+_PICTURE_ENTRIES = (
+    _VIDEO_ENTRIES
+    | _named(
+        "yuv2 2vuy yuvs L555 L565 B565 24BG BGRA RGBA ABGR b16g b48r b64a bxbg bxrg bxyv NO16 "
+        "DVOO R420 R411 R10k R10g r210 AVUI AVrp SUDS v210 bxy2 v308 v408 v410 Y41P yuv4 Y216 "
+        "jpeg mjpa AVDJ AVRn dmb1 mjpb SVQ1 svq1 svqi SVQ3 DIVX XVID 3IV2 h263 H263 dvcp dvc "
+        "dvlp dvl dvpp dv5p dv5n AVdv AVd1 dvhq dvhp dvh2 dvh3 dvh4 dvh5 dvh6 VP31 rpza cvid "
+        "8BPS smc rle rle1 WRLE qdrw QkBk WRAW ai5p ai5q ai52 ai53 ai55 ai56 ai1p ai1q ai12 ai13 "
+        "ai15 ai16 AVin aivx rv64 xalg avlg evc1 m1v m1v1 mpeg mp1v m2v1 mp2v AVmp hdv1 hdv2 "
+        "hdv3 hdv4 hdv5 hdv6 hdv7 hdv8 hdv9 hdva mx5n mx5p mx4n mx4p mx3n mx3p xd51 xd54 xd55 "
+        "xd59 xd5a xd5b xd5c xd5d xd5e xd5f xdv1 xdv2 xdv3 xdv4 xdv5 xdv6 xdv7 xdv8 xdv9 xdva "
+        "xdvb xdvc xdvd xdve xdvf xdhd xdh2 tga tiff gif png MNG vc-1 avs2 drac AVdn AVdh 3IVD "
+        "AV1x AVup sgi dpx exr apch apcn apcs apco ap4h ap4x flic icod Hap1 Hap5 HapY HapA HapM "
+        "DXD3 DXDI M0R0 M0RA M0RG M0Y0 M0Y2 M0Y4 M8RG M8RA M8G0 M8Y0 M8Y2 M8Y4 M8YA M2RA M2RG "
+        "M4RA M4RG Shr0 Shr1 Shr2 Shr3 Shr4 Shr5 Shr6 Shr7 pxlt nclc BGGR 601N 601P dtnt dtNT "
+        "dtpa dtPA CFHD"
+    )
+) - _SOUND_ENTRIES
+# The most chunks a file's tracks may name between them for one of them to be
+# blanked: four hours and a half of pictures at thirty a second with their
+# sound, every sample in a chunk of its own (a camera's clip has a chunk a
+# second or so). Each chunk named is looked at, so this, with the file's own
+# size (`_blank_other_tracks`), is what bounds the work, whatever the tables
+# say. A file with no track to blank is never counted.
+_CHUNKS_MOST = 1_000_000
+_CANT_TELL = (
+    "it has a track that is neither pictures nor sound, whose samples can't be told from "
+    "the video's"
+)
 
 
 def is_mp4(data: bytes) -> bool:
@@ -231,16 +279,19 @@ def _blank_names(out: bytearray, payload: int, stop: int, handler: bytes) -> Non
     """A video track's sample entries with their vendor and compressor's
     name blanked; an entry too short to have them, or entries that don't
     read as boxes, left as they are (as they were before these were
-    blanked: never a reason to refuse the file)."""
-    if handler not in (b"vide", b""):
+    blanked: never a reason to refuse the file). A track under another
+    handler that stays for its entries (`_PICTURE_ENTRIES`) is a video's by
+    the same entries."""
+    if handler in (b"soun", b"auxv"):
         return
     try:
         for _entry in _boxes(out, payload + 8, stop):  # after version, flags and count
             pass
     except MetadataError:
         return
+    known = _PICTURE_ENTRIES if handler else _VIDEO_ENTRIES
     for kind, _box, entry, entry_stop in _boxes(out, payload + 8, stop):
-        video = handler == b"vide" or kind in _VIDEO_ENTRIES
+        video = handler == b"vide" or kind in known
         if video and entry_stop - entry >= _COMPRESSOR[1]:
             for first, last in (_VENDOR, _COMPRESSOR):
                 out[entry + first : entry + last] = bytes(last - first)
@@ -336,11 +387,12 @@ def _child(out: bytearray, start: int, end: int, wanted: bytes) -> tuple[int, in
 
 def _table(out: bytearray, start: int, count: int, stop: int, code: str = "I") -> array:
     """`count` big-endian numbers from `start` (`code`: an array's, "I" for
-    32 bits), which must fit before `stop`."""
+    32 bits), which must fit before `stop`: so a table is never larger than
+    the box it was read from."""
     numbers = array(code)
-    if count > _TABLE_MOST or count < 0 or start + count * numbers.itemsize > stop:
-        raise MetadataError("a track's sample table doesn't fit its box, or is past any real one")
-    numbers.frombytes(bytes(out[start : start + count * numbers.itemsize]))
+    if count < 0 or start + count * numbers.itemsize > stop:
+        raise MetadataError("a track's sample table doesn't fit its box")
+    numbers.frombytes(out[start : start + count * numbers.itemsize])
     if sys.byteorder == "little":
         numbers.byteswap()
     return numbers
@@ -352,19 +404,33 @@ def _number(out: bytearray, at: int, stop: int) -> int:
     return struct.unpack(">I", out[at : at + 4])[0]
 
 
-def _chunks(out: bytearray, start: int, end: int) -> list[tuple[int, int]]:
-    """Where a track's samples stand in the file, from its sample table (the
-    `stbl` box in [start, end)): each chunk's (first byte, one past its
-    last). MetadataError for a table that doesn't say so for certain."""
+# A track's sample table as read (`_sample_table`): where each chunk begins,
+# `stsc`'s runs (three numbers each), the one size every sample has (0: each
+# has its own), how many samples there are, and their sizes.
+_SampleTable = tuple[array, array, int, int, array | None]
+
+
+def _sample_table(out: bytearray, start: int, end: int, room: list[int]) -> _SampleTable | None:
+    """A track's sample table (the `stbl` box in [start, end)) as numbers;
+    None for a track that plays nothing in this file. MetadataError for one
+    that is missing a part, or that names more chunks than `room` has left:
+    the chunks every track of the file may still name between them, which
+    each table read here is taken from. The other tables are as large as
+    their boxes at most, and are never gone through one number at a time."""
     offsets: array | None = None
     runs: array | None = None
     constant = total = 0
     sizes: array | None = None
     for kind, _box, payload, stop in _boxes(out, start, end):
-        if kind == b"stco":
-            offsets = _table(out, payload + 8, _number(out, payload + 4, stop), stop)
-        elif kind == b"co64":
-            offsets = _table(out, payload + 8, _number(out, payload + 4, stop), stop, "Q")
+        if kind in (b"stco", b"co64"):
+            count = _number(out, payload + 4, stop)
+            room[0] -= count
+            if room[0] < 0:
+                raise MetadataError(
+                    "it has a track that is neither pictures nor sound, and its tracks name "
+                    "more chunks than a clip of its size has"
+                )
+            offsets = _table(out, payload + 8, count, stop, "I" if kind == b"stco" else "Q")
         elif kind == b"stsc":
             runs = _table(out, payload + 8, 3 * _number(out, payload + 4, stop), stop)
         elif kind == b"stsz":
@@ -377,10 +443,20 @@ def _chunks(out: bytearray, start: int, end: int) -> list[tuple[int, int]]:
                 raise MetadataError("a track's samples are sized in a way this can't follow")
             sizes = _table(out, payload + 12, total, stop, "B" if width == 8 else "H")
     if not offsets:
-        return []  # it plays nothing that is in this file
+        return None
     if runs is None or (not constant and sizes is None):
         raise MetadataError("a track's sample table is missing a part")
-    found: list[tuple[int, int]] = []
+    return offsets, runs, constant, total, sizes
+
+
+def _chunks(table: _SampleTable) -> Iterator[tuple[int, int]]:
+    """Where a track's samples stand in the file, by its sample table: each
+    chunk's (first byte, one past its last), one at a time and in the
+    table's order, a chunk of nothing among them. Never made a list of: a
+    chunk is four bytes of its table, and its place in a list forty times
+    that (a track of a million chunks took 145 MB). MetadataError for a
+    table that doesn't say so for certain."""
+    offsets, runs, constant, total, sizes = table
     run, sample, last = -3, 0, len(runs) - 3
     for chunk, offset in enumerate(offsets, 1):
         while run < last and runs[run + 3] <= chunk:
@@ -392,9 +468,101 @@ def _chunks(out: bytearray, start: int, end: int) -> list[tuple[int, int]]:
             raise MetadataError("a track's sample table names more samples than it has")
         size = samples * constant if sizes is None else sum(sizes[sample : sample + samples])
         sample += samples
-        if size:
-            found.append((offset, offset + size))
-    return found
+        yield offset, offset + size
+
+
+def _sample_entries(
+    out: bytearray, table: tuple[int, int] | None
+) -> Iterator[tuple[bytes, int, int]]:
+    """(type, payload start, end) of each sample entry a track's sample
+    table (its `stbl`, at `table`) describes its samples with, in `stsd`:
+    as many as it counts. MetadataError when they can't be read."""
+    described = _child(out, *table, b"stsd") if table else None
+    if described is None:
+        raise MetadataError("a track doesn't say what its samples are")
+    payload, stop = described
+    at = payload + 8  # after its version, flags and count
+    for _entry in range(_number(out, payload + 4, stop)):
+        kind, entry, at = _box_at(out, at, stop)
+        yield kind, entry, at
+
+
+def _seen_or_heard(out: bytearray, table: tuple[int, int] | None) -> bool:
+    """Whether a track whose handler is neither a video's nor a sound's is
+    pictures or sound all the same, by its sample entries (as ffmpeg tells:
+    see `_SOUND_ENTRIES`). A track that can't be told, its entries unread or
+    of both kinds, is neither blanked nor passed as clean: MetadataError."""
+    played = other = False
+    try:
+        for kind, _entry, _stop in _sample_entries(out, table):
+            if kind in _SOUND_ENTRIES or kind in _PICTURE_ENTRIES:
+                played = True
+            else:
+                other = True
+    except MetadataError:
+        played = other = True
+    if played and other:
+        raise MetadataError(
+            "it has a track that can't be told from pictures or sound: what it says its "
+            "samples are can't be read, or is of more than one kind"
+        )
+    return played
+
+
+# Sound kept as it was taken, a number for each channel of each frame, and
+# the telephone's two kinds, which keep a byte for each.
+_UNCOMPRESSED = _named("raw NONE twos sowt")
+_COMPANDED = _named("ulaw alaw")
+
+
+def _bytes_a_frame(out: bytearray, handler: bytes, table: tuple[int, int]) -> int:
+    """How many bytes each sample of a track that stays takes, when its
+    table gives every sample one: 1 where that is so, more where the track
+    is sound counted by the frame, 0 where it can't be told.
+
+    QuickTime counts uncompressed sound by the frame, "1 a frame" in the
+    table, and the frame's real size is in the sound's own description: a
+    table then says a quarter of what 16-bit stereo takes (ffmpeg reads such
+    a clip by the description, and plays all of it). The description has
+    had three layouts, which players don't read alike, so only the first
+    and plainest (version 0) of sound kept uncompressed is gone by: its
+    channels, times a byte or two for each. Anything else under a sound's
+    handler, or of a sound's kind under no video's, can't be told."""
+    if handler in (b"vide", b"auxv"):
+        return 1
+    frame = None
+    try:
+        for kind, entry, stop in _sample_entries(out, table):
+            if handler != b"soun" and kind not in _SOUND_ENTRIES:
+                continue
+            if stop - entry < 20:
+                return 0
+            version, channels, bits = struct.unpack(">H6xHH", out[entry + 8 : entry + 20])
+            if kind in _UNCOMPRESSED and bits in (8, 16):
+                each = bits // 8
+            elif kind in _COMPANDED:
+                each = 1
+            else:
+                return 0
+            if version or not channels or frame not in (None, channels * each):
+                return 0
+            frame = channels * each
+    except MetadataError:
+        return 0
+    if frame is None:
+        return 0 if handler == b"soun" else 1
+    return frame
+
+
+def _mark(begins: array, nearest: array, loose: bytearray, place: int, unsized: bool) -> None:
+    """`place` (where a chunk that stays begins, `unsized` or not, or where
+    an `mdat` ends) noted for the stretch to blank that begins next at or
+    after it, if no later place has been: see where `_blank_other_tracks`
+    makes `nearest`."""
+    at = bisect_left(begins, place)
+    if at < len(begins) and place >= nearest[at]:
+        loose[at] = unsized or (place == nearest[at] and loose[at])
+        nearest[at] = place
 
 
 def _track_id(out: bytearray, start: int, end: int) -> int | None:
@@ -416,15 +584,23 @@ def _blank_other_tracks(out: bytearray) -> None:
     inside an `mdat` box and clear of every chunk of the tracks that stay;
     a file where that can't be shown (tables that don't add up, a movie in
     fragments, a chunk shared with the video) is refused, never half done.
-    A file with no such track is not looked at any further."""
-    kept: list[tuple[int, int]] = []  # the `stbl` of each track that stays
+    A file with no such track is not looked at any further.
+
+    The work is bounded by the file's size, whatever its tables say: they
+    are a stranger's too (a card's clip of 4 KB, zipped, named one stretch
+    of 4 MB six thousand times and was twenty seconds being zeroed). The
+    chunks all tracks name are counted against what a clip of this size can
+    hold; the stretches to blank are put in order and joined before
+    anything is zeroed, so no byte is zeroed twice; and the chunks of the
+    tracks that stay are held against them one at a time, kept nowhere."""
+    kept: list[tuple[tuple[int, int], bytes]] = []  # the `stbl` of each track that stays
     going: list[tuple[int, int, int, tuple[int, int] | None]] = []  # box, payload, end, stbl
     gone: set[int] = set()
     referring: list[tuple[int, int]] = []  # the `tref` boxes of tracks that stay
-    data: list[tuple[int, int]] = []  # each `mdat`'s payload
+    data: list[tuple[int, int]] = []  # each `mdat`'s payload, in the file's order
     fragments = False
     for top, _box, moov, moov_stop in _boxes(out, 0, len(out)):
-        if top == b"mdat":
+        if top == b"mdat" and moov < moov_stop:
             data.append((moov, moov_stop))
         fragments = fragments or top == b"moof"
         if top != b"moov":
@@ -436,9 +612,9 @@ def _blank_other_tracks(out: bytearray) -> None:
             handler = _handler(out, *media, b"") if media else b""
             info = _child(out, *media, b"minf") if media else None
             table = _child(out, *info, b"stbl") if info else None
-            if not handler or handler in _SEEN_OR_HEARD:
+            if not handler or handler in _SEEN_OR_HEARD or _seen_or_heard(out, table):
                 if table:
-                    kept.append(table)
+                    kept.append((table, handler))
                 if (refers := _child(out, payload, stop, b"tref")) is not None:
                     referring.append(refers)
                 continue
@@ -451,33 +627,95 @@ def _blank_other_tracks(out: bytearray) -> None:
         raise MetadataError(
             "it has a track that is neither pictures nor sound, in fragments this can't follow"
         )
-    # What the staying tracks play, as stretches that don't touch (chunks
-    # may be given in any order, and a damaged table's may overlap).
-    staying: list[list[int]] = []
-    for first, last in sorted(chunk for table in kept for chunk in _chunks(out, *table)):
-        if staying and first <= staying[-1][1]:
-            staying[-1][1] = max(staying[-1][1], last)
-        else:
-            staying.append([first, last])
-    starts = [first for first, _last in staying]
+    # A chunk that holds anything takes at least a byte of an `mdat`, and a
+    # real file's chunks stand there one after another, no two sharing a
+    # byte: so its tracks never name more chunks between them than its
+    # `mdat` boxes have bytes (a still and silent clip from ffmpeg, as small
+    # as samples get, has eighteen bytes a chunk). Nor more than
+    # `_CHUNKS_MOST`.
+    room = [min(_CHUNKS_MOST, sum(high - low for low, high in data))]
+    # The stretches to blank, as the tables give them: inside the file (a
+    # table's numbers go far past it), and not empty.
+    firsts, lasts = array("Q"), array("Q")
     for _box, _payload, _stop, table in going:
-        for first, last in _chunks(out, *table) if table else ():
-            inside = any(low <= first and last <= high for low, high in data)
-            # The stretch that begins last before this chunk ends: it must
-            # end before this chunk begins.
-            at = bisect_right(starts, last - 1) - 1
-            if not inside or (at >= 0 and staying[at][1] > first):
-                raise MetadataError(
-                    "it has a track that is neither pictures nor sound, whose samples "
-                    "can't be told from the video's"
-                )
-            out[first:last] = bytes(last - first)
-    for box, payload, stop, _table in going:
+        read = _sample_table(out, *table, room) if table else None
+        for first, last in _chunks(read) if read else ():
+            if last > first:
+                if last > len(out):
+                    raise MetadataError(_CANT_TELL)
+                firsts.append(first)
+                lasts.append(last)
+    # In order, and joined where they touch or overlap: `begins` and `ends`
+    # rise together, and every stretch ends before the next begins.
+    begins, ends = array("Q"), array("Q")
+    for index in sorted(range(len(firsts)), key=firsts.__getitem__):
+        first, last = firsts[index], lasts[index]
+        if begins and first <= ends[-1]:
+            if last > ends[-1]:
+                ends[-1] = last
+        else:
+            begins.append(first)
+            ends.append(last)
+    # Each inside one `mdat` (they stand in the file's order, a header
+    # between any two: stretches that join are in the same one).
+    lows = [low for low, _high in data]
+    for first, last in zip(begins, ends, strict=True):
+        at = bisect_right(lows, first) - 1
+        if at < 0 or last > data[at][1]:
+            raise MetadataError(_CANT_TELL)
+    # The tracks that stay, their tables read. One whose table gives every
+    # sample a byte may be sound counted by the frame (`_bytes_a_frame`): its
+    # chunks are as large as its frames make them, or where that can't be
+    # told, of no known size (`unsized`).
+    staying: list[tuple[_SampleTable, bool]] = []
+    for table, handler in kept:
+        read = _sample_table(out, *table, room)
+        if read is None:
+            continue
+        offsets, runs, constant, total, sizes = read
+        unsized = False
+        if constant == 1 and sizes is None:
+            frame = _bytes_a_frame(out, handler, table)
+            unsized = not frame
+            read = (offsets, runs, frame or 1, total, sizes)
+        staying.append((read, unsized))
+    # A chunk of no known size is taken to reach as far as the next chunk of
+    # any track that stays, or the end of its `mdat`: too far if anything,
+    # which can only refuse. (The tracks to blank mark no such end: theirs
+    # are the tables in doubt.) So for each stretch to blank, the nearest
+    # place at or before its start where a chunk that stays begins, or an
+    # `mdat` ends, must not be where such a chunk begins. `nearest[i]` is
+    # the last such place past the stretch before `i` and no later than `i`
+    # itself begins (-1: none); `loose[i]`, whether such a chunk begins there.
+    doubtful = any(unsized for _read, unsized in staying)
+    nearest = array("q", [-1]) * (len(begins) if doubtful else 0)
+    loose = bytearray(len(nearest))
+    for read, unsized in staying:
+        for first, last in _chunks(read):
+            if last > first:
+                # The stretch that begins last before this chunk ends: it
+                # must end before this chunk begins.
+                at = bisect_right(begins, last - 1) - 1
+                if at >= 0 and ends[at] > first:
+                    raise MetadataError(_CANT_TELL)
+            if doubtful:
+                _mark(begins, nearest, loose, first, unsized and last > first)
+    if doubtful:
+        for _low, high in data:
+            _mark(begins, nearest, loose, high, False)
+        doubted = 0
+        for index in range(len(begins)):
+            if nearest[index] >= 0:
+                doubted = loose[index]
+            if doubted:
+                raise MetadataError(_CANT_TELL)
+    for first, last in zip(begins, ends, strict=True):
+        out[first:last] = bytes(last - first)
+    for box, payload, stop, _stbl in going:
         _blank_box(out, box, payload, stop)
     for start, end in referring:
         for _kind, box, payload, stop in _boxes(out, start, end):
-            ids = {_number(out, at, stop) for at in range(payload, stop - 3, 4)}
-            if ids & gone:
+            if not gone.isdisjoint(_table(out, payload, (stop - payload) // 4, stop)):
                 _blank_box(out, box, payload, stop)
 
 
