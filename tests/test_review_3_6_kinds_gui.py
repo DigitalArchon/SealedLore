@@ -12,10 +12,13 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QMessageBox
 
 import sealedlore.gui.window_private as window_private
+from sealedlore.storage.repository import load_story_bundle
 from tests.conftest import hold_replies
+from tests.test_background_queue import _send, _window
 from tests.test_private_gui import MARKER, app, wait_for  # noqa: F401 - app is a fixture
 from tests.test_private_gui import send as private_send
 from tests.test_private_gui import window as scene  # noqa: F401 - a fixture
@@ -172,3 +175,198 @@ def test_a_story_not_on_the_phones_or_asked_about_before_begins_its_scene_unaske
     window.config.phone.shared_stories = [window.session.story.id]
     window.composer.private_toggle.click()
     assert window.session.in_private
+
+
+# --- closing: what waits behind a question never goes behind it ----------------------------
+
+QUEUED = "The turn that waits."
+CHOICES = ['"Who else knows?" I ask.', "I go down the first three steps."]
+
+
+def with_a_turn_waiting(app, tmp_path, story, cast):  # noqa: F811
+    """A window whose turn waits behind the reads of the one before; the reads, held."""
+    window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}", "Up.", "{}"])
+    window.show()
+    reads = hold_replies(window._provider)
+    _send(window, "I go up.")
+    wait_for(app, lambda: window._background)
+    _send(window, QUEUED)
+    assert window._queued is not None
+    return window, reads
+
+
+def reads_end(app, window, reads) -> None:  # noqa: F811
+    """Inside a question's own event loop: the reads end, and whatever
+    waited for them has had its chance to go."""
+    reads.set()
+    wait_for(app, lambda: not window._busy)
+    for _ in range(20):
+        app.processEvents()
+
+
+def answers(monkeypatch, asked: list[str], wanted: str) -> None:
+    """The window's own boxes, answered with the button that says `wanted`."""
+
+    def exec_(box) -> int:
+        asked.append(box.text())
+        next(b for b in box.buttons() if wanted in b.text()).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+
+
+def test_the_plot_editors_question_at_closing_holds_the_turn_that_waits(
+    app,  # noqa: F811
+    tmp_path,
+    story,
+    cast,
+    monkeypatch,
+):
+    """Closing with the plot editor changed, its "Save the changes first?"
+    came before the window knew it was being closed: the turn that waited was
+    sent behind it, paid for and saved, and "A turn is still waiting. Close
+    anyway and lose it?" was never asked."""
+    window, reads = with_a_turn_waiting(app, tmp_path, story, cast)
+    window._show_plot_editor()
+    window._plot_editor.document.title = "A plot being written"
+    window._plot_editor._set_modified(True)
+    asked: list[str] = []
+
+    def editors_question(_parent, title, *_rest):
+        asked.append(title)
+        reads_end(app, window, reads)
+        return QMessageBox.Discard
+
+    monkeypatch.setattr(QMessageBox, "question", editors_question)
+    answers(monkeypatch, asked, "lose it")
+    provider = window._provider
+    window.close()
+    wait_for(app, lambda: not window.isVisible())
+    assert asked == [
+        "Unsaved changes",
+        "A turn is still waiting to be sent. Close anyway and lose it?",
+    ]
+    assert len(provider.requests) == 2
+    saved = load_story_bundle(story.id, root=tmp_path)
+    assert [node.content for node in saved.nodes] == ["I go up.", "The yard is quiet."]
+
+
+def test_a_turn_agreed_lost_is_back_in_the_box_when_the_window_stays_after_all(
+    app,  # noqa: F811
+    tmp_path,
+    story,
+    cast,
+    monkeypatch,
+):
+    """ "Close and lose it", then a later question called the close off. With
+    the reads over by then, the turn the author had just agreed to lose was
+    sent, and paid for."""
+    window, reads = with_a_turn_waiting(app, tmp_path, story, cast)
+    asked: list[str] = []
+
+    def exec_(box) -> int:
+        asked.append(box.text())
+        reads_end(app, window, reads)
+        next(b for b in box.buttons() if "lose it" in b.text()).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+    monkeypatch.setattr(window, "_private_may_close", lambda: False)  # a later one: stay
+    window.close()
+    assert window.isVisible() and len(asked) == 1
+    for _ in range(20):
+        app.processEvents()
+    assert window._queued is None and not window._busy
+    assert window.composer.input.toPlainText() == QUEUED
+    assert len(window._provider.requests) == 2
+    monkeypatch.undo()
+    window.composer.input.clear()
+    window.close()
+
+
+def test_a_turn_agreed_lost_is_not_gone_when_the_job_stops_and_the_window_stays(
+    app,  # noqa: F811
+    tmp_path,
+    story,
+    cast,
+    monkeypatch,
+):
+    """With the reads still running, the turn was thrown away before the job
+    was stopped: when what couldn't be saved then kept the window open, it
+    was in neither the story nor the box."""
+    window, _reads = with_a_turn_waiting(app, tmp_path, story, cast)
+    asked: list[str] = []
+    answers(monkeypatch, asked, "lose it")
+    monkeypatch.setattr(window, "_unsaved_allows_close", lambda: False)  # then: stay
+    window.close()
+    wait_for(app, lambda: not window._busy)
+    for _ in range(20):
+        app.processEvents()
+    assert window.isVisible() and len(asked) == 1
+    assert window._queued is None
+    assert window.composer.input.toPlainText() == QUEUED
+    monkeypatch.undo()
+    window.composer.input.clear()
+    window.close()
+
+
+@pytest.mark.parametrize("stay", [True, False])
+def test_choices_arent_asked_for_behind_a_question_of_closing(
+    app,  # noqa: F811
+    tmp_path,
+    story,
+    cast,
+    monkeypatch,
+    stay,
+):
+    """With Offer choices on, the reads ending under a question of closing
+    set the choices going: the story's whole prompt sent, and paid for, for
+    choices the author answering "close" never saw."""
+    window = _window(tmp_path, story, cast, ["The door gives.", "{}", json.dumps(CHOICES)])
+    window.session.story.defaults.offer_choices = True
+    window.show()
+    reads = hold_replies(window._provider)
+    _send(window, "I put my shoulder to the door.")
+    wait_for(app, lambda: window._background)
+    sent: list[int] = []
+
+    def a_question() -> bool:
+        reads_end(app, window, reads)
+        sent.append(len(window._provider.requests))
+        return not stay
+
+    monkeypatch.setattr(window, "_private_may_close", a_question)
+    provider = window._provider
+    window.close()
+    assert sent == [2]  # the turn and its read: nothing more behind the question
+    if stay:
+        # The window stays: they come now.
+        wait_for(app, lambda: window.composer.choices.options() == CHOICES and not window._busy)
+        monkeypatch.undo()
+        window.close()
+    else:
+        wait_for(app, lambda: not window.isVisible())
+        assert len(provider.requests) == 2
+
+
+def test_the_wait_to_let_go_of_a_stopping_job_is_for_that_job_alone(
+    app,  # noqa: F811
+    tmp_path,
+    story,
+    cast,
+):
+    """The timer set as a close stops a job read whatever job was running
+    when it fired: the close called off and another turn sent and closed on
+    within three seconds, the first timer let go of the second job at once."""
+    window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}"])
+    window.show()
+    reads = hold_replies(window._provider)
+    _send(window, "I go up.")
+    wait_for(app, lambda: window._background)
+    window._close_when_idle = True  # as a close that is waiting for this job
+    window._let_go_of_job(QThread())  # the timer of an earlier job, firing now
+    assert not window._job_let_go
+    window._close_when_idle = False
+    reads.set()
+    wait_for(app, lambda: not window._busy)
+    window.close()

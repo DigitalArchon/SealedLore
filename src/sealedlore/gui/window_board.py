@@ -399,6 +399,11 @@ class CastBoardWindow:
         (gui/window_collection.py)."""
         if not self._board_waiting:
             return
+        if self._asked_to_close:
+            # Whether to close is being asked ("N pictures are still being
+            # drawn. Close anyway?"): started now, more were sent, and paid
+            # for, behind the question. They wait on (`_close_called_off`).
+            return
         sessions = {}
         if self.session is not None:
             sessions[self.session.story.id] = self.session

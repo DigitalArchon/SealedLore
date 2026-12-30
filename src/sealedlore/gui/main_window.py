@@ -505,6 +505,11 @@ class MainWindow(
         # The questions closing asks are up: a turn waiting to go waits for
         # their answer (`_run_queued`).
         self._asked_to_close = False
+        # "Close and lose it" was answered for the turn that waits, in the
+        # close being asked about; and choices that came due behind a
+        # question of closing (`_close_called_off`).
+        self._lose_agreed = False
+        self._choices_held = False
         # The job couldn't take the closing window's Stop in time and was let
         # go of (`_let_go_of_job`).
         self._job_let_go = False
@@ -6729,8 +6734,10 @@ class MainWindow(
         closeEvent), none of them let go until all are answered; then pictures
         and videos still being made, which stop as soon as they are answered
         (window_images, window_videos)."""
-        if self._queued is not None and not self._may_lose_queued():
-            return False
+        if self._queued is not None:
+            if not self._may_lose_queued():
+                return False
+            self._lose_agreed = True
         if not self._private_may_close():
             return False
         if not running and not self._unsaved_allows_close():
@@ -6816,10 +6823,20 @@ class MainWindow(
             )
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        # The editor's unsaved file gets its own say before the app goes.
+        self._lose_agreed = False
+        # The editor's unsaved file gets its own say before the app goes: a
+        # question as any below, so nothing that waits goes behind it. (Asked
+        # before the window marked itself as closing, a turn waiting for the
+        # reads was sent behind "Save the changes to this plot file first?",
+        # and whether to lose it was never asked.)
         if self._plot_editor is not None and self._plot_editor.isVisible():
-            self._plot_editor.close()
+            asked, self._asked_to_close = self._asked_to_close, True
+            try:
+                self._plot_editor.close()
+            finally:
+                self._asked_to_close = asked
             if self._plot_editor.isVisible():
+                self._close_called_off()
                 event.ignore()
                 return
         running = self._job_running()
@@ -6839,15 +6856,15 @@ class MainWindow(
             finally:
                 self._asked_to_close = False
             if not may:
-                if self._queued is not None and not self._busy:
-                    # What it waited for ended behind the question: it goes now.
-                    QTimer.singleShot(0, self, self._run_queued)
+                self._close_called_off()
                 event.ignore()
                 return
             if self._job_running():
-                self._queued = None
-                self._queued_text = None
-                self._queued_origin = "desktop"
+                # Agreed lost, to close: back where it was written all the
+                # same, not thrown away. Should the window stay after all
+                # (what can't be saved, or a picture, asked about once the
+                # job has stopped), it was in neither the story nor the box.
+                self._drop_queued()
                 # Waiting here with a timeout could save under the worker and
                 # destroy a running thread. Close once thread.finished says it
                 # is done instead (the Stop reaches every wait of a job's in
@@ -6860,7 +6877,11 @@ class MainWindow(
                     self._worker.stop(for_good=True)
                 self._close_when_idle = True
                 self.statusBar().showMessage("Stopping — closes when the current response ends")
-                QTimer.singleShot(LET_GO_MS, self, self._let_go_of_job)
+                # For this job alone: the close called off and another job
+                # begun and closed on within the wait, the first timer let go
+                # of the second at once.
+                stopping = self._thread
+                QTimer.singleShot(LET_GO_MS, self, lambda: self._let_go_of_job(stopping))
                 event.ignore()
                 return
         elif running:
@@ -6897,6 +6918,22 @@ class MainWindow(
         self._settings_soon.stop()
         super().closeEvent(event)
         self.closed.emit()
+
+    def _close_called_off(self) -> None:
+        """A question of closing was answered "stay": what was held back
+        behind it goes on now."""
+        if self._queued is not None and self._lose_agreed:
+            # "Close and lose it", and then the window didn't close (a later
+            # question called it off): the turn is neither sent, which was
+            # paid for though the author had just said to lose it, nor lost.
+            self._drop_queued()
+        elif self._queued is not None and not self._busy:
+            # What it waited for ended behind the question: it goes now.
+            QTimer.singleShot(0, self, self._run_queued)
+        elif self._choices_held and self._queued is None:
+            QTimer.singleShot(0, self, self._offer_choices)
+        self._choices_held = False
+        self._start_waiting()  # a new look's row, held back the same way
 
     def _job_running(self) -> bool:
         """Whether a job still holds the window, until its end has been taken in
@@ -6952,7 +6989,7 @@ class MainWindow(
         if self._thread is thread:
             self._on_generation_finished()
 
-    def _let_go_of_job(self) -> None:
+    def _let_go_of_job(self, stopping: QThread | None = None) -> None:
         """The window is closing and its job hasn't ended LET_GO_MS after
         its Stop (a wait no Stop reaches: a disk or a share that has gone, a
         call into a library): let go of (gui/workers.let_go), so nothing it
@@ -6962,6 +6999,8 @@ class MainWindow(
         thread = self._thread
         if not self._close_when_idle or thread is None:
             return
+        if stopping is not None and thread is not stopping:
+            return  # the job it was set for has ended; this is another
         if not thread.isRunning():
             # Ended, and heard of in a moment; or never started (no thread to be
             # had), which nothing will be heard of: the window couldn't be closed.

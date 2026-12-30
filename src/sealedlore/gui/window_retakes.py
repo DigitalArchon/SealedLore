@@ -273,6 +273,12 @@ class RetakesWindow:
         session = self.session
         if session is None or self._busy or session.tee_block:
             return
+        if self._asked_to_close:
+            # Whether to close is being asked: asked for now, the story's
+            # whole prompt went out behind the question, for choices nobody
+            # would see. They come if the window stays (`_close_called_off`).
+            self._choices_held = True
+            return
         leaf = session.story.active_leaf_id
         scene = _scene_open(session)
         session.provider = self._current_provider()
