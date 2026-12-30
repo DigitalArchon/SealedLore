@@ -4,6 +4,7 @@ where it says it is a guard."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import random
@@ -1128,7 +1129,7 @@ def test_a_review_proposes_only_so_many_changes(tmp_path, story, cast):
 
 
 def _pictures(count: int, cost: float | None = 0.09) -> httpx.Response:
-    one = {"b64_json": __import__("base64").b64encode(PNG).decode()}
+    one = {"b64_json": base64.b64encode(PNG).decode()}
     body: dict = {"created": 1, "data": [one] * count}
     if cost is not None:
         body["cost"] = cost

@@ -84,7 +84,9 @@ def _video_dialog(window, model: VideoModelInfo) -> VideoDialog:  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    "default", [10**400, float("nan"), float("inf"), "five", [5], {"a": 1}, 10**300]
+    "default",
+    [10**400, float("nan"), float("inf"), "five", [5], {"a": 1}, 10**300],
+    ids=lambda default: repr(default)[:14],
 )
 def test_the_video_dialog_opens_whatever_a_number_settings_default_is(
     app,
