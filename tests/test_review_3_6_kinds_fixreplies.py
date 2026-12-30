@@ -584,16 +584,18 @@ def test_the_second_line_of_card_prompts_never_ends_without_a_word(tmp_path, mon
     both = portraits(("John", "A tired man."), ("Jane", "A tired woman."))
     session, provider = doomsville(tmp_path, [both])
     other = MockChatProvider([both])
-    # The second line has its call before the first line's comes back.
-    taken = threading.Event()
+    # Each line has its call before the other's comes back: one card each.
+    asked, taken = threading.Event(), threading.Event()
     first, second = provider.stream, other.stream
 
     def held(request):
+        asked.set()
         assert taken.wait(30)
         return first(request)
 
     def taking(request):
         taken.set()
+        assert asked.wait(30)
         return second(request)
 
     provider.stream, other.stream = held, taking
