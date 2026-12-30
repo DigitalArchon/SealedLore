@@ -40,9 +40,13 @@ def _pictures(kind: bytes = b"avc1", compressor: bytes = b"") -> bytes:
 
 
 def _sound(kind: bytes = b"mp4a", channels: int = 2, bits: int = 16, version: int = 0) -> bytes:
-    """A sound's sample entry, described the first way unless `version` says."""
+    """A sound's sample entry, described the first way unless `version` says
+    the second, which adds how a frame is packed."""
     described = struct.pack(">H6xHH", version, channels, bits)
-    return _box(kind, bytes(6) + b"\0\1" + described + bytes(4) + struct.pack(">I", 44100 << 16))
+    each = bits // 8
+    packed = struct.pack(">IIII", 1, each, each * channels, each) if version else b""
+    rate = bytes(4) + struct.pack(">I", 44100 << 16)
+    return _box(kind, bytes(6) + b"\0\1" + described + rate + packed)
 
 
 def _other(kind: bytes = b"gpmd") -> bytes:
@@ -162,7 +166,7 @@ def test_a_file_of_thousands_of_mdat_boxes_is_no_slower_to_blank():
 
     assert spent < 2, f"{spent:.1f} s of work for a file of {len(video) >> 10} KB"
     assert stripped[0][at : at + chunks] == bytes(chunks)
-    assert stripped[0].count(b"\x55" * 8) == boxes, "the other mdat boxes are as they were"
+    assert b"\x55" * 8 not in stripped[0], "nothing plays from the other mdat boxes"
     for first, length in where["V"]:
         assert stripped[0][first : first + length] == FRAME
 
@@ -308,7 +312,7 @@ def test_a_track_that_cant_be_told_from_pictures_or_sound_is_never_blanked(entri
 FRAMES = 40  # of 16-bit stereo: 160 bytes, which its table calls 40
 STEREO = bytes(range(1, 4 * FRAMES + 1))
 PLAIN = _sound(b"sowt")  # described the first way: two channels of 16 bits
-LATER = _sound(b"sowt", version=1)  # the second way, with sizes of its own that aren't read
+LATER = _sound(b"sowt", version=1)  # the second way, with the sizes given over again
 
 
 def _counted(where: list[tuple[int, int]], entry: bytes) -> bytes:
@@ -339,12 +343,11 @@ def test_a_track_to_blank_that_points_into_sound_counted_by_the_frame_blanks_not
 @pytest.mark.parametrize("described", [PLAIN, LATER], ids=["plainly", "the second way"])
 @pytest.mark.parametrize("order", ["G V S V", "V G S V", "V S V G", "S V G V", "V S G V"])
 def test_a_clip_with_sound_counted_by_the_frame_is_still_cleaned(order, described):
-    """A guard, but for one: a real clip whose sound is so counted loses its
-    track of where it was shot as before. The sound is as large as its
-    description plainly says. Described a later way it is taken to reach as
-    far as the next chunk of the pictures, so a track to blank right behind
-    a chunk of it can't be told from it: that one clip is refused, which
-    was blanked on the table's word."""
+    """A guard: a real clip whose sound is so counted loses its track of
+    where it was shot, wherever that stands. The sound is as large as its
+    description says, either way it is written. (Described the second way it
+    was taken to reach the next chunk of the pictures, and the clip with a
+    track to blank right behind a chunk of it was refused.)"""
     samples = {"V": FRAME, "S": STEREO, "G": GPS}
     body, where = _laid(*[(name, samples[name]) for name in order.split()])
     video = _movie(
@@ -354,18 +357,14 @@ def test_a_clip_with_sound_counted_by_the_frame_is_still_cleaned(order, describe
         _track(3, b"meta", _other(), _table(where["G"])),
     )
 
-    if order == "V S G V" and described is LATER:
-        with pytest.raises(MetadataError, match="can't be told from the video's"):
-            strip_video_metadata(video)
-        return
     stripped = strip_video_metadata(video)
 
     assert GPS not in stripped and stripped.count(STEREO) == 1 and stripped.count(FRAME) == 2
 
 
 def test_sound_counted_by_the_frame_reaches_no_further_than_its_own_mdat():
-    """A guard: the sound's last chunk is taken to reach the end of its
-    mdat, never into the next, where the track to blank has its samples."""
+    """A guard: the sound's last chunk ends where its description says,
+    never in the next mdat, where the track to blank has its samples."""
     body, where = _laid(("V", FRAME), ("S", STEREO))
     gps = (AT + len(body) + 8, len(GPS))  # in the second mdat, past its header
     video = (
@@ -425,26 +424,18 @@ def test_only_sound_that_is_plainly_a_byte_a_frame_is_taken_at_its_tables_word(e
 
 
 def _by_hand(video: bytes, mdats, staying, going) -> bytes | None:
-    """What blanking `going`'s chunks should leave of `video`, worked out a
-    byte at a time; None where the clip must be refused. `staying` is each
-    track's chunks and whether they may reach further than they say."""
-    blank = set()
+    """What should be left of `video`, worked out a byte at a time: what the
+    chunks of `staying` hold, and nothing else in its mdat boxes. None where
+    the clip must be refused: a chunk of `going` out of an mdat, or on what
+    plays."""
+    plays = {byte for at, size in staying for byte in range(at, at + size)}
     for at, size in going:
         if size and not any(low <= at and at + size <= high for low, high in mdats):
             return None
-        blank.update(range(at, at + size))
-    begun = {at for chunks, _loose in staying for at, _size in chunks}
-    ends = sorted(begun | {high for _low, high in mdats})
-    for chunks, loose in staying:
-        for at, size in chunks:
-            if not size:
-                continue
-            last = at + size
-            if loose:
-                last = max(last, next((end for end in ends if end > at), len(video) + 1))
-            if any(at <= byte < last for byte in blank):
-                return None
-    return bytes(0 if at in blank else byte for at, byte in enumerate(video))
+        if any(byte in plays for byte in range(at, at + size)):
+            return None
+    held = {byte for low, high in mdats for byte in range(low, high)}
+    return bytes(0 if at in held - plays else byte for at, byte in enumerate(video))
 
 
 def test_what_is_blanked_is_what_working_it_out_a_byte_at_a_time_gives():
@@ -457,16 +448,16 @@ def test_what_is_blanked_is_what_working_it_out_a_byte_at_a_time_gives():
     second = bytes(rng.randrange(1, 256) for _ in range(40))
     mdats = [(AT, AT + len(first)), (AT + len(first) + 8, AT + len(first) + 8 + len(second))]
     end = mdats[1][1]
-    # The sound's description, the bytes its table gives a sample, the bytes
-    # a sample then takes, and whether a chunk may reach further still.
+    # The sound's description, the bytes its table gives a sample, and the
+    # bytes a sample may take by either (None: nothing says).
     ways = [
-        (_sound(b"raw ", 1, 8), 1, 1, False),
-        (_sound(b"sowt"), 1, 4, False),
-        (_sound(b"ulaw", 3), 1, 3, False),
-        (_sound(b"sowt", version=1), 1, 1, True),
-        (_sound(b"mp4a"), 1, 1, True),
-        (_sound(b"sowt"), 3, 3, False),
-        (_sound(b"sowt", version=1), 5, 5, False),
+        (_sound(b"raw ", 1, 8), 1, 1),
+        (_sound(b"sowt"), 1, 4),
+        (_sound(b"ulaw", 3, 8), 1, 3),
+        (_sound(b"sowt", version=1), 1, 4),
+        (_sound(b"mp4a"), 1, None),
+        (_sound(b"sowt"), 3, 4),
+        (_sound(b"sowt", version=1), 5, 5),
     ]
 
     def chunks(most: int, sizes: tuple[int, ...]) -> list[tuple[int, int]]:
@@ -484,7 +475,7 @@ def test_what_is_blanked_is_what_working_it_out_a_byte_at_a_time_gives():
         pictures = chunks(4, (0, 1, 3, 9, 20))
         frames = rng.choice((0, 1, 2, 6))
         heard = [(at, frames) for at, _size in chunks(3, (1,))]
-        described, said, takes, loose = rng.choice(ways)
+        described, said, takes = rng.choice(ways)
         gps, text = chunks(3, (0, 1, 2, 7, 15)), chunks(2, (1, 4, 30))
         video = (
             FTYP
@@ -499,8 +490,14 @@ def test_what_is_blanked_is_what_working_it_out_a_byte_at_a_time_gives():
                 + _track(4, b"text", _other(b"text"), _table(text)),
             )
         )
-        sound = [(at, size * takes) for at, size in heard]
-        expected = _by_hand(video, mdats, [(pictures, False), (sound, loose)], gps + text)
+        sound = [(at, size * (takes or 0)) for at, size in heard]
+        expected = _by_hand(video, mdats, pictures + sound, gps + text)
+        if heard and (takes is None or not frames):
+            expected = None  # its size isn't said, or that its chunks hold any
+        if not any(size for _at, size in pictures + sound):
+            expected = None  # nothing says what plays
+        if any(size and at == end + 500 for at, size in pictures + sound):
+            expected = None  # played from the movie header, whose names go
         try:
             stripped = strip_video_metadata(video)
         except MetadataError:

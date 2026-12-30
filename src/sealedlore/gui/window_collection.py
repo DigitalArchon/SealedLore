@@ -141,12 +141,12 @@ VIDEO_AS_IT_CAME = (
     "added as it came. Its hidden data (where and when it was made, and with what) couldn't "
     "be removed ({why}), and goes with the card wherever the card goes."
 )
-# And of one whose hidden data was removed but for its tracks that are neither
-# pictures nor sound, which couldn't be followed for certain.
+# And of one whose hidden data was removed but for what stands among its
+# pictures and sound, which couldn't be told from them for certain.
 VIDEO_TRACKS_KEPT = (
-    "added with its hidden data removed, but for its tracks that are neither pictures nor "
-    "sound (subtitles, a timecode, a camera's or phone's location data): those couldn't be "
-    "blanked ({why}), and go with the card wherever the card goes."
+    "added with its hidden data removed, but for what is neither pictures nor sound among "
+    "them (subtitles, a timecode, a camera's or phone's location data): that couldn't be "
+    "blanked ({why}), and goes with the card wherever the card goes."
 )
 # Why a picture for a card's files isn't kept when the cleaner left it out
 # (`_clean_picture`): which of the two, the cleaner alone knows.
