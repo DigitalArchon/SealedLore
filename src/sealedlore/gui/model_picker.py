@@ -54,7 +54,7 @@ from sealedlore.models.config import (
     split_model,
 )
 from sealedlore.models.route import ModelRoute
-from sealedlore.providers.base import ChatProvider
+from sealedlore.providers.base import ChatProvider, stated_count
 from sealedlore.providers.privacy import (
     CHUTES,
     NANOGPT_TEE,
@@ -452,6 +452,11 @@ class ModelPickerDialog(QDialog):
     def _row(self, info: ModelInfo) -> QTreeWidgetItem:
         kind = self._judge(info.id)
         privacy, note = self._privacy(info.id)
+        # A number that is no count is not stated, wherever it came from: Qt
+        # keeps a number in 64 bits, and one larger (a listing's "no limit" of
+        # twenty digits) raised here, so that the list couldn't be made at all.
+        context = stated_count(info.context_length) or None
+        writes = stated_count(info.max_output_tokens) or None
         row = _Row(
             [
                 split_model(info.id)[1],
@@ -459,7 +464,7 @@ class ModelPickerDialog(QDialog):
                 info.name,
                 advice(info.id)[0],
                 privacy,
-                short_count(info.context_length),
+                short_count(context),
                 _price(info.prompt_price),
                 _price(info.completion_price),
                 "✓" if info.reasoning else "",
@@ -468,7 +473,7 @@ class ModelPickerDialog(QDialog):
         )
         # The reference, endpoint and all, is what choosing a row stores.
         row.setData(0, Qt.UserRole + 1, info.id)
-        row.setData(_COL["Context"], Qt.UserRole, info.context_length)
+        row.setData(_COL["Context"], Qt.UserRole, context)
         row.setData(_COL["In $/M"], Qt.UserRole, info.prompt_price)
         row.setData(_COL["Out $/M"], Qt.UserRole, info.completion_price)
         if _hosts(info, kind) not in ("", "—"):
@@ -476,8 +481,8 @@ class ModelPickerDialog(QDialog):
         for column in _NUMERIC:
             row.setTextAlignment(column, Qt.AlignRight | Qt.AlignVCenter)
         tip = info.description or info.name or info.id
-        if info.max_output_tokens:
-            tip += f"\n\nWrites up to {info.max_output_tokens:,} tokens per reply."
+        if writes:
+            tip += f"\n\nWrites up to {writes:,} tokens per reply."
         for column in range(len(COLUMNS)):
             row.setToolTip(column, note if column == _COL["Privacy"] and note else tip)
         if advice(info.id)[1]:

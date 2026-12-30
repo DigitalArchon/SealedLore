@@ -434,7 +434,7 @@ class AnthropicProvider(StreamingHttpProvider):
             items = data.get("data") if isinstance(data, dict) else None
             for item in items if isinstance(items, list) else []:
                 if isinstance(item, dict) and isinstance(item.get("id"), str):
-                    listing[item["id"]] = listing_entry(item)
+                    listing[item["id"]] = _counts_held(listing_entry(item))
             last = data.get("last_id") if isinstance(data, dict) else None
             if not (isinstance(data, dict) and data.get("has_more") and isinstance(last, str)):
                 break
@@ -452,6 +452,18 @@ class AnthropicProvider(StreamingHttpProvider):
             return None
         models = self._models if self._models is not None else self.fetch_model_prices()
         return {model: reasoning_default(model) for model in models}
+
+
+def _counts_held(entry: dict[str, Any]) -> dict[str, Any]:
+    """A listing entry whose context length and output limit are counts (whole
+    numbers above zero that a count can be, `stated_count`), or not there:
+    the listing's own numbers are copied into the entry as they came, and an
+    odd one (a "no limit" of twenty digits) kept the model list from opening."""
+    for name in ("context_length", "max_output_tokens"):
+        value = entry.get(name)
+        if not (isinstance(value, int) and stated_count(value)):
+            entry.pop(name, None)
+    return entry
 
 
 def _error_message(body: str | None) -> str:

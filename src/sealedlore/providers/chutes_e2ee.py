@@ -61,7 +61,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sealedlore.providers.base import ProviderError, relay_said, stated_cost, stated_list
+from sealedlore.providers.base import (
+    ProviderError,
+    relay_said,
+    stated_cost,
+    stated_count,
+    stated_list,
+)
 from sealedlore.storage.atomic import NestedTooDeep, outside_json
 
 PUBLIC_KEY_BYTES = 1184  # ML-KEM-768 encapsulation key
@@ -591,8 +597,9 @@ def listed_models(listing: Any) -> dict[str, dict[str, Any]]:
             ("context_length", "context_length"),
             ("max_output_tokens", "max_output_length"),
         ):
+            # A whole number above zero that a count can be, or not stated.
             value = item.get(source)
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            if isinstance(value, int) and stated_count(value):
                 entry[field_name] = value
         inputs, outputs = item.get("input_modalities"), item.get("output_modalities")
         if isinstance(inputs, list) or isinstance(outputs, list):

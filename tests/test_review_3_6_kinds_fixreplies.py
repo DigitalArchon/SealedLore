@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from sealedlore.engine import jsonreply, places, plot_draft, session_portraits
+from sealedlore.engine.catalog import chat_models, model_info, short_count
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.plot_draft import read_reply, tidy_reply
 from sealedlore.engine.plot_file import render_plot_markdown
@@ -24,11 +25,14 @@ from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.providers import streaming
 from sealedlore.providers.base import ProviderError
+from sealedlore.providers.chutes_e2ee import listed_models
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.streaming import read_lines
 from sealedlore.providers.tee_price import Carried
+from sealedlore.providers.tinfoil_direct import listing_entries
 from sealedlore.storage.archive import read_archive, write_archive
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, read_api_log
+from tests.test_anthropic import provider_with as anthropic_with
 from tests.test_portraits import reply as portraits
 from tests.test_portraits import session_on as doomsville
 from tests.test_portraits import style_of, written
@@ -588,3 +592,71 @@ def test_the_second_line_of_card_prompts_never_ends_without_a_word(tmp_path, mon
     assert prompts[theirs.id] == fallback_prompt(theirs, image_style=style_of(session))
     assert prompts[ours.id] == written(session, f"A tired {'man' if ours is john else 'woman'}.")
     assert problem and problem.startswith("The prompt writer failed (RuntimeError: a shape")
+
+
+# --- a listing's numbers --------------------------------------------------------------------
+
+# What a listing may write where a context length belongs: an unsigned 64-bit
+# "no limit", 400 digits, one past what a signed 64-bit number holds, and the
+# rest of what JSON can say.
+NO_LENGTHS = [2**64 - 1, 10**400, 2**63, 10**9 + 1, -5, 0, True, 131072.5, "131072", None, [1]]
+
+
+@pytest.mark.parametrize("odd", NO_LENGTHS, ids=lambda odd: repr(odd)[:24])
+def test_a_context_length_that_cant_be_one_is_not_stated(odd):
+    """One model listed with a context length of 18446744073709551615 (a
+    server's "no limit"), or of 400 digits, and the model list couldn't be
+    opened at all: for every endpoint, for as long as that one listed it."""
+    entry = {"context_length": odd, "max_output_tokens": odd}
+    info = model_info("m", {**entry, "top_provider": {"max_completion_tokens": odd}})
+    assert info.context_length is None and info.max_output_tokens is None
+    assert short_count(odd if isinstance(odd, int) else None) == ""
+    # Chutes' list, Tinfoil's and Anthropic's copy the number: the same there.
+    chute = "9ecb73cc-909b-5334-9cd8-74985945cff5"
+    item = {"id": "Maker/Model-TEE", "chute_id": chute, "context_length": odd}
+    (listed,) = listed_models({"data": [{**item, "max_output_length": odd}]}).values()
+    assert "context_length" not in listed and "max_output_tokens" not in listed
+    (listed,) = listing_entries({"data": [{"type": "chat", "id": "m", "context_window": odd}]})
+    assert (
+        "context_length"
+        not in listing_entries({"data": [{"type": "chat", "id": "m", "context_window": odd}]})[
+            listed
+        ]
+    )
+    if isinstance(odd, float):
+        return  # (httpx writes no such JSON; the others cover the reading)
+    page = {"data": [{"id": "claude-x", "max_input_tokens": odd, "max_tokens": odd}]}
+    reply = json.dumps(page).encode()
+    provider = anthropic_with(lambda request: httpx.Response(200, content=reply))
+    listing = provider.fetch_model_prices()
+    assert listing["claude-x"].get("context_length") is None
+    assert listing["claude-x"].get("max_output_tokens") is None
+    info = chat_models(listing)["claude-x"]
+    assert info.context_length is None and info.max_output_tokens is None
+
+
+def test_a_real_context_length_is_read_as_before():
+    """A guard."""
+    info = model_info("m", {"context_length": 1_048_576, "max_output_tokens": 65_536})
+    assert (info.context_length, info.max_output_tokens) == (1_048_576, 65_536)
+    assert model_info("m", {"context_length": 10**9}).context_length == 10**9
+    top = {"top_provider": {"max_completion_tokens": 8192}}
+    assert model_info("m", top).max_output_tokens == 8192
+    assert [short_count(n) for n in (None, 0, 512, 8192, 200_000, 1_048_576)] == [
+        "",
+        "",
+        "512",
+        "8k",
+        "200k",
+        "1M",
+    ]
+    chute = "9ecb73cc-909b-5334-9cd8-74985945cff5"
+    item = {"id": "Maker/Model-TEE", "chute_id": chute, "context_length": 262144}
+    (listed,) = listed_models({"data": [{**item, "max_output_length": 65536}]}).values()
+    assert (listed["context_length"], listed["max_output_tokens"]) == (262144, 65536)
+    tinfoil = listing_entries({"data": [{"type": "chat", "id": "m", "context_window": 131072}]})
+    assert tinfoil["m"]["context_length"] == 131072
+    page = {"data": [{"id": "claude-x", "max_input_tokens": 1_000_000, "max_tokens": 128_000}]}
+    provider = anthropic_with(lambda request: httpx.Response(200, json=page))
+    info = chat_models(provider.fetch_model_prices())["claude-x"]
+    assert (info.context_length, info.max_output_tokens) == (1_000_000, 128_000)

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sealedlore.engine.pricing import parse_price
+from sealedlore.providers.base import stated_count
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,13 @@ class ModelInfo:
 
 
 def _int(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+    """A count a listing states (a context length, an output limit), or None
+    where what it states can't be one: anything but a whole number above
+    zero, and one past what any count is (`stated_count`). An unsigned 64-bit
+    "no limit" (18446744073709551615) was taken as the context length, and
+    the model list couldn't be opened for it."""
+    count = stated_count(value) if isinstance(value, int) else None
+    return count or None
 
 
 def _text(value: object) -> str:
@@ -148,7 +155,9 @@ def matches(info: ModelInfo, query: str) -> bool:
 
 
 def short_count(tokens: int | None) -> str:
-    """200000 → "200k", 1000000 → "1M"; blank when unknown."""
+    """200000 → "200k", 1000000 → "1M"; blank when unknown, and for a number
+    that is no count (`stated_count`), whoever made it."""
+    tokens = stated_count(tokens)
     if not tokens:
         return ""
     if tokens >= 1_000_000:

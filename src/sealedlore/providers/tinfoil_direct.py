@@ -86,6 +86,7 @@ from sealedlore.providers.base import (
     StreamCancelled,
     StreamEvent,
     stated_cost,
+    stated_count,
     stated_list,
 )
 from sealedlore.providers.http import get_within, make_client, reply_json
@@ -435,8 +436,9 @@ def listing_entries(data: Any) -> dict[str, dict[str, Any]]:
                 "vision": item.get("multimodal") is True,
             },
         }
+        # A whole number above zero that a count can be, or not stated.
         context = item.get("context_window")
-        if isinstance(context, int) and not isinstance(context, bool) and context > 0:
+        if isinstance(context, int) and stated_count(context):
             entry["context_length"] = context
         pricing = item.get("pricing")
         if isinstance(pricing, dict):
