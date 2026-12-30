@@ -10,7 +10,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
+from PySide6.QtWidgets import QInputDialog  # noqa: E402
+
 from sealedlore.gui import window_saves  # noqa: E402
+from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.models.image import GeneratedImage  # noqa: E402
 from sealedlore.models.video import GeneratedVideo  # noqa: E402
 from sealedlore.storage.paths import story_dir  # noqa: E402
@@ -120,3 +123,59 @@ def test_whatever_stops_a_record_being_filed_it_is_kept_and_tried_again(
         assert [image.id for image in store.images()] == ["new"]
     else:
         assert [v.status for v in store.videos()] == ["pending" if "accepted" in what else "done"]
+
+
+# --- 7 and 8: a damaged file is said by its name, where nothing was said at all ----------
+
+
+@pytest.mark.parametrize("held", [b"null", b"7", b'[{"id": 4'])
+def test_a_story_with_a_damaged_list_file_says_which_file(farm, monkeypatch, held):  # noqa: F811
+    """`null` in lore.json: the story didn't open, the window stayed as it
+    was and nothing was said (a TypeError went to the terminal). A file cut
+    short was said in the parser's words, which named no file."""
+    story_id = farm.session.story.id
+    farm.close_story()
+    (story_dir(story_id, farm.root) / "lore.json").write_bytes(held)
+    warned: list[str] = []
+    monkeypatch.setattr(farm, "_warn_plain", lambda _title, text: warned.append(text))
+
+    farm.open_story(story_id)
+
+    assert farm.session is None
+    assert len(warned) == 1 and warned[0].startswith("lore.json can't be read: ")
+    assert "Nothing in the folder was changed" in warned[0]
+    assert (story_dir(story_id, farm.root) / "lore.json").read_bytes() == held
+
+
+def test_the_lores_vectors_cut_short_open_the_story_and_say_so(farm):  # noqa: F811
+    story_id = farm.session.story.id
+    farm.close_story()
+    (story_dir(story_id, farm.root) / "embeddings.json").write_bytes(b'[{"content_hash": "h')
+    farm.open_story(story_id)
+    assert farm.session is not None and len(farm.session.nodes) == 4
+    assert "embeddings.json" in farm.statusBar().currentMessage()
+
+
+def test_your_characters_with_null_for_their_list_say_which_file(app, tmp_path, monkeypatch):  # noqa: F811
+    """`null` in characters/cast.json: the page didn't open and nothing was
+    said. It is read as any other damage there: said by the file's name, and
+    nothing kept or changed until it can be read."""
+    root = tmp_path / "data"
+    folder = root / "characters"
+    folder.mkdir(parents=True)
+    (folder / "story.json").write_text(
+        '{"id": "your-characters", "title": "Your characters"}', encoding="utf-8"
+    )
+    (folder / "cast.json").write_bytes(b"null")
+    window = MainWindow(root=root, use_mock=True)
+    try:
+        warned: list[str] = []
+        monkeypatch.setattr(window, "_warn_plain", lambda _title, text: warned.append(text))
+        window.show_collection(True)
+        said = window.collection_page.stats.text()
+        assert "cast.json can't be read: it holds nothing (null) where a list belongs)" in said
+        monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Marcus", True))
+        window.collection_page.new_button.click()
+        assert warned and (folder / "cast.json").read_bytes() == b"null"
+    finally:
+        window.close()

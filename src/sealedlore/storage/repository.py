@@ -68,6 +68,8 @@ from sealedlore.storage.formats import (
 from sealedlore.storage.images import (
     RECORD_FILES,
     copy_image_files,
+    what_it_holds,
+    why_unread,
     write_record_file,
     write_story_file,
 )
@@ -1062,21 +1064,59 @@ def save_story_bundle(bundle: StoryBundle, root: Path | None = None) -> None:
     write_records(directory / "cast.json", bundle.cast)
     write_record(directory / "supporting.json", bundle.supporting.model_dump())
     write_records(directory / "lore.json", bundle.lore)
-    write_records(directory / "nodes.json", bundle.nodes, keep_backup=True)
+    # The backup is the last nodes.json that could be read: one that can't be
+    # opened (the story was read from the backup, `_read_nodes`) is replaced
+    # without taking the backup's place first.
+    nodes_file = directory / "nodes.json"
+    write_records(nodes_file, bundle.nodes, keep_backup=_opens(nodes_file))
     if bundle.story.first_turn_answered:
         bundle.first_turn = ""
         forget_first_turn(story_id, root)
     elif bundle.first_turn:
         keep_first_turn(story_id, bundle.first_turn, root)
     write_records(directory / "summaries.json", bundle.summaries)
-    # Machine data nobody reads by hand, and the story's biggest file (14 MB
-    # indented for 500 vectors, 11 compact): written compact. Either reads.
-    write_records(directory / "embeddings.json", bundle.embeddings, compact=True, fixed=True)
+    _write_vectors(directory / "embeddings.json", bundle.embeddings)
     write_records(directory / "asides.json", bundle.asides)
     write_records(directory / "reviews.json", bundle.reviews)
     write_records(directory / "memories.json", bundle.memories)
     write_record(directory / "story.json", story_json)
     bundle.pending_files = {}
+
+
+def _opens(path: Path) -> bool:
+    """Whether the file can be opened to be read (or isn't there at all)."""
+    try:
+        with open(path, "rb"):
+            return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+# Each embeddings.json that couldn't be read when its story was loaded, by its
+# path: the story was opened without its vectors (`_read_vectors`).
+_VECTORS_UNREAD: set[str] = set()
+
+
+def _write_vectors(path: Path, vectors: list[EmbeddingCacheEntry]) -> None:
+    """Machine data nobody reads by hand, and the story's biggest file (14 MB
+    indented for 500 vectors, 11 compact): written compact. Either reads.
+
+    A file that couldn't be read is left as it is until there are vectors to
+    put in its place, and never keeps the story from being saved: they are a
+    cache, made again from the lore."""
+    key = os.path.abspath(path)
+    if key not in _VECTORS_UNREAD:
+        write_records(path, vectors, compact=True, fixed=True)
+        return
+    if not vectors:
+        return
+    try:
+        write_records(path, vectors, compact=True, fixed=True)
+    except OSError:
+        return  # still in the way: tried with the next save
+    _VECTORS_UNREAD.discard(key)
 
 
 def save_new_story(
@@ -1119,15 +1159,101 @@ def _story_json(bundle: StoryBundle) -> dict[str, Any]:
 VISUAL_ELSEWHERE = "A Visual Story: it is played in its own app now, not in SealedLore."
 
 
+class UnreadStoryFile(ValueError):
+    """One of a story's own files that is there and can't be read: cut short,
+    not JSON, holding something of the wrong shape (`damaged`), or refused
+    by the disk. `name` is the file's and `why` a line. Its words are the
+    author's to act on: the parser's own ("Expecting value: line 1 column 1
+    (char 0)", or four lines of the model's ending in a link) named no file
+    at all, and a story with a dozen files was shut by one nobody could find."""
+
+    def __init__(self, name: str, why: str, *, damaged: bool = True) -> None:
+        advice = UNREAD_ADVICE if damaged else UNOPENED_ADVICE
+        super().__init__(f"{name} can't be read: {why.rstrip('.')}.\n{advice}")
+        self.name = name
+        self.why = why
+
+
+UNREAD_ADVICE = (
+    "Nothing in the folder was changed. Put that file back from a copy of it, or mend it "
+    "by hand, and it opens again; Open folder, in the Stories list's right-click menu, "
+    "shows where a story's files are."
+)
+UNOPENED_ADVICE = (
+    "Nothing in the folder was changed, and it opens again once that file can be opened."
+)
+
+
+def _unopened(name: str, exc: OSError) -> UnreadStoryFile:
+    return UnreadStoryFile(name, save_problem(exc, writing=False), damaged=False)
+
+
+def _read_file(directory: Path, name: str, default: Any) -> Any:
+    """`read_json` of one of the story's files, any failure by the file's name."""
+    try:
+        return read_json(directory / name, default)
+    except OSError as exc:
+        raise _unopened(name, exc) from exc
+    except (ValueError, RecursionError) as exc:
+        raise UnreadStoryFile(name, why_unread(exc)) from exc
+
+
+def _records_of(name: str, data: Any, model: type[BaseModel]) -> list:
+    """What a list file holds, as the story's records. Anything but a list
+    is unreadable: `null` or a number there was a TypeError nothing caught
+    (the story didn't open and nothing was said), and named values read as
+    no records at all."""
+    if not isinstance(data, list):
+        raise UnreadStoryFile(name, f"it holds {what_it_holds(data)} where a list belongs")
+    found = []
+    for number, item in enumerate(data, 1):
+        try:
+            found.append(model.model_validate(item))
+        except ValueError as exc:
+            raise UnreadStoryFile(name, f"record {number}, {why_unread(exc)}") from exc
+    return found
+
+
+def _read_list(directory: Path, name: str, model: type[BaseModel]) -> list:
+    return _records_of(name, _read_file(directory, name, []), model)
+
+
+def _read_one(name: str, data: Any, model: type[BaseModel]) -> Any:
+    try:
+        return model.model_validate(data)
+    except ValueError as exc:
+        raise UnreadStoryFile(name, why_unread(exc)) from exc
+
+
+def _read_vectors(directory: Path, notices: list[str]) -> list[EmbeddingCacheEntry]:
+    """The lore's vectors. They are a cache, made again as the lore is used:
+    a file of them that can't be read costs the story nothing but that, where
+    it used to keep the whole story shut. The file is left as it is until
+    there are new vectors to save (`_write_vectors`)."""
+    key = os.path.abspath(directory / "embeddings.json")
+    try:
+        vectors = _read_list(directory, "embeddings.json", EmbeddingCacheEntry)
+    except UnreadStoryFile as exc:
+        _VECTORS_UNREAD.add(key)
+        notices.append(
+            f"embeddings.json, where the lore's vectors are kept, couldn't be read ({exc.why}): "
+            "the story opens without them, and they are made again as the lore is used."
+        )
+        return []
+    _VECTORS_UNREAD.discard(key)
+    return vectors
+
+
 def load_story_bundle(
     story_id: str, root: Path | None = None, *, newer_ok: bool = False
 ) -> StoryBundle:
     """The story folder as this version reads it. One a newer SealedLore saved
     is NewerStory unless `newer_ok` (the author asked, knowing that what this
-    version doesn't know of goes with its first save)."""
+    version doesn't know of goes with its first save). A file of it that
+    can't be read is UnreadStoryFile, by its name."""
     directory = story_dir(story_id, root)
 
-    story_data = read_json(directory / "story.json")
+    story_data = _read_file(directory, "story.json", None)
     if story_data is None:
         raise FileNotFoundError(f"no story.json found for story {story_id!r}")
     if isinstance(story_data, dict) and story_data.get("mode") == "visual":
@@ -1138,10 +1264,22 @@ def load_story_bundle(
         # No other process writes here: what writes cut short left can go.
         sweep_temps(directory)
 
-    notices: list[str] = []
-    nodes = _read_nodes(directory, notices, ours=folder_lock.held(root))
+    # Every file that holds the author's work and has no backup first: one
+    # that can't be read refuses the story, and nothing is changed for it
+    # (the messages' file, read after them, may be set aside for its backup).
+    story = _read_one("story.json", story_data, Story)
+    cast = _read_list(directory, "cast.json", Character)
+    lore = _read_list(directory, "lore.json", LoreEntry)
+    summaries = _read_list(directory, "summaries.json", Summary)
+    asides = _read_list(directory, "asides.json", Aside)
+    supporting = _read_one(
+        "supporting.json", _read_file(directory, "supporting.json", {}), SupportingCast
+    )
+    reviews = _read_list(directory, "reviews.json", ReviewRecord)
+    memories = _read_list(directory, "memories.json", Recollection)
 
-    story = Story.model_validate(story_data)
+    notices: list[str] = []
+    nodes = _read_nodes(directory, notices, ours=folder_lock.held(root), leaf=story.active_leaf_id)
     if story.id != story_id:
         # The folder is the story: one copied or renamed by hand keeps the
         # id of the story it was copied from in its story.json, and saved by
@@ -1158,58 +1296,100 @@ def load_story_bundle(
 
     return StoryBundle(
         story=story,
-        cast=[Character.model_validate(c) for c in read_json(directory / "cast.json", [])],
-        lore=[LoreEntry.model_validate(e) for e in read_json(directory / "lore.json", [])],
+        cast=cast,
+        lore=lore,
         nodes=nodes,
+        summaries=summaries,
+        embeddings=_read_vectors(directory, notices),
+        asides=asides,
+        supporting=supporting,
+        reviews=reviews,
+        memories=memories,
         notices=notices,
-        summaries=[Summary.model_validate(s) for s in read_json(directory / "summaries.json", [])],
-        embeddings=[
-            EmbeddingCacheEntry.model_validate(e)
-            for e in read_json(directory / "embeddings.json", [])
-        ],
-        asides=[Aside.model_validate(a) for a in read_json(directory / "asides.json", [])],
-        supporting=SupportingCast.model_validate(read_json(directory / "supporting.json", {})),
-        reviews=[ReviewRecord.model_validate(r) for r in read_json(directory / "reviews.json", [])],
-        memories=[
-            Recollection.model_validate(m) for m in read_json(directory / "memories.json", [])
-        ],
         first_turn=first_turn(story_id, root)
         if waits(nodes) and not story.first_turn_answered
         else "",
     )
 
 
-def _read_nodes(directory: Path, notices: list[str], *, ours: bool) -> list[Node]:
+FROM_BACKUP = "the messages come from its backup, which may be a save behind."
+_NO_FILE: Any = object()  # `read_json`'s answer for no file, told from one holding `null`
+
+
+def _read_nodes(
+    directory: Path, notices: list[str], *, ours: bool, leaf: str | None = None
+) -> list[Node]:
     """The story's messages: nodes.json, else its backup, and the author told.
 
     nodes.json is rewritten on every turn, and is the one file with a backup.
     The backup stands in when nodes.json can't be read, and also when it is
     missing beside one (a restore or copy that left it out, a file deleted by
     hand): read as no messages at all, such a story opened empty, and its next
-    two saves put that emptiness over the backup too.
+    two saves put that emptiness over the backup too. The same for one that
+    holds no messages while the story was at one (`leaf`) and the backup has some.
 
     A nodes.json that can't be read is set aside (`nodes.json.broken`, as
     config.json's is) and taken away when this process holds the folder (`ours`):
     left where it was, the first save kept it as the backup, over the readable
-    one, and a save cut short there left no readable copy at all."""
+    one, and a save cut short there left no readable copy at all. One that
+    couldn't be opened at all (the disk's refusal, a folder in its place) is
+    left as it is: it wasn't read."""
     primary = directory / "nodes.json"
     backup = directory / "nodes.json.bak"
+    empty: list[Node] | None = None  # what nodes.json holds, when that is no messages
+    take = True  # read, and not the story: set aside once the backup has been
     try:
-        raw = read_json(primary)
-        if raw is not None:
-            return [Node.model_validate(n) for n in raw]
+        raw = read_json(primary, _NO_FILE)
+        if raw is _NO_FILE:
+            if not backup.exists():
+                return []
+            why, said, take = "it is missing", "nodes.json is missing", False
+        else:
+            nodes = _records_of("nodes.json", raw, Node)
+            if nodes or not _backup_has_them(backup, leaf):
+                return nodes
+            why = "it holds no messages"
+            said = "nodes.json holds no messages, though the story has been played"
+            empty = nodes
+    except OSError as exc:
         if not backup.exists():
-            return []
-        said = "nodes.json is missing"
-    except ValueError as exc:
+            raise _unopened("nodes.json", exc) from exc
+        why = save_problem(exc, writing=False)
+        said, take = f"nodes.json couldn't be opened ({why}) and is left as it is", False
+    except (ValueError, RecursionError) as exc:
+        why = exc.why if isinstance(exc, UnreadStoryFile) else why_unread(exc)
         if not backup.exists():
-            raise
-        said = f"nodes.json couldn't be read ({str(exc).splitlines()[0][:120]})"
-        if ours:
-            said += _take_away(primary)
-    nodes = [Node.model_validate(n) for n in read_json(backup, [])]
-    notices.append(f"{said}; the messages come from its backup, which may be a save behind.")
+            raise UnreadStoryFile("nodes.json", why) from exc
+        said = f"nodes.json couldn't be read ({why[:120]})"
+    try:
+        nodes = _read_list(directory, backup.name, Node)
+    except UnreadStoryFile as exc:
+        if empty is not None:
+            return empty  # as it stands: the backup is no better
+        raise UnreadStoryFile(
+            "nodes.json", f"{why}, and its backup {backup.name} can't be read either ({exc.why})"
+        ) from exc
+    if take and ours:
+        said += _take_away(primary)
+    notices.append(f"{said}; {FROM_BACKUP}")
     return nodes
+
+
+def _backup_has_them(backup: Path, leaf: str | None) -> bool:
+    """Whether a nodes.json with no messages in it is not the story: the
+    story was at a message (`leaf`), and the backup holds messages. (Read as
+    the story, it opened empty, and one turn later the backup held those two
+    messages and the rest were in no file.) The backup needn't hold that
+    very message: it is a save behind, and in a simple chat every save adds
+    the one the story is at. A story whose every message was deleted names
+    none, and its empty file is the story."""
+    if leaf is None or not backup.exists():
+        return False
+    try:
+        earlier = read_json(backup, [])
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(earlier, list) and bool(earlier)
 
 
 def _take_away(path: Path) -> str:
@@ -1245,10 +1425,9 @@ def _repair_leaf(story: Story, nodes: list[Node], directory: Path, notices: list
     if standing_leaf(nodes, leaf) == leaf:
         return
     earlier: list[Node] = []
-    backup = directory / "nodes.json.bak"
     try:
-        earlier = [Node.model_validate(n) for n in read_json(backup, [])]
-    except (OSError, ValueError):
+        earlier = _read_list(directory, "nodes.json.bak", Node)
+    except ValueError:
         pass  # the newest message stands in instead
     story.active_leaf_id = standing_leaf(nodes, leaf, earlier=earlier)
     notices.append(

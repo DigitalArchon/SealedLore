@@ -4,18 +4,26 @@ is a guard. Every file is made here."""
 
 from __future__ import annotations
 
+import builtins
+import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from sealedlore.models.character import Character
+from sealedlore.models.embedding import EmbeddingCacheEntry
 from sealedlore.models.image import GeneratedImage
+from sealedlore.models.lore import LoreEntry
 from sealedlore.models.video import GeneratedVideo
-from sealedlore.storage.paths import story_dir
+from sealedlore.storage import collection, folder_lock
+from sealedlore.storage.library import story_listings
+from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import DiskPictures
-from sealedlore.storage.repository import save_story_bundle
+from sealedlore.storage.repository import load_story_bundle, save_story_bundle
 from tests.test_images import PNG
-from tests.test_saving import bundle_of, chain
+from tests.test_saving import _saved_twice, _turn_saved, bundle_of, chain
 
 # --- 4: a picture or video paid for, beside a list of them that can't be read -----------
 
@@ -126,3 +134,263 @@ def test_a_list_the_disk_wont_open_is_left_as_it_is(tmp_path):
         store.add_images([_picture()])
     assert (folder / "images.json" / "kept.txt").read_text(encoding="utf-8") == "mine"
     assert not (folder / "images.json.broken").exists()
+
+
+# --- 5: nodes.json that can't be opened, beside a backup that can ------------------------
+
+
+@pytest.fixture
+def ours(tmp_path):
+    """The data folder held as the running app holds it."""
+    lock = folder_lock.hold(tmp_path)
+    yield tmp_path
+    lock.release()
+
+
+def _contents(bundle) -> list[str]:
+    return [node.content for node in bundle.nodes]
+
+
+def test_a_folder_where_nodes_json_belongs_opens_the_story_from_its_backup(ours):
+    """Only a nodes.json that was read and found damaged fell back on its
+    backup. One the disk wouldn't open kept the story shut, with the backup,
+    which is there for exactly that, whole beside it."""
+    bundle, directory = _saved_twice(ours)
+    (directory / "nodes.json").unlink()
+    (directory / "nodes.json").mkdir()
+    (directory / "nodes.json" / "kept.txt").write_text("mine", encoding="utf-8")
+
+    loaded = load_story_bundle(bundle.story.id, root=ours)
+
+    assert _contents(loaded) == ["message 0", "message 1", "message 2"]
+    assert any("nodes.json couldn't be opened" in notice for notice in loaded.notices)
+    assert (directory / "nodes.json" / "kept.txt").read_text(encoding="utf-8") == "mine"
+    assert not (directory / "nodes.json.broken").exists(), "it wasn't read: never set aside"
+    with pytest.raises(OSError):
+        _turn_saved(loaded, ours, 1)  # said over the window, and tried again
+    backup = json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))
+    assert len(backup) == 3
+
+
+def test_a_nodes_json_the_disk_refuses_never_takes_its_backups_place(ours, monkeypatch):
+    """Opened from the backup beside a nodes.json that can't be opened, the
+    first save must not keep that file as the backup before it has replaced
+    it: cut short there, no copy could be read."""
+    bundle, directory = _saved_twice(ours)
+    primary, real = str(directory / "nodes.json"), builtins.open
+
+    def refusing(file, mode="r", *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file) == primary and "r" in mode:
+            raise PermissionError(errno.EACCES, "Permission denied", primary)
+        return real(file, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(builtins, "open", refusing)
+        loaded = load_story_bundle(bundle.story.id, root=ours)
+        assert _contents(loaded) == ["message 0", "message 1", "message 2"]
+        assert any("isn't allowed to open it" in notice for notice in loaded.notices)
+        assert len(json.loads(Path(primary).read_bytes())) == 4, "left as it is"
+        _turn_saved(loaded, ours, 1)
+    backup = json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))
+    assert [node["content"] for node in backup] == ["message 0", "message 1", "message 2"]
+    again = load_story_bundle(bundle.story.id, root=ours)
+    assert _contents(again) == ["message 0", "message 1", "message 2", "later 1"]
+
+
+def test_nodes_json_unopened_and_no_backup_says_which_file(ours):
+    bundle = bundle_of(chain(2))
+    save_story_bundle(bundle, root=ours)
+    directory = story_dir(bundle.story.id, ours)
+    (directory / "nodes.json").unlink()
+    (directory / "nodes.json").mkdir()
+    with pytest.raises(
+        ValueError, match=r"^nodes\.json can't be read: .+\.\nNothing in the folder"
+    ):
+        load_story_bundle(bundle.story.id, root=ours)
+
+
+# --- 6: nodes.json that is JSON, and not the story's messages ----------------------------
+
+
+@pytest.mark.parametrize("held", [b"{}", b"[]", b"null", b"7", b'"the lane"', b'{"a": 1}'])
+def test_a_nodes_json_that_isnt_the_storys_messages_opens_from_its_backup(ours, held):
+    """`{}` and `[]` were read as a story with no messages though its backup
+    was whole: it opened at its start, and the first turn's save put the
+    empty file in the backup's place, so every message was in no file.
+    `null` and a number were a TypeError nothing caught."""
+    bundle, directory = _saved_twice(ours)
+    (directory / "nodes.json").write_bytes(held)
+
+    loaded = load_story_bundle(bundle.story.id, root=ours)
+
+    assert _contents(loaded) == ["message 0", "message 1", "message 2"]
+    assert any("backup" in notice for notice in loaded.notices)
+    assert (directory / "nodes.json.broken").read_bytes() == held
+    assert loaded.story.active_leaf_id == loaded.nodes[-1].id
+    for number in (1, 2):
+        _turn_saved(loaded, ours, number)
+    again = load_story_bundle(bundle.story.id, root=ours)
+    assert _contents(again) == ["message 0", "message 1", "message 2", "later 1", "later 2"]
+    backup = json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))
+    assert len(backup) == 4
+
+
+def test_a_story_whose_every_message_was_deleted_stays_empty(ours):
+    """A guard: an empty nodes.json is the story when the story names no
+    message it was at, whatever its backup still holds."""
+    bundle, directory = _saved_twice(ours)
+    bundle.nodes.clear()
+    bundle.story.active_leaf_id = None
+    save_story_bundle(bundle, root=ours)
+    assert len(json.loads((directory / "nodes.json.bak").read_text(encoding="utf-8"))) == 4
+
+    loaded = load_story_bundle(bundle.story.id, root=ours)
+
+    assert loaded.nodes == [] and loaded.notices == []
+    assert not (directory / "nodes.json.broken").exists()
+
+
+def test_an_empty_nodes_json_stands_when_the_backup_is_no_better(ours):
+    """A guard: with a backup that can't be read, the story opens as its
+    nodes.json has it, and nothing is taken away."""
+    bundle, directory = _saved_twice(ours)
+    (directory / "nodes.json").write_bytes(b"[]")
+    (directory / "nodes.json.bak").write_bytes(b"[{torn")
+    loaded = load_story_bundle(bundle.story.id, root=ours)
+    assert loaded.nodes == [] and (directory / "nodes.json").read_bytes() == b"[]"
+
+
+# --- 7 and 8: a damaged file of the story is named, and a cache never keeps it shut ------
+
+
+def _whole_story(root: Path):
+    """A story with something in every file."""
+    bundle = bundle_of(chain(4))
+    bundle.cast.append(Character(name="Marcus Hale"))
+    bundle.lore.append(LoreEntry(title="Hellsville", content="A walled town."))
+    bundle.embeddings.append(
+        EmbeddingCacheEntry(content_hash="h", model="m", dimensions=2, vector=(0.5, 0.25))
+    )
+    save_story_bundle(bundle, root=root)
+    return bundle, story_dir(bundle.story.id, root)
+
+
+WORK_FILES = [
+    "cast.json",
+    "lore.json",
+    "summaries.json",
+    "asides.json",
+    "reviews.json",
+    "memories.json",
+    "supporting.json",
+    "story.json",
+]
+
+
+@pytest.mark.parametrize("name", WORK_FILES)
+@pytest.mark.parametrize("held", [b"null", b"7", b'"the lane"', b"", b'[{"id": 4', b"[4]"])
+def test_a_damaged_file_of_the_story_is_refused_by_its_name(ours, name, held):
+    """`null` or a number in a list file was a TypeError nothing caught: the
+    story didn't open and nothing was said. Anything else was said in the
+    parser's words ("Expecting value: line 1 column 1 (char 0)", or four
+    lines ending in a link), which named no file."""
+    bundle, directory = _whole_story(ours)
+    if name == "story.json" and held == b"null":
+        pytest.skip("read as no story.json at all, as Your characters' folder needs it")
+    before = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+    (directory / name).write_bytes(held)
+    before[name] = held
+
+    with pytest.raises(ValueError) as refused:
+        load_story_bundle(bundle.story.id, root=ours)
+
+    said = str(refused.value)
+    assert said.startswith(f"{name} can't be read: ")
+    assert "pydantic" not in said and "validation error" not in said
+    assert said.count("\n") == 1 and "Nothing in the folder was changed" in said
+    after = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+    assert after == before, "nothing set aside, nothing written"
+
+
+def test_a_file_of_the_story_the_disk_refuses_is_named_too(ours):
+    bundle, directory = _whole_story(ours)
+    (directory / "lore.json").unlink()
+    (directory / "lore.json").mkdir()
+    with pytest.raises(ValueError, match=r"^lore\.json can't be read: .+\.\nNothing"):
+        load_story_bundle(bundle.story.id, root=ours)
+    assert (directory / "nodes.json").is_file(), "the messages are left alone for it"
+
+
+@pytest.mark.parametrize("held", [b"null", b"7", b"", b'[{"content_hash": "h", "vec', b"[4]"])
+def test_the_lores_vectors_never_keep_a_story_shut(ours, held):
+    """embeddings.json is a cache, made again as the lore is used: cut short,
+    it kept the whole story from opening."""
+    bundle, directory = _whole_story(ours)
+    (directory / "embeddings.json").write_bytes(held)
+
+    loaded = load_story_bundle(bundle.story.id, root=ours)
+
+    assert loaded.embeddings == [] and len(loaded.nodes) == 4
+    assert any("embeddings.json" in notice and "made again" in notice for notice in loaded.notices)
+    _turn_saved(loaded, ours, 1)
+    assert (directory / "embeddings.json").read_bytes() == held, "left until there are new ones"
+    loaded.embeddings.append(
+        EmbeddingCacheEntry(content_hash="h2", model="m", dimensions=1, vector=(1.0,))
+    )
+    _turn_saved(loaded, ours, 2)
+    again = load_story_bundle(bundle.story.id, root=ours)
+    assert [entry.content_hash for entry in again.embeddings] == ["h2"] and again.notices == []
+    again.embeddings.clear()
+    _turn_saved(again, ours, 3)
+    assert load_story_bundle(bundle.story.id, root=ours).embeddings == []
+
+
+def test_vectors_that_cant_be_written_over_never_keep_the_story_from_saving(ours):
+    bundle, directory = _whole_story(ours)
+    (directory / "embeddings.json").unlink()
+    (directory / "embeddings.json").mkdir()
+    loaded = load_story_bundle(bundle.story.id, root=ours)
+    assert loaded.embeddings == [] and loaded.notices
+    loaded.embeddings.append(
+        EmbeddingCacheEntry(content_hash="h2", model="m", dimensions=1, vector=(1.0,))
+    )
+    _turn_saved(loaded, ours, 1)
+    assert _contents(load_story_bundle(bundle.story.id, root=ours))[-1] == "later 1"
+
+
+def test_your_characters_say_which_file_when_one_holds_null(ours):
+    """`null` in characters/cast.json: the page didn't open, and said nothing."""
+    session_bundle = collection.new_collection()
+    session_bundle.cast.append(collection.kept("Marcus Hale"))
+    save_story_bundle(session_bundle, root=ours)
+    cast = story_dir(COLLECTION_ID, ours) / "cast.json"
+    cast.write_bytes(b"null")
+    with pytest.raises(ValueError, match=r"^cast\.json can't be read: it holds nothing"):
+        collection.load_collection(ours)
+    assert cast.read_bytes() == b"null"
+
+
+@pytest.mark.parametrize("held", [b"[{torn", b"{}", b"[]", b"7", None])
+def test_the_stories_list_reads_a_storys_messages_as_opening_it_would(tmp_path, held):
+    """A story whose nodes.json was damaged beside a whole backup was listed
+    greyed, as one that can't be read, though it opens."""
+    bundle, directory = _saved_twice(tmp_path)
+    if held is None:
+        (directory / "nodes.json").unlink()
+    else:
+        (directory / "nodes.json").write_bytes(held)
+    (listing,) = story_listings(tmp_path)
+    assert listing.error is None and listing.messages == 3
+    assert listing.played == "2026-11-12T10:02:00Z"
+    assert len(load_story_bundle(bundle.story.id, root=tmp_path).nodes) == 3
+
+
+def test_a_story_with_no_messages_anywhere_is_listed_as_it_opens(tmp_path):
+    """A guard: no backup, so a damaged nodes.json can't be read by either."""
+    bundle = bundle_of(chain(2))
+    save_story_bundle(bundle, root=tmp_path)
+    (story_dir(bundle.story.id, tmp_path) / "nodes.json").write_bytes(b"[{torn")
+    (listing,) = story_listings(tmp_path)
+    assert listing.error
+    with pytest.raises(ValueError, match=r"^nodes\.json can't be read"):
+        load_story_bundle(bundle.story.id, root=tmp_path)

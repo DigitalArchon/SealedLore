@@ -228,8 +228,9 @@ class CollectionWindow:
                 # Nothing read, nothing written over: the folder stays as it
                 # is for the author to look into, and the page says why.
                 bundle = collection.new_collection()
+                why = str(exc).splitlines()[0][:200].rstrip(".")  # which file, and why
                 self._collection_problem = (
-                    f"Your characters couldn't be read ({str(exc).splitlines()[0][:200]}), so "
+                    f"Your characters couldn't be read ({why}), so "
                     f"nothing is kept or changed there until they can be: "
                     f"{collection_dir(self.root)}"
                 )

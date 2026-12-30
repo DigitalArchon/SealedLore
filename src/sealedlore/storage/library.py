@@ -143,12 +143,12 @@ def _listing(entry: Path) -> StoryListing:
             error=newer_story_words(found),
             newer=True,
         )
-    nodes = _read(entry / "nodes.json", [])
-    written = sorted(filter(None, map(_written, nodes))) if isinstance(nodes, list) else []
+    nodes = _messages(entry, story.get("active_leaf_id"))
+    written = sorted(filter(None, map(_written, nodes)))
     return StoryListing(
         id=entry.name,
         title=str(story.get("title") or entry.name),
-        messages=len(nodes) if isinstance(nodes, list) else 0,
+        messages=len(nodes),
         updated=str(story.get("updated_at") or ""),
         chat=story.get("mode") == "chat",
         plot=story.get("plot") is not None,
@@ -157,3 +157,38 @@ def _listing(entry: Path) -> StoryListing:
         played=written[-1] if written else "",
         models=_own_models(story),
     )
+
+
+def _messages(entry: Path, leaf: object) -> list:
+    """The story's messages as plain JSON, from where opening it would read
+    them (`repository._read_nodes`): nodes.json, or its backup when that is
+    missing, can't be read, isn't a list, or holds none while the story was
+    at one (`leaf`) and the backup has some. A story whose nodes.json was damaged
+    beside a whole backup was listed as one that can't be read, though it
+    opens. Raises as `_listing` does when neither can be read."""
+    backup = entry / "nodes.json.bak"
+    try:
+        nodes = _read(entry / "nodes.json")
+    except (OSError, ValueError, RecursionError):
+        if not backup.exists():
+            raise
+        return _backed_up(backup)
+    if nodes is None:
+        return _backed_up(backup) if backup.exists() else []
+    if not isinstance(nodes, list):
+        if not backup.exists():
+            raise ValueError("nodes.json holds no list of messages")
+        return _backed_up(backup)
+    if nodes or not leaf or not backup.exists():
+        return nodes
+    try:
+        return _backed_up(backup) or nodes
+    except (OSError, ValueError, RecursionError):
+        return nodes
+
+
+def _backed_up(backup: Path) -> list:
+    earlier = _read(backup, [])
+    if not isinstance(earlier, list):
+        raise ValueError("nodes.json.bak holds no list of messages")
+    return earlier
