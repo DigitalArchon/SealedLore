@@ -6,10 +6,12 @@ guard."""
 from __future__ import annotations
 
 import builtins
+import io
 import json
 import re
 import shutil
 import subprocess
+import sys
 from importlib import resources
 from pathlib import Path
 
@@ -18,6 +20,8 @@ import pytest
 from sealedlore import cli
 from sealedlore.engine.plot_md import parse_plot_markdown
 from sealedlore.models.config import Config
+from sealedlore.models.story import Story, new_story_style
+from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage.repository import (
     StoryBundle,
     load_story_bundle,
@@ -357,3 +361,51 @@ def test_a_line_break_in_the_data_folder_s_path_is_written_as_tor_reads_one(monk
     text = render_torrc(phone_paths(Path("/home/me/two\nlines")), 4242)
     assert 'DataDirectory "/home/me/two\\nlines/phone/tor"\n' in text
     assert len(text.splitlines()) == 7, "one line a setting"
+
+
+# --- a terminal that isn't UTF-8 -----------------------------------------------------------------
+
+
+def _terminal_in(monkeypatch, encoding: str) -> io.BytesIO:
+    """Standard output as Python opens it for a terminal or a pipe in this
+    encoding: a character it lacks raises."""
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding=encoding, newline=""))
+    return raw
+
+
+def _story_with_arrows(root: Path) -> Story:
+    story = Story(title="West → the river", style=new_story_style())
+    save_new_story(StoryBundle(story=story), root=root)
+    return story
+
+
+def test_a_character_the_terminal_cant_show_never_ends_the_reply(tmp_path: Path, monkeypatch):
+    """With output that isn't UTF-8 (piped or redirected on Windows, a
+    Latin-1 locale) the first character of the model's text the encoding
+    lacked ended `chat` in a traceback mid-reply, the passage cut off there
+    and paid for; `list` stopped at the first title it couldn't print."""
+    story = _story_with_arrows(tmp_path)
+    reply = "The road ends → ✓ done."
+    monkeypatch.setattr(cli, "build_provider", lambda _config, mock: MockChatProvider([reply]))
+    raw = _terminal_in(monkeypatch, "cp1252")
+    _inputs(monkeypatch, ["I walk on."])
+    assert cli.main(["--data-dir", str(tmp_path), "chat", "--mock", story.id]) == 0
+    sys.stdout.flush()
+    said = raw.getvalue().decode("cp1252")
+    assert "The road ends ? ? done." in said, "what it can't show is a ?, and the rest is there"
+    assert load_story_bundle(story.id, root=tmp_path).nodes[-1].content == reply
+
+    raw = _terminal_in(monkeypatch, "ascii")  # its banner's long dash, too
+    assert cli.main(["--data-dir", str(tmp_path), "list"]) == 0
+    sys.stdout.flush()
+    assert f"{story.id}  West ? the river  (2 messages)" in raw.getvalue().decode("ascii")
+
+
+def test_a_utf8_terminal_is_written_to_as_before(tmp_path: Path, monkeypatch):
+    """A guard: nothing changes for a terminal that takes every character."""
+    story = _story_with_arrows(tmp_path)
+    raw = _terminal_in(monkeypatch, "utf-8")
+    assert cli.main(["--data-dir", str(tmp_path), "list"]) == 0
+    sys.stdout.flush()
+    assert raw.getvalue().decode("utf-8") == f"{story.id}  West → the river  (0 messages)\n"

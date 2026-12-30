@@ -1239,10 +1239,29 @@ def run_command(args: argparse.Namespace) -> int:
             lock.release()
 
 
+def print_what_can_be_shown() -> None:
+    """A character the terminal can't show is printed as "?", never raised.
+    Where output isn't UTF-8 (piped or redirected on Windows, a Latin-1
+    locale) the first such character in a model's text ended `chat` in a
+    traceback mid-reply, the passage cut off there and paid for, and `list`
+    stopped at the first title it couldn't print. Only a stream that would
+    raise is touched: a UTF-8 terminal's output is as it was, and standard
+    error already writes what it can't encode as an escape."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None or getattr(stream, "errors", None) != "strict":
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (OSError, ValueError):  # closed, or not a stream that can change
+            pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     # Before anything else, as the window does: a chat or story played here
     # is in this process's memory, and a crash must dump it nowhere.
     no_core_dumps()
+    print_what_can_be_shown()
     parser = argparse.ArgumentParser(prog="sealedlore", description=__doc__)
     parser.add_argument("--version", action="version", version=f"sealedlore {__version__}")
     parser.add_argument("--data-dir", type=Path, default=None, help="override the data directory")
