@@ -306,6 +306,15 @@ def begin_scene(window, monkeypatch, replies: list[str]) -> str:
     monkeypatch.setattr(window, "_private_settings", lambda: settings)
     window.private_provider_factory = lambda _settings: private
     window.config.private_intro_seen = True
+    # The story is on the phones: asked as the scene begins, and kept there.
+    other = QMessageBox.question
+
+    def question(parent, title, *rest, **more):
+        if "on your phones too" in title:
+            return QMessageBox.Yes
+        return other(parent, title, *rest, **more)
+
+    monkeypatch.setattr(QMessageBox, "question", question)
     window.begin_private()
     assert window.session.in_private
     return "memory" if window.session.open_span.keep == "memory" else "scene"
