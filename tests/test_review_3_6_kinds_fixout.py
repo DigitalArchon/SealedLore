@@ -243,7 +243,7 @@ def _scene_page(steps: str):
     script = _page_script()
     functions = [
         re.search(rf"^  function {name}\(.*?^  }}$", script, re.S | re.M).group(0)
-        for name in ("leftScene", "dropSceneText", "takeState")
+        for name in ("leftScene", "dropSceneText", "leftStory", "dropOffers", "takeState")
     ]
     done = subprocess.run(
         [
@@ -291,6 +291,31 @@ def test_the_page_lets_go_of_a_private_scene_s_text_when_the_scene_ends():
     public = "{shared: true, private: null, scene: null}"
     assert _scene_page(f"takeState({public}); takeState({in_scene});") == kept
     assert _scene_page(f"takeState({public}); takeState({public});") == kept
+
+
+@needs_node
+def test_another_story_opened_takes_the_last_one_s_offers_and_leaves_what_was_typed():
+    """A model's suggestions for a turn, and a turn held back until its kind
+    is acknowledged, stood over the next story's box: a tap and Send, and
+    they went to that story's own model. What was typed stays, as the manual
+    says."""
+    one = '{story: {id: "s"}, shared: true, private: null, scene: null}'
+    other = one.replace('"s"', '"t"')
+    before = _scene_page(f"takeState({one});")
+    assert before["suggestions"] and before["returned"]
+    # The same story again: nothing goes.
+    assert _scene_page(f"takeState({one}); takeState({one});") == before
+    after = {**before, "suggestions": None, "returned": None, "said": 1}
+    assert after["box"] == "typed in the scene"
+    unshared = "{story: null, shared: false}"
+    closed = '{story: {id: "s"}, shared: false}'
+    for then in (other, unshared, closed):
+        assert _scene_page(f"takeState({one}); takeState({then});") == after, then
+    # Said only of a turn that was held: suggestions are the model's words.
+    quiet = _scene_page(f"S.returned = null; takeState({one}); takeState({other});")
+    assert (quiet["suggestions"], quiet["said"]) == (None, 0)
+    # A guard: nothing was shown before, so nothing is let go of.
+    assert _scene_page(f"takeState({unshared}); takeState({one});") == before
 
 
 def test_every_state_the_page_takes_in_goes_through_the_scene_s_check():

@@ -14,6 +14,7 @@ import pytest
 from sealedlore.messages import ContentPart, PromptMessage
 from sealedlore.models.node import Node
 from sealedlore.models.story import Story
+from sealedlore.providers.endpoints import EndpointsProvider
 from sealedlore.providers.wire import to_wire_messages
 from sealedlore.storage import (
     archive,
@@ -24,6 +25,9 @@ from sealedlore.storage import (
     tavern_lore,
 )
 from sealedlore.storage.repository import StoryBundle
+from sealedlore.tree import path_to
+from tests.test_endpoints import Made, two_endpoints
+from tests.test_private import MARKER, build, enter, play, turn
 
 # More lists than any card, lorebook or scenario may hold, in 3 MB.
 LISTS = "[" + "[]," * (atomic.CONTAINERS_USUAL + 10) + "[]]"
@@ -123,3 +127,77 @@ def test_a_prompt_set_of_nothing_but_lists_says_so(tmp_path):
     path.write_text(f'{{"format": "sealedlore-prompts", "version": 1, "x": {LISTS}}}')
     with pytest.raises(prompt_sets.PromptSetError, match="far more lists and objects than any"):
         prompt_sets.read_prompt_set(path)
+
+
+# --- fixes no test noticed being taken out --------------------------------------------------
+
+
+class _GrowsWhenLookedAt(list):
+    """A story's messages, with one attached by another thread as soon as
+    they have been gone through once."""
+
+    def __init__(self, nodes, attach) -> None:
+        super().__init__(nodes)
+        self._attach = attach
+
+    def __iter__(self):
+        yield from list.__iter__(self)
+        if self._attach is not None:
+            attach, self._attach = self._attach, None
+            attach()
+
+
+def test_a_scenes_message_attached_during_a_saves_look_is_in_nothing_it_writes(tmp_path):
+    """The look at a story is itself some moments long: a memory-only
+    scene's first message attached during it was written in clear, or left
+    the file's leaf naming a message that isn't in it."""
+    session, _main, held = build(tmp_path)
+    play(session, turn(held, "I walk down the street."))
+    span = enter(session, "memory") and session.open_span
+    before = session.story.active_leaf_id
+    parent = next(node for node in session.bundle.nodes if node.id == before)
+    said = Node(
+        role="user", kind="user", content=f"I whisper {MARKER}.", speaker_id=held, parent_id=before
+    )
+    said.meta.private_span = span.id
+
+    def attach() -> None:
+        session.bundle.nodes.append(said)
+        parent.children.append(said.id)
+        session.story.active_leaf_id = said.id
+
+    session.bundle.__dict__["nodes"] = _GrowsWhenLookedAt(session.bundle.nodes, attach)
+    taken = session.bundle_to_save()
+    assert said in session.bundle.nodes, "it was attached during the look"
+    assert MARKER not in taken.model_dump_json()
+    ids = {node.id for node in taken.nodes}
+    assert said.id not in ids and taken.story.active_leaf_id == before
+    assert all(child in ids for node in taken.nodes for child in node.children)
+    assert path_to(taken.nodes, taken.story.active_leaf_id)
+
+
+def test_a_stop_before_a_second_line_exists_reaches_it_whatever_the_endpoint():
+    """The story's own client is the one that chooses among endpoints: a
+    Stop pressed just before the reads after a passage first asked for their
+    second line stopped the first read alone."""
+    provider = EndpointsProvider(two_endpoints(), make=Made())
+    provider.cancel()
+    assert provider.sibling()._cancelled
+    provider.reset_cancel()
+    assert not provider.sibling()._cancelled
+    # A guard: work in the background is no part of what a Stop stops.
+    provider.cancel()
+    assert not provider.detached()._cancelled
+
+
+def test_a_list_of_millions_of_numbers_is_counted_before_it_is_read():
+    """Counted by lists and objects alone, a card of 4 MB holding one list
+    of two million numbers was read whole: 60 MB of them."""
+    many = _values(atomic.VALUES_USUAL)
+    with pytest.raises(atomic.TooManyItems):
+        atomic.outside_json(many, values=atomic.VALUES_USUAL)
+    # Where nobody asked for a count of them, and for a text full of commas
+    # that is one value, it is read as before.
+    assert len(atomic.outside_json(many)) == atomic.VALUES_USUAL + 11
+    words = json.dumps({"text": "a, b, " * 10})
+    assert atomic.outside_json(words, values=atomic.VALUES_USUAL)["text"].startswith("a, b")
