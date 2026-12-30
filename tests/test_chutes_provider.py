@@ -274,7 +274,7 @@ class FakeChutes:
                 return httpx.Response(401, json={"detail": "Can't find a user with that api key"})
             listed = []
             for instance in self.instances[:5]:
-                tokens = [secrets.token_urlsafe(24) for _ in range(10)]
+                tokens = [f"17986544.{secrets.token_urlsafe(24)}" for _ in range(10)]
                 self.issued.update({t: instance.id for t in tokens})
                 listed.append(
                     {"instance_id": instance.id, "e2e_pubkey": instance.pubkey, "nonces": tokens}
@@ -502,6 +502,30 @@ def test_an_instance_attested_fifteen_minutes_ago_is_attested_again(fake):
     assert fake.count(f"/chutes/{CHUTE}/evidence") == 2
     nonces = [r.url.params["nonce"] for r in fake.requests if r.url.path.endswith("/evidence")]
     assert len(set(nonces)) == 2 and all(len(n) == 64 for n in nonces)
+
+
+def test_an_attested_instance_is_used_while_anothers_evidence_takes_too_long(fake):
+    """Chutes took 54 seconds over a newcomer\'s evidence, longer than nonces live (live, Dec 30
+    2026): the request is sealed to the instance attested a moment before instead."""
+    now = [1000.0]
+    chutes = provider(fake, clock=lambda: now[0])
+    newcomer = FakeInstance()
+
+    def slow(instance, then=lambda: None):
+        was = instance.evidence
+
+        def evidence(nonce, **how):
+            now[0] += 55
+            then()
+            return was(nonce, **how)
+
+        instance.evidence = evidence
+
+    slow(newcomer)
+    slow(fake.instances[-1], lambda: setattr(fake, "instances", [*fake.instances, newcomer]))
+    chutes.complete(ask())
+    assert fake.count(f"/e2e/instances/{CHUTE}") == 2  # its nonces had run out meanwhile
+    assert fake.count(f"/instances/{newcomer.id}/evidence") == 0
 
 
 def test_an_instance_first_seen_since_the_chutes_evidence_is_attested_alone(fake):

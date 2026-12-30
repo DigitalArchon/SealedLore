@@ -210,7 +210,9 @@ THINKING_OFF = {"enable_thinking": False, "thinking": False}
 THINKING_OFF_EFFORTS = frozenset({"none", "minimal", "low"})
 # A discovery nonce as Chutes makes them (secrets.token_urlsafe(24)): nothing
 # else goes into a header.
-_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,128}")
+# In front of it, since Dec 2026, stand eight digits and a dot: every nonce was refused
+# for the dot until then, and no message could be sealed.
+_TOKEN = re.compile(r"[A-Za-z0-9._-]{16,128}")
 EVIDENCE_LIMIT = (
     "Chutes allows 60 calls a minute for everyone's evidence together, and the limit was "
     "reached; this may pass if tried again in a minute"
@@ -1026,23 +1028,34 @@ class ChutesE2EEProvider(StreamingHttpProvider):
         attestation.measurement = "; ".join(sorted({name for _i, _c, name in attested}))
         return attestation
 
+    def _usable(self, pool: _Pool) -> list[_Instance]:
+        """The instances of `pool` attested and with a nonce still good to use:
+        read with the state's lock held."""
+        if self.state.clock() >= pool.until:
+            return []
+        return [
+            i
+            for i in pool.instances
+            if i.nonces and (s := self.state.fresh(i)) is not None and s.passed
+        ]
+
     def _instance_and_nonce(self, model: str, chute_id: str) -> tuple[_Instance, str]:
         """An attested instance and one of its nonces, taken: never used again,
         whatever becomes of the request. Discovered again when the nonces have
-        run out or aged past their use."""
-        for _round in range(2):
+        run out or aged past their use: then one attested already is taken at
+        once, before any seen for the first time is. Chutes can take longer over
+        an instance's evidence than its nonces live (54 seconds, live, Dec 30
+        2026)."""
+        for again in (False, True):
             pool = self._pool(model, chute_id)
-            self._attest_pool(model, pool)
             with self.state.lock:
-                if self.state.clock() < pool.until:
-                    ready = [
-                        i
-                        for i in pool.instances
-                        if i.nonces and (s := self.state.fresh(i)) is not None and s.passed
-                    ]
-                    if ready:
-                        instance = random.choice(ready)
-                        return instance, instance.nonces.pop(0)
+                attested = again and bool(self._usable(pool))
+            if not attested:
+                self._attest_pool(model, pool)
+            with self.state.lock:
+                if ready := self._usable(pool):
+                    instance = random.choice(ready)
+                    return instance, instance.nonces.pop(0)
                 if self.state.pools.get(chute_id) is pool:
                     del self.state.pools[chute_id]
         raise ProviderError(
