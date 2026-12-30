@@ -26,7 +26,15 @@ import json
 import re
 from typing import Any
 
-from sealedlore.storage.atomic import MAX_NESTING, outside_json, whole_characters
+from sealedlore.storage.atomic import MAX_NESTING, nests_deeper, outside_json, whole_characters
+
+# How deep what is taken from a reply may nest. No shape any prompt asks for
+# nests past seven (a review's change that adds a character with skills); a
+# file from outside may nest to MAX_NESTING, and what a reply gives is kept in
+# files of our own some levels further down: a review's value nested 194 deep
+# was taken and kept with the story, and from then on every backup of the
+# story was one the app refused to read back.
+MAX_REPLY_NESTING = 20
 
 # The fence a reply is wrapped in. A closing one is taken with the white space
 # before it, and that is looked for only from where a run of white space
@@ -48,7 +56,17 @@ def extract_json(text: str, kind: type[dict] | type[list], what: str) -> Any:
     """The reply's outermost JSON object (`dict`) or array (`list`).
 
     `what` names the thing expected ("list of characters") for the error.
+    What is taken nests no deeper than MAX_REPLY_NESTING: counted in the
+    value itself, whichever repair read it, so brackets in the words round it
+    refuse nothing.
     """
+    data = _extracted(text, kind, what)
+    if nests_deeper(data, MAX_REPLY_NESTING):
+        raise ValueError(f"the {what} was nested deeper than {MAX_REPLY_NESTING} levels")
+    return data
+
+
+def _extracted(text: str, kind: type[dict] | type[list], what: str) -> Any:
     opener, closer = ("{", "}") if kind is dict else ("[", "]")
     cleaned = _FENCE.sub("", text.strip())
     if _nests_past(cleaned, MAX_NESTING):

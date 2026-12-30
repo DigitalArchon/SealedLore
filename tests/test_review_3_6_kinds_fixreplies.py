@@ -5,6 +5,7 @@ where it says it is a guard."""
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import re
 import time
@@ -17,10 +18,16 @@ from sealedlore.engine import jsonreply, places, plot_draft
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.plot_draft import read_reply, tidy_reply
 from sealedlore.engine.plot_file import render_plot_markdown
+from sealedlore.engine.session import StorySession
+from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.providers import streaming
 from sealedlore.providers.base import ProviderError
+from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.streaming import read_lines
 from sealedlore.providers.tee_price import Carried
+from sealedlore.storage.archive import read_archive, write_archive
+from sealedlore.storage.repository import StoryBundle, load_story_bundle
+from tests.test_session import make_config, turn
 
 # --- a reply in tiny pieces ------------------------------------------------------------
 
@@ -398,3 +405,90 @@ def test_a_long_reply_that_needs_repair_is_read_in_time_by_its_length(reply, kin
 
     assert _cpu(read) < 2.0
     assert found[0] is None if kind is None else isinstance(found[0], kind)
+
+
+# --- how deep a model's reply may nest ----------------------------------------------------
+
+
+def _session(tmp_path, story, cast, lore=()) -> StorySession:
+    return StorySession(
+        StoryBundle(story=story, cast=cast, lore=list(lore)),
+        make_config(),
+        MockChatProvider(),
+        root=tmp_path,
+        estimator=TokenEstimator(counter=fallback_counter),
+        learn_corrections=False,
+    )
+
+
+def _nested(levels: int):
+    value: object = "x"
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+def test_a_review_nested_far_deeper_than_any_review_is_refused(tmp_path, story, cast):
+    """A reply was held to the 200 levels a file from outside may nest, and
+    a review's values are kept with the story some levels further down: one
+    nested 194 deep was taken, and from then on every backup of the story
+    was a file the app itself refused to read back."""
+    session = _session(tmp_path, story, cast)
+    list(session.send(turn()))
+    reply = {
+        "summary": "Colder.",
+        "changes": [
+            {
+                "kind": "lore_add",
+                "value": {"title": "The Calf", "content": "An island.", "keywords": _nested(194)},
+                "reason": "r",
+            },
+            {"kind": "world", "value": "A colder world.", "reason": "r"},
+        ],
+    }
+    session.provider = MockChatProvider([json.dumps(reply)])
+    with pytest.raises(ValueError, match="the review was nested deeper than 20 levels"):
+        session.review_settings("Too warm.", replies=0, model="x")
+    assert session.bundle.reviews == []
+    backup = tmp_path / "story.sealedlore.json"
+    write_archive(backup, load_story_bundle(story.id, root=tmp_path), [])
+    assert read_archive(backup)[0].story.id == story.id
+    # A review as deep as one is asked for is taken as before.
+    reply["changes"][0]["value"]["keywords"] = ["calf", "island"]
+    reply["changes"].append(
+        {
+            "kind": "character_add",
+            "value": {"name": "Ben Ward", "summary": "s", "skills": [{"name": "boats"}]},
+            "reason": "r",
+        }
+    )
+    session.provider = MockChatProvider([json.dumps(reply)])
+    review = session.review_settings("Too warm.", replies=0, model="x")
+    assert [change.kind for change in review.changes][:2] == ["lore_add", "world"]
+    write_archive(backup, session.bundle, [])
+    assert len(read_archive(backup)[0].reviews) == 1
+
+
+def test_a_reply_may_nest_twenty_levels_and_no_more():
+    """Whatever the reply is for: no shape that is asked for nests past
+    seven. Counted in what is taken from the reply, so brackets in the words
+    round it, or in an attempt the model gave up on, refuse nothing."""
+    assert jsonreply.MAX_REPLY_NESTING == 20
+    deepest = json.dumps({"a": _nested(19)})
+    assert extract_json(deepest, dict, "scene") == {"a": _nested(19)}
+    assert extract_json("[[[[ no, again:\n" * 30 + deepest, dict, "scene") == {"a": _nested(19)}
+    shallow = json.dumps({"b": 1})
+    for text in (
+        json.dumps({"a": _nested(20)}),
+        json.dumps({"a": _nested(20)})[:-1],  # its closer forgotten
+        json.dumps({"a": _nested(20), "b": 1}).replace(', "b": 1', ', "b": 1,'),  # repaired
+        json.dumps([{"a": _nested(19)}]),
+        "Here: " + shallow + " and then " + json.dumps({"a": _nested(150)}) + "}",
+    ):
+        with pytest.raises(ValueError, match="the scene was nested deeper than 20 levels"):
+            extract_json(text, list if text.startswith("[") else dict, "scene")
+    # A reply that corrects itself means its last object, as before.
+    corrected = "Here: " + json.dumps({"a": _nested(150)}) + " and then " + shallow + "}"
+    assert extract_json(corrected, dict, "scene") == {"b": 1}
+    with pytest.raises(ValueError, match="the scene was nested deeper than 200 levels"):
+        extract_json(json.dumps({"a": _nested(300)}), dict, "scene")
