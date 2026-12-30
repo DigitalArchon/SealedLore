@@ -61,9 +61,20 @@ from sealedlore.storage.picture_store import PictureStore
 MAX_SIDE = 2048
 # Files over this are re-encoded even when small enough in pixels.
 MAX_BYTES = 3 * 1024 * 1024
-# A picture file read from a network share is read whole first (`load_image`):
-# none of any use is larger.
+# The largest picture file read, on a network share (where it is read whole
+# first, `load_image`) or on this computer: none of any use is larger.
 PICTURE_FILE_MOST = 256 * 1024 * 1024
+# The most pixels a picture from someone else's backup, scenario or card may
+# keep (`clean_incoming`): pictures an image model draws at 4K are about 16
+# million. Every picture is decoded whole, on the window's thread, each time
+# its message is built, and a file says nothing of what that costs: 8000 by
+# 8000 pixels of one colour are 249 KB as a PNG and most of a second and 256
+# MB to decode, so six under one passage held a story's opening for five
+# seconds, and a hundred would for a minute and a half, every time.
+PIXELS_MOST = 32_000_000
+# Past this a picture isn't read even to be made smaller (Qt reads none of
+# four bytes a pixel that is larger): it is left out.
+PIXELS_READ_MOST = 64_000_000
 KEPT_AS_IS = {".png", ".jpg", ".jpeg", ".webp"}
 THUMB = 88
 PICTURE_FILTER = "Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"
@@ -239,6 +250,14 @@ def picture_bytes(source: Path) -> tuple[bytes, str]:
         if image.isNull():
             raise ValueError(f"{source.name} isn't a picture this app can read")
         return _prepared(image, data, source.suffix)
+    try:
+        # By its size, before any of it is read: a file on this computer was
+        # read whole whatever its size (a small picture with gigabytes after
+        # it, as a zip of a plot's folder can unpack to).
+        if source.stat().st_size > PICTURE_FILE_MOST:
+            raise OSError(f"{source.name} is larger than any file of its kind")
+    except OSError as exc:
+        raise ValueError(f"{source.name} couldn't be read: {exc}") from exc
     image = load_image(source)
     if image.isNull():
         raise ValueError(f"{source.name} isn't a picture this app can read")
@@ -275,7 +294,7 @@ def _prepared(image: QImage, data: bytes, suffix: str) -> tuple[bytes, str]:
     return strip_metadata(encoded), ".jpg"
 
 
-def clean_incoming(files: dict[str, bytes]) -> dict[str, bytes]:
+def clean_incoming(files: dict[str, bytes], said: list[str] | None = None) -> dict[str, bytes]:
     """A scenario's or a backup's files with nothing hidden left in their
     pictures. Storage strips what it can in place (JPEG, PNG, WebP) and,
     having no Qt, keeps anything else as it came; such a picture (a GIF, a
@@ -283,15 +302,31 @@ def clean_incoming(files: dict[str, bytes]) -> dict[str, bytes]:
     is. Records, videos (storage strips those) and anything that isn't a
     picture are left as they are. A picture neither can clean (an iPhone's
     HEIC, which Qt can't read) is left out: kept, it brought its hidden data
-    in with it."""
+    in with it.
+
+    A picture of more pixels than `PIXELS_MOST`, by its header alone, is made
+    smaller to fit that (re-encoded, which carries nothing hidden over), and
+    one past `PIXELS_READ_MOST` is left out. `said`: a sentence for each of
+    the two is added to it, for the import to tell the author."""
     from sealedlore.storage.image_meta import raster_kind
     from sealedlore.storage.images import RECORD_FILES
     from sealedlore.storage.video_meta import is_mp4
 
     cleaned: dict[str, bytes] = {}
+    smaller = too_large = 0
     for relative, data in files.items():
         cleaned[relative] = data
         if relative in RECORD_FILES or is_mp4(data):
+            continue
+        pixels = _pixels(data)
+        if pixels > PIXELS_MOST:
+            shrunk = _made_smaller(data) if pixels <= PIXELS_READ_MOST else None
+            if shrunk is None:
+                del cleaned[relative]
+                too_large += 1
+            else:
+                cleaned[relative] = shrunk
+                smaller += 1
             continue
         try:
             cleaned[relative] = strip_metadata(data)
@@ -303,11 +338,57 @@ def clean_incoming(files: dict[str, bytes]) -> dict[str, bytes]:
             if raster_kind(data) is not None:
                 del cleaned[relative]
             continue
-        if image.hasAlphaChannel():
-            cleaned[relative] = strip_metadata(_encoded(image, "PNG"))
-        else:
-            cleaned[relative] = strip_metadata(_encoded(image, "JPEG", 92))
+        cleaned[relative] = _encoded_clean(image)
+    if said is not None:
+        most = PIXELS_MOST // 1_000_000
+        if smaller:
+            one = smaller == 1
+            said.append(
+                f"{'A picture' if one else f'{smaller} pictures'} in it had more than {most} "
+                f"million pixels and {'was' if one else 'were'} made smaller."
+            )
+        if too_large:
+            one = too_large == 1
+            said.append(
+                f"{'A picture' if one else f'{too_large} pictures'} in it "
+                f"{'was' if one else 'were'} far larger than any SealedLore shows (over "
+                f"{PIXELS_READ_MOST // 1_000_000} million pixels) and {'was' if one else 'were'} "
+                "left out."
+            )
     return cleaned
+
+
+def _encoded_clean(image: QImage) -> bytes:
+    """A picture drawn again with nothing hidden in it: a PNG where it has
+    transparency, else a JPEG."""
+    if image.hasAlphaChannel():
+        return strip_metadata(_encoded(image, "PNG"))
+    return strip_metadata(_encoded(image, "JPEG", 92))
+
+
+def _pixels(data: bytes) -> int:
+    """How many pixels a picture says it has, from its header alone; 0 for
+    what isn't a picture Qt reads."""
+    size = shape_of(data)
+    return max(0, size.width()) * max(0, size.height())
+
+
+def _made_smaller(data: bytes) -> bytes | None:
+    """A picture of more than `PIXELS_MOST` pixels at that many, its shape
+    kept; None for one that can't be read."""
+    image = image_of(data)
+    if image.isNull():
+        return None
+    width, height = image.width(), image.height()
+    by = (PIXELS_MOST / (width * height)) ** 0.5
+    if by < 1:
+        image = image.scaled(
+            max(1, int(width * by)),
+            max(1, int(height * by)),
+            Qt.IgnoreAspectRatio,
+            Qt.SmoothTransformation,
+        )
+    return _encoded_clean(image)
 
 
 def store_reference(data: bytes, suffix: str, store: PictureStore, caption: str = "") -> ImageRef:

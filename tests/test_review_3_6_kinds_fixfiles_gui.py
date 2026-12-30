@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import os
+import struct
+import zlib
 
 import pytest
 
@@ -12,7 +14,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QDialog, QInputDialog  # noqa: E402
 
-from sealedlore.gui import window_images, window_saves  # noqa: E402
+from sealedlore.gui import ref_images, window_images, window_saves  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.models.character import Character  # noqa: E402
 from sealedlore.models.config import MediaEndpoint  # noqa: E402
@@ -230,3 +232,79 @@ def test_a_portrait_model_picked_in_a_memory_only_chat_is_never_written(
         assert chats.config.portrait_model == was, "nor kept for a later save to write"
     else:
         assert load_config(tmp_path).portrait_model == "another/portrait-model"
+
+
+# --- 12 and 9: a picture file's size, and how many pixels it says it has -----------------
+
+
+def _grey_png(width: int, height: int) -> bytes:
+    """A PNG of one grey, `width` by `height`: a few kilobytes whatever its size."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + body))
+        return struct.pack(">I", len(body)) + kind + body + crc
+
+    packer = zlib.compressobj(1)
+    row = b"\0" + b"\x80" * width
+    pixels = b"".join(packer.compress(row) for _ in range(height)) + packer.flush()
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+    )
+
+
+def test_a_picture_file_past_the_limit_is_refused_before_it_is_read(app, tmp_path, monkeypatch):  # noqa: F811
+    """A picture on this computer was read whole whatever its size: the limit
+    was only for one on a network share. A small PNG with gigabytes after it
+    (a zip of a plot's folder unpacks to that) went into memory entire."""
+    monkeypatch.setattr(ref_images, "PICTURE_FILE_MOST", 4096)
+    source = tmp_path / "portrait.png"
+    source.write_bytes(PNG + b"\0" * 8192)
+    read: list[str] = []
+    real = type(source).read_bytes
+    monkeypatch.setattr(
+        type(source), "read_bytes", lambda self: (read.append(self.name), real(self))[1]
+    )
+
+    with pytest.raises(ValueError, match="portrait.png is larger than any file of its kind"):
+        ref_images.picture_bytes(source)
+    assert read == []
+
+    source.write_bytes(PNG + b"\0" * 512)  # a guard: within it, as before
+    data, suffix = ref_images.picture_bytes(source)
+    assert suffix == ".png" and len(data) <= len(PNG)
+
+
+def test_a_picture_of_more_pixels_than_any_real_one_comes_in_smaller(app):  # noqa: F811
+    """A story backup's or a scenario's pictures were kept as they came when
+    they could be stripped, whatever their header claimed: 8000 by 8000
+    pixels of one colour are a few hundred kilobytes, and each took most of
+    a second to decode every time its message was built."""
+    huge, far_too_large, usual = _grey_png(8200, 4100), _grey_png(9000, 9000), _grey_png(4000, 4000)
+    said: list[str] = []
+
+    cleaned = ref_images.clean_incoming(
+        {"images/huge.png": huge, "images/monster.png": far_too_large, "images/usual.png": usual},
+        said,
+    )
+
+    assert cleaned["images/usual.png"] == usual, "16 million pixels: as it came"
+    assert "images/monster.png" not in cleaned
+    size = ref_images.shape_of(cleaned["images/huge.png"])
+    assert 31_000_000 < size.width() * size.height() <= ref_images.PIXELS_MOST
+    assert abs(size.width() / size.height() - 2) < 0.01, "its shape kept"
+    assert len(said) == 2
+    assert "A picture in it had more than 32 million pixels and was made smaller." in said
+    assert "over 64 million pixels" in said[1] and "left out" in said[1]
+
+
+def test_a_card_picture_of_too_many_pixels_is_kept_smaller(app, monkeypatch):  # noqa: F811
+    """The same for a picture cleaned one at a time (a card's, a backup of
+    characters'): by the header, so with small limits here nothing large is
+    decoded."""
+    monkeypatch.setattr(ref_images, "PIXELS_MOST", 10_000)
+    monkeypatch.setattr(ref_images, "PIXELS_READ_MOST", 40_000)
+    cleaned = ref_images.clean_incoming({"picture": _grey_png(150, 150)})
+    size = ref_images.shape_of(cleaned["picture"])
+    assert (size.width(), size.height()) == (100, 100)
+    assert ref_images.clean_incoming({"picture": _grey_png(300, 300)}) == {}
