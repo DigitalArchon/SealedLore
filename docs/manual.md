@@ -731,6 +731,20 @@ and the note goes. Quitting, or leaving the story, asks first when something
 still isn't saved: **Cancel** goes back to it, **Retry** tries once more, and
 **Discard** leaves without it.
 
+**When one of a story's files is damaged.** If a file in a story's folder
+can't be read, the message names the file and nothing in the folder is
+changed. Two kinds of file are not allowed to keep a story shut. The story's
+messages (`nodes.json`) open from their backup, `nodes.json.bak`, whenever
+`nodes.json` is missing, damaged, can't be opened, or is empty though the
+story has been played; a damaged one is kept beside it as
+`nodes.json.broken`. The lore's vectors (`embeddings.json`) are a cache: when
+that file can't be read the story opens without them, and they are made again
+as the lore is used. And if the list of a story's pictures or videos
+(`images.json`, `videos.json`) can't be read when a new one has to be
+recorded, the damaged list is kept as `images.json.broken` and a new one is
+begun with whatever could be read, so that what was paid for is always on
+record; the picture files themselves stay in the story's `images` folder.
+
 **When your settings can't be opened.** If the settings file is there but can't
 be read as SealedLore starts (it belongs to another account, or another program
 holds it), a note says so, and SealedLore runs on its default settings, with no
@@ -2397,6 +2411,9 @@ characters who aren't on file yet:
 - **Add as main** makes them main characters;
 - **Dismiss** stops the name being suggested again.
 
+One scan suggests at most 50, and none is made while 500 suggestions are
+waiting: add or dismiss some first.
+
 **Fill with lore characters…** is for a story set in a world that already
 exists: a book or series, a film, a game, a myth, a period of history. Name
 the world and, if you like, the characters you want for sure, in plain words,
@@ -2977,7 +2994,8 @@ things your character might do next appear over the box, each a line to
 click. A click puts it in the box, as a suggestion from **Suggest…** does, for
 you to change and send; clicking another replaces it. They are fetched in the
 background, so you can start typing at once (a turn sent before they come
-waits a moment for them), and they go when you send. It is one more short
+waits a moment for them), and they go when you send, and when a private
+scene ends (what its model offered goes with the scene). It is one more short
 call a turn on the story's model, counted as Turn suggestions; if it fails,
 the status bar says so and nothing else changes. Made for players who write a
 word or two a turn: about half of the scenario players in the published chat
@@ -3031,7 +3049,12 @@ all. **Story → Export → Markdown (this branch)…** and **Story → Export �
 Current chapter as Markdown…** write the prose, without directions, OOC notes
 or reasoning. In the terminal: `sealedlore export <id> <file> [--markdown]`,
 `sealedlore import <backup>` and `sealedlore scenario import <scenario.json>`
-(the terminal keeps the two apart, and has no plot-file import).
+(the terminal keeps the two apart, and has no plot-file import). The
+terminal's two imports leave out any picture whose hidden data they can't
+remove (a GIF, BMP or TIFF, say), naming each: import the file in the app to
+keep such a picture, which draws it again without the hidden data where it
+can. In the app, a picture nothing can clean is left out too, and the import
+says how many were.
 
 **Notices.** A notice in the status bar covers the controls on its left
 (the model, its route, the budget) for a few seconds. Click it to dismiss it
@@ -3538,6 +3561,10 @@ and anything after the image. Pictures in a scenario file or a story backup
 are cleaned the same way as they are imported. Only JPEG, PNG, WebP, GIF,
 BMP and TIFF are read as pictures; a file of any other kind named as one (an
 SVG, say, which could draw in files from your computer) is never read as one.
+A picture in an imported backup, scenario or card with more than 32 million
+pixels (twice what an image model draws at its largest) is made smaller as
+it comes in, and one over 64 million is left out; a picture file over 256 MB
+isn't read.
 
 ### Pictures for the cards
 
@@ -3775,12 +3802,19 @@ press **Check again** or next open the story. (In a chat kept in memory only
 it is lost with the chat, and closing the chat says so.) When it arrives,
 its hidden data is removed without re-encoding: only the parts a player needs
 are kept, and in them the encoder's name and settings, creation times,
-handler names and padding are blanked in place. It shows as its first frame:
+handler names and padding are blanked in place. So are tracks that are
+neither pictures nor sound (subtitles, a timecode track, a camera's or
+phone's location data) and a QuickTime alias to the file a clip was made
+from. It shows as its first frame:
 click to play it in place, with sound and a position bar. Its ⋯ menu opens it
 in your default player, saves it, shows its prompt, makes the next video from
 its last frame, or uses that frame as a reference picture. Videos are listed
 on the Media page and saved by **Save all…**. A story backup of a story with
 videos asks whether to put them in (they are megabytes each) or leave them out.
+
+A clip of your own added on a card's Files tab is cleaned the same way. One
+whose hidden data can't be removed (any WebM, a movie whose pictures are in
+another file) is kept as it came, and the app says so.
 
 The default is Seedance 2.5 at 480p for 5 seconds with sound, on NanoGPT
 ($0.90 when this was written). **Settings → Video** also takes another
@@ -4397,7 +4431,10 @@ whole when tapped.
 
 Some things wait for the desktop: while a question is open there (a summary
 to approve, say), the phone says "The desktop is waiting for an answer". A
-private scene is begun and ended on the desktop. Something asked for from a
+private scene is begun and ended on the desktop, and while one is open the
+phone can't open another story. When a private scene ends, the page clears
+what it held of it: suggestions asked for in the scene, a turn that came
+back, and anything typed while it was open. Something asked for from a
 phone that fails (the endpoint is down, say) is said on the phone, and on the
 desktop in the status bar and under the story's latest message, marked ⚠: it
 opens no dialog there, so the phones can go on with nobody at the computer.
@@ -4408,7 +4445,11 @@ left open from before SealedLore was updated is asked to reload first.
 
 **Private scenes, memory-only chats and private models** can be played from
 the phone if their story is shared, and the computer asks first when you
-share a story or chat that holds any of them, open or not. But whatever a phone shows is on that phone: Tor Browser and
+share a story or chat that holds any of them, open or not (a story whose
+every model is an end-to-end encrypted one counts, as a chat on such a model
+does), and again when you begin a private scene in a story that is already
+shared and holds none yet: **No** there takes the story off the phones before
+the scene begins. But whatever a phone shows is on that phone: Tor Browser and
 Android may keep it (the open tab, screenshots and the recent-apps preview,
 what the keyboard learns, backups), and SealedLore can't promise for a phone
 what it promises for your computer. The first time the page reaches
@@ -4537,7 +4578,12 @@ a character), `/present`, `/scene`, `/where`, `/privacy` (who can know what
 happens here), `/speaker`, `/ooc`, `/mode`, `/dice`, `/len`, `/style`,
 `/regen`, `/undo`, `/ask`, `/review`, `/inspect`, `/budget`, `/summaries`,
 `/archive`, `/lore`. The length presets are named as in the app, with
-`adaptive` for "Match my turn". A story the app left inside a private scene
+`adaptive` for "Match my turn". `/cast` and `/lore` list, and `/hold`,
+`/speaker`, `/npc`, `/begin` and `/present` take by name, only who and what
+the story has shown, unless **Show plot** is ticked in the app. `sealedlore
+list` also names a story saved by a newer SealedLore, which this version
+won't open, and where the terminal can't show a character it prints a `?` in
+its place. A story the app left inside a private scene
 stays in it: the terminal sends nothing to the scene's model and refuses,
 saying why, whatever the window refuses during a scene (`/undo` takes back
 only the scene's own messages); end the scene in the app. To talk to a real
