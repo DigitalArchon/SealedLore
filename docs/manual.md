@@ -3444,7 +3444,10 @@ reads it at full price. The dialog shows the
 whole request — model, size, count, listed price, the pictures in order, and
 the prompt, which you can edit — and nothing is sent until you press
 Generate. The picture is drawn in the background while you play on and lands
-after its passage and in the **Media** tab. Some models take minutes; the app
+after its passage and in the **Media** tab. If the service answers with more
+pictures than were asked for, all of them are kept, since they are paid for;
+only past 32 in one reply are the rest left out, and the status bar says how
+many. Some models take minutes; the app
 waits up to 20 minutes, and **Stop** beside it stops waiting at any time. A
 picture that fails or doesn't come back in time is marked where it would have
 appeared, with **Retry** (the same request again, on the picture endpoint
@@ -3788,7 +3791,9 @@ even if you stop waiting or delete it afterwards. So:
 
 The dialog shows the model's own settings (resolution, length, aspect ratio,
 sound and so on, from the service's list; **Choose…** finds another model),
-and only values that list offers are sent. **Starts on** and **Ends on** take
+and only values that list offers are sent. A number setting shows — where the
+list gives no default it can use; nothing is sent for that setting then, and
+the model's own default goes. **Starts on** and **Ends on** take
 any picture of the story: a reference picture from a card, a picture it made,
 one from disk, or the last frame of an earlier video, which carries a scene
 on. Models that can't take them say so. **Write prompt** asks the prompt
@@ -3817,7 +3822,8 @@ videos asks whether to put them in (they are megabytes each) or leave them out.
 
 A clip of your own added on a card's Files tab is cleaned the same way. One
 whose hidden data can't be removed (any WebM, a movie whose pictures are in
-another file) is kept as it came, and the app says so.
+another file, a clip in fragments, or one whose tables can't be followed for
+certain) is kept as it came, and the app says so.
 
 The default is Seedance 2.5 at 480p for 5 seconds with sound, on NanoGPT
 ($0.90 when this was written). **Settings → Video** also takes another
