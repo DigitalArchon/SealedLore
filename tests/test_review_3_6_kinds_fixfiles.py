@@ -612,3 +612,70 @@ def test_a_backup_is_put_back_though_the_list_of_drawn_pictures_here_cant_be_rea
     assert (folder / "images.json.broken").read_bytes() == CUT_OFF
     assert here.pictures.take_notices()
     here.close(wait_seconds=1)
+
+
+# --- 1: what File → Import… reads of any zip to tell what it is ----------------------------
+
+
+def _backup_with(manifest: bytes, characters: bytes = b"[]") -> bytes:
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", manifest)
+        archive.writestr("characters.json", characters)
+    return held.getvalue()
+
+
+def test_a_manifest_larger_than_any_real_one_is_never_read(monkeypatch):
+    """File → Import… asks of any .zip whether it is a backup of characters,
+    on the window's thread, by reading its manifest.json: up to 64 MB of it.
+    A zip of 20 KB whose manifest was megabytes of empty lists held the
+    window for ten seconds and took over a gigabyte to be told it was none."""
+    read: list[str] = []
+    real = collection_backup.read_member
+
+    def reading(archive, info, limit):
+        read.append(info.filename)
+        return real(archive, info, limit)
+
+    monkeypatch.setattr(collection_backup, "read_member", reading)
+    padded = json.dumps({"format": "sealedlore-characters", "version": 1, "x": "[]," * 20_000})
+    data = _backup_with(padded.encode("utf-8"))
+    assert len(data) < 20_000
+
+    assert collection_backup.is_backup(Path("theirs.zip"), data) is False
+    with pytest.raises(collection_backup.BackupError, match="isn't a backup of characters"):
+        with collection_backup.open_backup(Path("theirs.zip"), data):
+            pass
+    assert read == [], "refused by the size it claims, before anything is inflated or parsed"
+
+
+def test_a_backups_own_manifest_is_far_inside_the_limit(tmp_path):
+    """A guard: what this version writes, and a manifest a later one adds to."""
+    session = _characters(tmp_path / "old")
+    session.bundle.cast.append(collection.kept("Marcus Hale"))
+    path = tmp_path / "mine.sealedlore-characters.zip"
+    collection_backup.write_backup(path, session.cast, session.pictures)
+    with zipfile.ZipFile(path) as archive:
+        assert (
+            archive.getinfo("manifest.json").file_size * 20 < collection_backup.MAX_MANIFEST_BYTES
+        )
+    assert collection_backup.is_backup(path)
+    session.close(wait_seconds=1)
+
+
+def test_a_backups_characters_of_millions_of_empty_lists_are_refused_unparsed(monkeypatch):
+    """The members read once a zip is known to be a backup had the same
+    limit on bytes alone: read with the bound every other JSON from outside
+    has, on how many lists and objects it holds."""
+    parsed: list[int] = []
+    real = json.loads
+    monkeypatch.setattr(
+        json, "loads", lambda data, **how: (parsed.append(len(data)), real(data))[1]
+    )
+    manifest = json.dumps({"format": "sealedlore-characters", "version": 1}).encode("utf-8")
+    bomb = b"[" + b"[]," * 4_100_000 + b"[]]"
+    data = _backup_with(manifest, bomb)
+    with pytest.raises(collection_backup.BackupError, match="characters can't be read|damaged"):
+        with collection_backup.open_backup(Path("theirs.zip"), data):
+            pass
+    assert all(size < 1_000_000 for size in parsed), "the characters were never parsed"

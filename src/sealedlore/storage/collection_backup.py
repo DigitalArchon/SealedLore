@@ -35,7 +35,7 @@ from pydantic import ValidationError
 from sealedlore.ids import utc_now_iso
 from sealedlore.models.character import Character
 from sealedlore.models.image import GeneratedImage
-from sealedlore.storage.atomic import nests_deeper, whole_characters
+from sealedlore.storage.atomic import loads, nests_deeper, whole_characters
 from sealedlore.storage.collection import files_of
 from sealedlore.storage.formats import STORY_FORMAT
 from sealedlore.storage.image_meta import (
@@ -61,6 +61,12 @@ FILES = "files/"
 # Past any real one: a card's file is read to 32 MB, its JSON far less.
 MAX_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_MEMBERS = 200_000
+# manifest.json is a format's name, two versions, a date and a count: some
+# 150 bytes as written here. It is what File → Import… reads of any zip to
+# tell what it is, on the window's thread, so it is never read past this: a
+# zip of 20 KB whose manifest.json was 21 MB of JSON held the window for ten
+# seconds and took over a gigabyte before it was told to be no backup.
+MAX_MANIFEST_BYTES = 16 * 1024
 # What a backup's files may take once put back, by the size of the backup
 # itself: `ROOM_FACTOR` times it and `ROOM_SPARE` more. A member is read to
 # the size it claims, so the claims add up to the most a restore writes; with
@@ -458,8 +464,10 @@ def _megabytes(size: int) -> str:
 
 
 def _manifest(archive: zipfile.ZipFile) -> dict[str, Any] | None:
+    """The backup's manifest; None for a zip that isn't one, a manifest.json
+    larger than any real one (never read) among them."""
     try:
-        manifest = _json(archive, MANIFEST, None)
+        manifest = _json(archive, MANIFEST, None, MAX_MANIFEST_BYTES)
     except BackupError:
         return None
     if isinstance(manifest, dict) and manifest.get("format") == BACKUP_FORMAT:
@@ -467,17 +475,21 @@ def _manifest(archive: zipfile.ZipFile) -> dict[str, Any] | None:
     return None
 
 
-def _json(archive: zipfile.ZipFile, member: str, default: Any) -> Any:
+def _json(
+    archive: zipfile.ZipFile, member: str, default: Any, limit: int = MAX_MEMBER_BYTES
+) -> Any:
+    """A member's JSON, read to `limit` bytes at most and never when it says
+    it is larger, nor when it holds more lists and objects than anything
+    real (`atomic.loads`: each limit here was on bytes, and JSON of nothing
+    but empty lists is sixty-odd bytes a list once read)."""
     try:
         info = archive.getinfo(member)
     except KeyError:
         return default
-    if info.file_size > MAX_MEMBER_BYTES:
+    if info.file_size > limit:
         raise BackupError(f"its {member} is far larger than any backup's.")
     try:
-        data = whole_characters(
-            json.loads(read_member(archive, info, MAX_MEMBER_BYTES).decode("utf-8"))
-        )
+        data = whole_characters(loads(read_member(archive, info, limit).decode("utf-8")))
     except RecursionError as exc:
         # Python 3.11's json gives up at about 1,000 levels, where 3.12 reads
         # them: either way it is the nesting, and says so. First: it is a
