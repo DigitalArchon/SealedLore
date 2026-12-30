@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -137,17 +137,12 @@ def leave_out_uncleaned(bundle: StoryBundle) -> list[str]:
     """For an import with nothing to draw a picture again with (the command
     line's; the window's has Qt, gui/ref_images.py `clean_incoming`): every
     picture waiting in `bundle.pending_files` whose hidden data storage can't
-    remove is left out, with whatever pointed at it. A GIF, BMP or TIFF (its
-    comment, its XMP, whatever follows the picture), a HEIC, a JPEG the
-    stripper can't follow: kept as it came, the story's next backup carried
-    it all out again, and nothing was said. What isn't a picture, a video and
-    the records stay as they are. A line for each left out, to be said, and
-    one on how to keep them.
-
-    So that nothing points at a file that isn't there: the cards', the
-    lore's and the story's own pictures, the background, the style's
-    picture, the opening's, a drawn picture's record in images.json, and in
-    videos.json a video's own record or its poster."""
+    remove is left out, with whatever pointed at it (`forget_pictures`). A
+    GIF, BMP or TIFF (its comment, its XMP, whatever follows the picture), a
+    HEIC, a JPEG the stripper can't follow: kept as it came, the story's next
+    backup carried it all out again, and nothing was said. What isn't a
+    picture, a video and the records stay as they are. A line for each left
+    out, to be said, and one on how to keep them."""
     left: dict[str, str] = {}
     for relative, data in bundle.pending_files.items():
         if relative in RECORD_FILES or is_mp4(data):
@@ -159,6 +154,24 @@ def leave_out_uncleaned(bundle: StoryBundle) -> list[str]:
                 left[relative] = str(exc)
     if not left:
         return []
+    forget_pictures(bundle, left)
+    return [
+        *(
+            f"Left out the picture {relative}: its hidden data couldn't be removed here ({why})."
+            for relative, why in left.items()
+        ),
+        "To keep such a picture, import the file in the app (File → Import…): it draws the "
+        "picture again without its hidden data, where it can.",
+    ]
+
+
+def forget_pictures(bundle: StoryBundle, left: Collection[str]) -> None:
+    """A bundle not yet saved without these files (by their paths in the
+    story's folder), and without what pointed at them, so that nothing points
+    at a file that isn't there: the cards', the lore's and the story's own
+    pictures, the background, the style's picture, the opening's, a drawn
+    picture's record in images.json, and in videos.json a video's own record
+    or its poster."""
     files = bundle.pending_files
     bundle.pending_files = {name: data for name, data in files.items() if name not in left}
     story = bundle.story
@@ -182,17 +195,9 @@ def leave_out_uncleaned(bundle: StoryBundle) -> list[str]:
     for name in RECORD_FILES:
         if name in bundle.pending_files:
             bundle.pending_files[name] = _records_without(name, bundle.pending_files[name], left)
-    return [
-        *(
-            f"Left out the picture {relative}: its hidden data couldn't be removed here ({why})."
-            for relative, why in left.items()
-        ),
-        "To keep such a picture, import the file in the app (File → Import…): it draws the "
-        "picture again without its hidden data, where it can.",
-    ]
 
 
-def _records_without(name: str, data: bytes, left: Mapping[str, str]) -> bytes:
+def _records_without(name: str, data: bytes, left: Collection[str]) -> bytes:
     """A backup's images.json or videos.json without what names a file left
     out: a drawn picture's record, a video's whose own file it is, and a
     video's poster or last frame. As it was when nothing in it does, or when

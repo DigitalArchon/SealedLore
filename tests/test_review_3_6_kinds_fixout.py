@@ -335,6 +335,11 @@ def test_a_step_between_takes_is_a_whole_minus_one_or_one():
 # --- tor's files, wherever the data folder is ----------------------------------------------------
 
 
+# Phone access, and so its torrc, is Linux's for now (phone/torrc.py).
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="phone access is Linux only")
+
+
+@linux_only
 def test_a_data_folder_with_a_hash_in_its_path_keeps_tor_s_sockets_elsewhere(monkeypatch):
     """Tor reads a torrc value that doesn't begin with a quote only up to the
     first "#": with one in the data folder's path the control socket's line
@@ -362,6 +367,7 @@ def test_a_data_folder_with_a_hash_in_its_path_keeps_tor_s_sockets_elsewhere(mon
     assert plain.sockets == plain.folder
 
 
+@linux_only
 def test_a_line_break_in_the_data_folder_s_path_is_written_as_tor_reads_one(monkeypatch):
     """The one other thing the real tor refused of every character a folder's
     name can hold: a line break inside a quoted value, which it takes only
