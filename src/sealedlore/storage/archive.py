@@ -55,6 +55,7 @@ from sealedlore.storage.repository import (
     mend_messages,
     save_story_bundle,
 )
+from sealedlore.storage.scenario import leave_out_uncleaned
 
 ARCHIVE_FORMAT = "sealedlore-archive"
 ARCHIVE_VERSION = 2
@@ -330,9 +331,17 @@ def read_archive(path: Path, raw: bytes | None = None) -> tuple[StoryBundle, lis
     return bundle, api_log
 
 
-def import_archive(path: Path, root: Path | None = None) -> StoryBundle:
-    """Restore an archive as a story on disk, under a fresh id if needed."""
+def import_archive(
+    path: Path, root: Path | None = None, *, only_clean: bool = False
+) -> StoryBundle:
+    """Restore an archive as a story on disk, under a fresh id if needed.
+    `only_clean`: without any picture whose hidden data can't be removed
+    here, each said in the bundle's notices (storage/scenario.py
+    `leave_out_uncleaned`): for the command line, which has no Qt to draw
+    such a picture again with as the window's import does."""
     bundle, api_log = read_archive(path)
+    if only_clean:
+        bundle.notices += leave_out_uncleaned(bundle)
     return restore_archive(bundle, api_log, root)
 
 

@@ -28,10 +28,16 @@ from sealedlore.storage.atomic import (
     utf8,
     whole_characters,
 )
-from sealedlore.storage.image_meta import MetadataError, strip_metadata, stripped_or_same
-from sealedlore.storage.images import is_safe_relative
+from sealedlore.storage.image_meta import (
+    MetadataError,
+    raster_kind,
+    strip_metadata,
+    stripped_or_same,
+)
+from sealedlore.storage.images import RECORD_FILES, VIDEOS_FILE, is_safe_relative
 from sealedlore.storage.repository import StoryBundle
 from sealedlore.storage.tavern_lore import clean_title, is_pattern, split_keys, their_lorebook
+from sealedlore.storage.video_meta import is_mp4
 
 SCENARIO_SUFFIX = ".sealedlore-scenario.json"
 
@@ -127,10 +133,101 @@ def _decoded_files(encoded: Mapping[str, str]) -> dict[str, bytes]:
     return files
 
 
+def leave_out_uncleaned(bundle: StoryBundle) -> list[str]:
+    """For an import with nothing to draw a picture again with (the command
+    line's; the window's has Qt, gui/ref_images.py `clean_incoming`): every
+    picture waiting in `bundle.pending_files` whose hidden data storage can't
+    remove is left out, with whatever pointed at it. A GIF, BMP or TIFF (its
+    comment, its XMP, whatever follows the picture), a HEIC, a JPEG the
+    stripper can't follow: kept as it came, the story's next backup carried
+    it all out again, and nothing was said. What isn't a picture, a video and
+    the records stay as they are. A line for each left out, to be said, and
+    one on how to keep them.
+
+    So that nothing points at a file that isn't there: the cards', the
+    lore's and the story's own pictures, the background, the style's
+    picture, the opening's, a drawn picture's record in images.json, and in
+    videos.json a video's own record or its poster."""
+    left: dict[str, str] = {}
+    for relative, data in bundle.pending_files.items():
+        if relative in RECORD_FILES or is_mp4(data):
+            continue
+        try:
+            strip_metadata(data)  # stripped already where it could be: can it be?
+        except MetadataError as exc:
+            if raster_kind(data) is not None:
+                left[relative] = str(exc)
+    if not left:
+        return []
+    files = bundle.pending_files
+    bundle.pending_files = {name: data for name, data in files.items() if name not in left}
+    story = bundle.story
+    owners = (
+        *bundle.cast,
+        *story.setup.set_aside,
+        *bundle.supporting.characters,
+        *bundle.lore,
+        *(swap.original for swap in story.swaps),
+        story,
+    )
+    for owner in owners:
+        owner.reference_images = [ref for ref in owner.reference_images if ref.file not in left]
+    if story.background_image in left:
+        story.background_image = None
+    if story.style_picture in left:
+        story.style_picture = None
+    story.setup.opening_pictures = [
+        picture for picture in story.setup.opening_pictures if picture.file not in left
+    ]
+    for name in RECORD_FILES:
+        if name in bundle.pending_files:
+            bundle.pending_files[name] = _records_without(name, bundle.pending_files[name], left)
+    return [
+        *(
+            f"Left out the picture {relative}: its hidden data couldn't be removed here ({why})."
+            for relative, why in left.items()
+        ),
+        "To keep such a picture, import the file in the app (File → Import…): it draws the "
+        "picture again without its hidden data, where it can.",
+    ]
+
+
+def _records_without(name: str, data: bytes, left: Mapping[str, str]) -> bytes:
+    """A backup's images.json or videos.json without what names a file left
+    out: a drawn picture's record, a video's whose own file it is, and a
+    video's poster or last frame. As it was when nothing in it does, or when
+    it isn't the list of records it should be (which is said when it is read)."""
+    try:
+        records = loads(data.decode("utf-8")) if data else []
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return data
+    if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
+        return data
+
+    def gone(file: object) -> bool:
+        return isinstance(file, str) and file in left
+
+    kept = [record for record in records if not gone(record.get("file"))]
+    changed = len(kept) != len(records)
+    if name == VIDEOS_FILE:
+        for record in kept:
+            for field in ("poster", "last_frame"):
+                if gone(record.get(field)):
+                    record[field] = ""
+                    changed = True
+    return utf8(json.dumps(kept, indent=2, ensure_ascii=False)) if changed else data
+
+
 def bundle_from_scenario(
-    scenario: Scenario, *, main_model: str | None = None, title: str | None = None
+    scenario: Scenario,
+    *,
+    main_model: str | None = None,
+    title: str | None = None,
+    only_clean: bool = False,
 ) -> StoryBundle:
-    """A new, unplayed story: fresh id, no messages, the scene at its start."""
+    """A new, unplayed story: fresh id, no messages, the scene at its start.
+    `only_clean`: without any picture whose hidden data can't be removed
+    here, each said in the bundle's notices (`leave_out_uncleaned`)."""
     cast_ids = {character.id for character in scenario.cast}
     # Hand-edited files can name characters that aren't in them; drop those
     # rather than put an unknown id on the roster.
@@ -229,6 +326,8 @@ def bundle_from_scenario(
     if scenario.background_image in bundle.pending_files:
         # Only with its file: a missing one is no background.
         story.background_image = scenario.background_image
+    if only_clean:
+        bundle.notices += leave_out_uncleaned(bundle)
     return bundle
 
 

@@ -5,13 +5,16 @@ guard."""
 
 from __future__ import annotations
 
+import base64
 import builtins
 import io
 import json
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import zlib
 from importlib import resources
 from pathlib import Path
 
@@ -19,16 +22,22 @@ import pytest
 
 from sealedlore import cli
 from sealedlore.engine.plot_md import parse_plot_markdown
+from sealedlore.models.character import Character
 from sealedlore.models.config import Config
+from sealedlore.models.image import GeneratedImage, ImageRef
+from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story import Story, new_story_style
+from sealedlore.models.video import GeneratedVideo
 from sealedlore.providers.mock import MockChatProvider
+from sealedlore.storage.archive import archive_data, read_archive
+from sealedlore.storage.images import load_generated_images, load_videos
 from sealedlore.storage.repository import (
     StoryBundle,
     load_story_bundle,
     save_config,
     save_new_story,
 )
-from sealedlore.storage.scenario import bundle_from_scenario
+from sealedlore.storage.scenario import bundle_from_scenario, read_scenario, scenario_from_bundle
 
 REPO = Path(__file__).resolve().parents[1]
 EXTENDED = REPO / "tests" / "data" / "doomsville_extended.md"
@@ -485,3 +494,191 @@ def test_a_chat_s_prompt_in_the_terminal_says_whose_turn_it_is(tmp_path: Path, m
     assert cli.main(["--data-dir", str(tmp_path), "chat", "--mock", story.id]) == 0
     mode = story.defaults.agency_mode
     assert prompts == ["[You] ", f"[Narrator · {mode}] "]  # the second a guard
+
+
+# --- pictures the command line can't clean -------------------------------------------------------
+
+
+def _png_chunk(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def _png(mark: bytes) -> bytes:
+    """A one-pixel PNG with a comment: storage strips it in place."""
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", header)
+        + _png_chunk(b"tEXt", b"Comment\x00" + mark)
+        + _png_chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+# Pictures only a re-encode cleans, which takes the window's Qt: each with
+# hidden data of its own.
+GIF = (
+    b"GIF89a\x01\x00\x01\x00\x00\x00\x00"
+    + b"!\xfe\x08GIFCMARK\x00"  # a comment
+    + b",\x00\x00\x00\x00\x01\x00\x01\x00\x00;"
+    + b"TRAILMARK"  # and whatever follows the picture
+)
+BMP = b"BM" + struct.pack("<IHHI", 70, 0, 0, 54) + struct.pack("<I", 40) + bytes(36) + b"BMPTRAIL"
+TIFF = b"II*\x00\x08\x00\x00\x00\x00\x00TIFFMARK"
+MP4 = b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00" + b"\x00\x00\x00\x08mdat"
+MARKS = (b"GIFCMARK", b"TRAILMARK", b"BMPTRAIL", b"TIFFMARK", b"TEXTMARK")
+
+
+def _marks_under(folder: Path) -> dict[str, list[str]]:
+    """Every file under `folder` that holds one of the marks, and which."""
+    found = {}
+    for path in sorted(folder.rglob("*")):
+        if path.is_file():
+            marks = [mark.decode() for mark in MARKS if mark in path.read_bytes()]
+            if marks:
+                found[path.relative_to(folder).as_posix()] = marks
+    return found
+
+
+def _someone_elses_story() -> tuple[StoryBundle, dict[str, bytes]]:
+    """A story with a picture of every kind on a card, a lore entry, the story
+    itself and among those it drew."""
+    ann = Character(
+        name="Ann",
+        reference_images=[
+            ImageRef(id="r-gif", file="images/refs/r-gif.gif"),
+            ImageRef(id="r-png", file="images/refs/r-png.png"),
+        ],
+    )
+    mill = LoreEntry(
+        title="The mill",
+        content="A mill.",
+        reference_images=[ImageRef(id="r-tiff", file="images/refs/r-tiff.tiff")],
+    )
+    story = Story(title="Theirs", images_cleaned=True, background_image="images/background.bmp")
+    story.reference_images = [ImageRef(id="r-own", file="images/refs/r-own.gif")]
+    files = {
+        "images/refs/r-gif.gif": GIF,
+        "images/refs/r-png.png": _png(b"TEXTMARK"),
+        "images/refs/r-tiff.tiff": TIFF,
+        "images/refs/r-own.gif": GIF,
+        "images/background.bmp": BMP,
+        "images/drawn.gif": GIF,
+        "images/drawn.png": _png(b"TEXTMARK"),
+    }
+    return StoryBundle(story=story, cast=[ann], lore=[mill]), files
+
+
+LEFT_OUT = (
+    "images/refs/r-gif.gif",
+    "images/refs/r-tiff.tiff",
+    "images/refs/r-own.gif",
+    "images/background.bmp",
+    "images/drawn.gif",
+)
+
+
+def test_the_command_line_s_import_leaves_out_a_picture_it_can_t_clean(tmp_path: Path, capsys):
+    """`sealedlore import` kept a GIF, BMP or TIFF from someone else's backup
+    with its comment and whatever followed the picture (the window's import
+    draws them again with Qt; the command line has none), and a backup made
+    of the story carried them out again, with nothing said."""
+    bundle, files = _someone_elses_story()
+    drawn = [
+        GeneratedImage(id="g-gif", file="images/drawn.gif", prompt="p", model="m", size="1k"),
+        GeneratedImage(id="g-png", file="images/drawn.png", prompt="p", model="m", size="1k"),
+    ]
+    files["images.json"] = json.dumps([image.model_dump() for image in drawn]).encode()
+    # A video is no picture and stays; its poster is one.
+    film = GeneratedVideo(
+        id="v1",
+        status="done",
+        file="images/videos/v1.mp4",
+        poster="images/videos/v1.gif",
+        prompt="p",
+        model="m",
+        api="nanogpt",
+        base_url="https://nano-gpt.com/api/v1",
+    )
+    files |= {"images/videos/v1.mp4": MP4, "images/videos/v1.gif": GIF}
+    files["videos.json"] = json.dumps([film.model_dump()]).encode()
+    backup = tmp_path / "theirs.sealedlore-archive.json"
+    backup.write_text(json.dumps(archive_data(bundle, [], files)), encoding="utf-8")
+    root = tmp_path / "data"
+
+    assert cli.main(["--data-dir", str(root), "import", str(backup)]) == 0
+    said = capsys.readouterr().out
+    for relative in (*LEFT_OUT, "images/videos/v1.gif"):
+        assert said.count(f"Left out the picture {relative}: ") == 1, relative
+    assert said.count("Left out") == len(LEFT_OUT) + 1
+    assert "it isn't a JPEG, PNG or WebP picture" in said, "and why"
+    assert said.count("import the file in the app (File → Import…)") == 1, "and the way to keep it"
+
+    story_id = bundle.story.id
+    folder = root / "stories" / story_id
+    assert _marks_under(folder) == {}
+    assert sorted(p.name for p in (folder / "images").rglob("*") if p.is_file()) == [
+        "drawn.png",
+        "r-png.png",
+        "v1.mp4",
+    ]
+    # Nothing is left pointing at a picture that isn't there.
+    saved = load_story_bundle(story_id, root=root)
+    assert [ref.id for ref in saved.cast[0].reference_images] == ["r-png"]
+    assert saved.lore[0].reference_images == [] and saved.story.reference_images == []
+    assert saved.story.background_image is None
+    assert [image.id for image in load_generated_images(story_id, root)] == ["g-png"]
+    (video,) = load_videos(story_id, root)
+    assert (video.file, video.poster) == ("images/videos/v1.mp4", "")
+
+    # And a backup of it carries none of it out.
+    again = tmp_path / "again.sealedlore-archive.json"
+    assert cli.main(["--data-dir", str(root), "export", story_id, str(again)]) == 0
+    carried = json.loads(again.read_text(encoding="utf-8"))["files"]
+    assert sorted(carried) == [
+        "images.json",
+        "images/drawn.png",
+        "images/refs/r-png.png",
+        "images/videos/v1.mp4",
+        "videos.json",
+    ]
+    assert not [m for data in carried.values() for m in MARKS if m in base64.b64decode(data)]
+
+    # A guard: read as the window reads it, everything is there for the window
+    # to draw again, as before.
+    whole, _log = read_archive(backup)
+    assert set(LEFT_OUT) <= set(whole.pending_files) and whole.notices == []
+    assert [ref.id for ref in whole.cast[0].reference_images] == ["r-gif", "r-png"]
+
+
+def test_the_command_line_s_scenario_import_leaves_out_a_picture_it_can_t_clean(
+    tmp_path: Path, capsys
+):
+    """`sealedlore scenario import`, the same: a scenario is someone else's
+    file more often than not."""
+    bundle, files = _someone_elses_story()
+    del files["images/drawn.gif"], files["images/drawn.png"]  # a scenario has no drawn ones
+    scenario = scenario_from_bundle(bundle, files)
+    file = tmp_path / "theirs.sealedlore-scenario.json"
+    # Not through `write_scenario`, which refuses to write what it can't clean.
+    file.write_text(json.dumps(scenario.model_dump()), encoding="utf-8")
+    root = tmp_path / "data"
+
+    assert cli.main(["--data-dir", str(root), "scenario", "import", str(file)]) == 0
+    said = capsys.readouterr().out
+    for relative in LEFT_OUT[:4]:
+        assert said.count(f"Left out the picture {relative}: ") == 1, relative
+    assert said.count("Left out") == 4
+
+    (folder,) = (root / "stories").iterdir()
+    assert _marks_under(folder) == {}
+    saved = load_story_bundle(folder.name, root=root)
+    assert [ref.id for ref in saved.cast[0].reference_images] == ["r-png"]
+    assert saved.lore[0].reference_images == [] and saved.story.reference_images == []
+    assert saved.story.background_image is None
+
+    # A guard: built as the window builds it, the pictures are there to be
+    # drawn again.
+    whole = bundle_from_scenario(read_scenario(file))
+    assert set(LEFT_OUT[:4]) <= set(whole.pending_files) and whole.notices == []
+    assert whole.story.background_image == "images/background.bmp"

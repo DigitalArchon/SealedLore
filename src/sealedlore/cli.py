@@ -400,9 +400,13 @@ def cmd_scenario_import(args: argparse.Namespace) -> int:
     except ScenarioError as exc:
         print(exc, file=sys.stderr)
         return 1
-    bundle = bundle_from_scenario(scenario)
+    # Without any picture whose hidden data can't be removed here: the
+    # window draws such a one again (a GIF, a BMP), which takes its Qt.
+    bundle = bundle_from_scenario(scenario, only_clean=True)
     save_new_story(bundle, root=root)
     print(f"Created story {bundle.story.title!r}\n  id: {bundle.story.id}")
+    for notice in bundle.notices:
+        print(f"  {notice}")
     print("  run `sealedlore chat <id>` and /begin <name> to start from the opening")
     return 0
 
@@ -448,7 +452,8 @@ def cmd_export(args: argparse.Namespace) -> int:
 def cmd_import(args: argparse.Namespace) -> int:
     root: Path | None = args.data_dir
     try:
-        bundle = import_archive(args.file, root=root)
+        # As `scenario import`: no picture comes in that can't be cleaned here.
+        bundle = import_archive(args.file, root=root, only_clean=True)
     except ArchiveError as exc:
         print(exc, file=sys.stderr)
         return 1
