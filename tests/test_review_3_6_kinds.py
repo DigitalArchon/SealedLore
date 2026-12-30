@@ -919,3 +919,30 @@ def test_one_story_nested_too_deep_doesnt_stop_a_cards_delete_question(tmp_path:
     )
     assert stories_linking({"card-1"}, tmp_path) == ["Good"]
     assert stories_with_prompt_edits(tmp_path) == []
+
+
+# --- a duration that is no whole number, on the other video services -------------------------
+
+
+@pytest.mark.parametrize("api", ["openrouter", "openai"])
+def test_a_duration_that_is_no_whole_number_goes_as_it_is_listed_there_too(api: str):
+    """A fixer made WaveSpeed's duration safe and saw the same in the request
+    for OpenRouter and any OpenAI-compatible video service: a duration listed
+    as "5.0", chosen, raised as the request was built, and nothing was sent."""
+    from sealedlore.providers.videos import (
+        FrameInputs,
+        VideoModelInfo,
+        VideoParam,
+        build_video_payload,
+    )
+
+    options = (("5", "5 seconds"), ("5.0", "5.0 seconds"), ("\u00b2", "\u00b2"))
+    duration = VideoParam("duration", "Duration", "select", options, default="5")
+    model = VideoModelInfo(id="odd-video", name="Odd", api=api, params=(duration,))
+
+    def sent(chosen: str):  # noqa: ANN202
+        return build_video_payload(model, "p", model.clean({"duration": chosen}), FrameInputs())
+
+    assert sent("5.0")["duration"] == "5.0"
+    assert sent("\u00b2")["duration"] == "\u00b2"
+    assert sent("5")["duration"] == 5 and type(sent("5")["duration"]) is int

@@ -592,7 +592,9 @@ def build_video_payload(
     if info.api in ("openrouter", "openai"):
         payload = {"model": info.id, "prompt": prompt}
         for key, value in settings.items():
-            payload[key] = int(value) if key == "duration" else value
+            # A whole number of seconds as a number; anything else as listed
+            # (a duration listed as "5.0" raised as the request was built).
+            payload[key] = int(value) if key == "duration" and _whole(value) else value
         images = [
             {"type": "image_url", "image_url": {"url": url}, "frame_type": kind}
             for url, kind in ((frames.start, "first_frame"), (frames.end, "last_frame"))
