@@ -272,10 +272,20 @@ class EndpointsProvider(ChatProvider):
         """A second provider for a call made alongside one of this one's:
         each endpoint's client is that client's own sibling, made when first
         used, so an endpoint never used opens nothing. Built once; a cancel
-        here reaches it. Its own sibling is a third line, each client the
-        sibling of the second's (`base.side_by_side`)."""
+        here reaches it, and one that stands as it is made holds for it too
+        (a Stop pressed just before the reads after a passage first asked
+        for their lines stopped the first read alone). Its own sibling is a
+        third line, each client the sibling of the second's
+        (`base.side_by_side`)."""
         if self._sibling is None:
-            self._sibling = EndpointsProvider(self.config, make=self._make_sibling)
+            made = EndpointsProvider(self.config, make=self._make_sibling)
+            with self._lock:
+                # Under the lock `cancel` sets its flag under: it either sees
+                # the sibling there, or was seen here.
+                self._sibling = made
+                cancelled = self._cancelled
+            if cancelled:
+                made.cancel()
         self._sibling.route_watch = self._route_watch
         self._sibling.reasoning_watch = self._reasoning_watch
         self._sibling.tee_watch = self._tee_watch
@@ -284,7 +294,8 @@ class EndpointsProvider(ChatProvider):
 
     def detached(self) -> EndpointsProvider:
         """An independent provider for background work: each endpoint's
-        client is a detached copy of this one's, made when first used. The
+        client is a detached copy of this one's, made when first used. No
+        Stop of a turn reaches it, one standing as it is made included. The
         caller closes it."""
         detached = EndpointsProvider(self.config, make=self._make_detached)
         detached.route_watch = self._route_watch

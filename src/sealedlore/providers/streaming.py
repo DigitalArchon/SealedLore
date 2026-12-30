@@ -309,9 +309,20 @@ class StreamingHttpProvider(ChatProvider):
         of this one's (the reads after a passage). Each provider tracks one
         request's socket, so a concurrent call needs its own; a third call
         goes on the sibling's own sibling (`base.side_by_side`). `cancel` and
-        `close` reach every one down the line. Built once."""
+        `close` reach every one down the line. Built once, and stopped from
+        the start when a cancel stands here: `cancel` reaches the siblings
+        there are, and one made a moment after a Stop went out all the same
+        (the reads after a passage, the first time a client was used: the
+        first was stopped, the second and third sent and paid for)."""
         if self._sibling is None:
-            self._sibling = self._twin()
+            made = self._twin()
+            with self._lock:
+                # Under the lock `cancel` sets its flag under: it either sees
+                # the sibling there, or was seen here.
+                self._sibling = made
+                cancelled = self._cancelled
+            if cancelled:
+                made.cancel()
         self._sibling.route_watch = self.route_watch
         self._sibling.reasoning_watch = self.reasoning_watch
         self._sibling.tee_watch = self.tee_watch
@@ -319,9 +330,10 @@ class StreamingHttpProvider(ChatProvider):
 
     def detached(self) -> StreamingHttpProvider:
         """An independent client for background work that outlives a turn
-        (archival, merges). Unlike `sibling`, a Stop doesn't reach it and it
-        is never shared, so it can't collide with the reads after the next
-        passage. The caller closes it."""
+        (archival, merges). Unlike `sibling`, a Stop doesn't reach it (nor
+        does one that stands as it is made: nothing would ever clear it) and
+        it is never shared, so it can't collide with the reads after the
+        next passage. The caller closes it."""
         detached = self._twin()
         detached.route_watch = self.route_watch
         detached.reasoning_watch = self.reasoning_watch

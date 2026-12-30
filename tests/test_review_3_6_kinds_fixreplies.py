@@ -36,16 +36,19 @@ from sealedlore.engine.portraits import fallback_prompt, parse_portrait_prompts
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.engine.video_price import pictures_worth, quote_video, seedance_tokens
+from sealedlore.messages import ContentPart, PromptMessage
 from sealedlore.models.character import Character
-from sealedlore.models.config import Config
+from sealedlore.models.config import Config, ProviderConfig
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.supporting import CharacterSuggestion
 from sealedlore.providers import images as picture_replies
 from sealedlore.providers import streaming
-from sealedlore.providers.base import ProviderError
+from sealedlore.providers.base import ChatRequest, ProviderError, StreamCancelled, side_by_side
 from sealedlore.providers.chutes_e2ee import listed_models
+from sealedlore.providers.endpoints import EndpointsProvider
 from sealedlore.providers.images import ImageModelInfo, build_image_payload, parse_image_models
 from sealedlore.providers.mock import MockChatProvider
+from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from sealedlore.providers.streaming import read_lines
 from sealedlore.providers.tee_price import Carried
 from sealedlore.providers.tinfoil_direct import listing_entries
@@ -1204,3 +1207,87 @@ def test_a_profiles_field_that_isnt_text_is_not_shown_as_python_writes_it():
     }
     with pytest.raises(ValueError, match="held no profile"):
         parse_card_fill(json.dumps({"description": [{"text": "A smuggler."}]}))
+
+
+# --- a Stop before a provider's other lines exist -------------------------------------------
+
+ANSWER = (
+    b'data: {"id":"x","choices":[{"delta":{"content":"{}"},"finish_reason":"stop"}]}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+class _Line(OpenAICompatibleProvider):
+    """A client whose requests, and its siblings', are answered here and counted."""
+
+    arrived: list[str]
+
+    def __init__(self, config: ProviderConfig, arrived: list[str] | None = None) -> None:
+        self.arrived = [] if arrived is None else arrived
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            self.arrived.append(request.url.path)
+            return httpx.Response(200, content=ANSWER)
+
+        super().__init__(config, client=httpx.Client(transport=httpx.MockTransport(answer)))
+
+    def _twin(self) -> _Line:
+        return _Line(self.config, self.arrived)
+
+
+def _asked(line) -> str:
+    message = PromptMessage(role="user", parts=(ContentPart(text="hello"),))
+    try:
+        text, _completed = line.complete(ChatRequest(model="m", messages=[message]))
+    except StreamCancelled:
+        return "stopped"
+    return f"answered {text}"
+
+
+def _endpoint() -> ProviderConfig:
+    return ProviderConfig(name="local", base_url="https://chat.example/v1", api_key="k", model="m")
+
+
+def test_a_stop_before_a_clients_other_lines_exist_reaches_them():
+    """The reads after a passage go out side by side on a client and its
+    siblings, made the first time they are asked for. A Stop pressed just
+    before stopped the first read only: the second and third were sent and
+    paid for, and the job waited for them with nothing left to stop them."""
+    first = _Line(_endpoint())
+    first.cancel()  # Stop, on the window's thread
+    lines = side_by_side(first, 3)  # the job's thread, a moment later
+    assert len(lines) == 3
+    assert [_asked(line) for line in lines] == ["stopped"] * 3
+    assert first.arrived == []
+    # The next job begins with every line clear, as it always did.
+    first.reset_cancel()
+    assert [_asked(line) for line in lines] == ["answered {}"] * 3
+    assert len(first.arrived) == 3
+    # And a Stop with the lines there reaches each, as before.
+    first.cancel()
+    assert [_asked(line) for line in lines] == ["stopped"] * 3
+    first.reset_cancel()
+    # A client for work in the background is nobody's to stop: a Stop of the
+    # turn, standing as it is made, doesn't stop it.
+    first.cancel()
+    assert _asked(first.detached()) == "answered {}"
+
+
+def test_a_stop_before_the_other_lines_of_all_the_endpoints_exist_reaches_them():
+    """The same through the provider the app plays on, which hands each
+    request to its endpoint's client."""
+    arrived: list[str] = []
+    config = Config(providers=[_endpoint()], active_provider_name="local")
+    provider = EndpointsProvider(config, make=lambda settings: _Line(settings, arrived))
+    provider.cancel()
+    lines = side_by_side(provider, 3)
+    assert len(lines) == 3
+    assert [_asked(line) for line in lines] == ["stopped"] * 3
+    assert arrived == []
+    provider.reset_cancel()
+    assert [_asked(line) for line in lines] == ["answered {}"] * 3
+    assert len(arrived) == 3
+    provider.cancel()
+    assert [_asked(line) for line in lines] == ["stopped"] * 3
+    assert _asked(provider.detached()) == "answered {}"
+    assert len(arrived) == 4
