@@ -20,7 +20,7 @@ from sealedlore.engine.archival import chapter_number, turns_in
 from sealedlore.engine.authoring import current_value, describe, format_value
 from sealedlore.engine.dice import DIFFICULTY_ORDER, chance_for, chip_text, tier_for
 from sealedlore.engine.drafting import StoryDraft
-from sealedlore.engine.export import markdown_user_name, render_markdown
+from sealedlore.engine.export import CHAT_USER_NAME, markdown_user_name, render_markdown
 from sealedlore.engine.prompt import TurnRequest, as_shown
 from sealedlore.engine.prompt_edits import texts_in_force
 from sealedlore.engine.reasoning import config_params, config_reasoning
@@ -65,7 +65,8 @@ from sealedlore.providers.local_embeddings import make_embeddings
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.storage import folder_lock, keychain
 from sealedlore.storage.archive import ArchiveError, import_archive, write_archive
-from sealedlore.storage.atomic import is_the_disks, save_problem
+from sealedlore.storage.atomic import is_the_disks, read_json, save_problem
+from sealedlore.storage.formats import NewerStory
 from sealedlore.storage.images import all_image_files, reference_files
 from sealedlore.storage.paths import (
     config_file,
@@ -524,6 +525,17 @@ def cmd_check_telemetry(args: argparse.Namespace) -> int:
     return 0
 
 
+def _title_as_saved(folder: Path) -> str:
+    """The title in a story folder's story.json, read as it is: for a story
+    this version doesn't open."""
+    try:
+        saved = read_json(folder / "story.json", remember=False)
+    except (OSError, ValueError):
+        saved = None
+    title = saved.get("title") if isinstance(saved, dict) else None
+    return title.strip() if isinstance(title, str) and title.strip() else "(no title)"
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     root: Path | None = args.data_dir
     directory = stories_dir(root)
@@ -533,7 +545,16 @@ def cmd_list(args: argparse.Namespace) -> int:
     for entry in sorted(directory.iterdir()):
         try:
             bundle = load_story_bundle(entry.name, root=root)
+        except NewerStory as exc:
+            # Listed, with why `chat` won't open it: left out, it looked lost.
+            print(
+                f"{entry.name}  {_title_as_saved(entry)}  (saved by a newer SealedLore, story "
+                f"format {exc.found}: open it in that version)"
+            )
+            continue
         except (FileNotFoundError, ValueError):
+            # Not a story, one that can't be read, or a Visual Story, which
+            # is played in its own app and never listed here.
             continue
         story = bundle.story
         what = f"{'chat, ' if story.chat else ''}{len(bundle.nodes)} messages"
@@ -594,12 +615,18 @@ class Repl:
     def speaker_label(self) -> str:
         if self.speaker_id == NARRATOR_SPEAKER_ID:
             return "Narrator"
+        if self.speaker_id == CHAT_USER_ID:
+            return CHAT_USER_NAME
         if self.speaker_id == DIRECTOR_SPEAKER_ID:
             return "Director"
         character = next((c for c in self.session.cast if c.id == self.speaker_id), None)
         return character.name if character else "Unknown"
 
     def prompt_label(self) -> str:
+        if self.session.story.chat:
+            # A chat's messages are its user's: nobody is held, and it has no
+            # outcome mode (it read "[Unknown · contested]").
+            return f"[{self.speaker_label()}] "
         held = ""
         if self.controlled_id:
             character = next((c for c in self.session.cast if c.id == self.controlled_id), None)
@@ -1239,6 +1266,27 @@ def run_command(args: argparse.Namespace) -> int:
             lock.release()
 
 
+def not_a_folder(home: Path) -> str | None:
+    """Why `home` can't be the data folder, when it or something on the way
+    to it is a file: said once, for every command (`new` ended in a
+    FileExistsError traceback, and `list` said there were no stories yet).
+    A folder that isn't there yet is made by whichever command first saves."""
+    for place in (home, *home.parents):
+        try:
+            if place.is_dir():
+                return None
+            there = place.exists() or place.is_symlink()
+        except OSError:
+            return None  # can't be looked at: the command says what the disk does
+        if there:
+            where = "" if place == home else f", so {home} can't be made"
+            return (
+                f"{place} is a file, not a folder{where}. SealedLore keeps its stories and "
+                "settings in a folder: give --data-dir one (it is made if it isn't there yet)."
+            )
+    return None
+
+
 def print_what_can_be_shown() -> None:
     """A character the terminal can't show is printed as "?", never raised.
     Where output isn't UTF-8 (piped or redirected on Windows, a Latin-1
@@ -1380,6 +1428,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"{args.story_id!r} is not a story's id", file=sys.stderr)
         return 1
     home = args.data_dir or data_home()
+    if (problem := not_a_folder(home)) is not None:
+        print(problem, file=sys.stderr)
+        return 1
     hidden = hidden_by_store_python(home)
     if hidden is not None:
         print(

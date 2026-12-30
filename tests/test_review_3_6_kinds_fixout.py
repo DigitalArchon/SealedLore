@@ -409,3 +409,79 @@ def test_a_utf8_terminal_is_written_to_as_before(tmp_path: Path, monkeypatch):
     assert cli.main(["--data-dir", str(tmp_path), "list"]) == 0
     sys.stdout.flush()
     assert raw.getvalue().decode("utf-8") == f"{story.id}  West → the river  (0 messages)\n"
+
+
+# --- smaller things the terminal said, or didn't -----------------------------------------------
+
+
+def test_list_says_a_story_was_saved_by_a_newer_sealedlore(tmp_path: Path, capsys):
+    """`sealedlore list` left such a story out without a word, where `chat`
+    on it says why it isn't opened."""
+    story = Story(title="From the future", style=new_story_style())
+    save_new_story(StoryBundle(story=story), root=tmp_path)
+    file = tmp_path / "stories" / story.id / "story.json"
+    saved = json.loads(file.read_text(encoding="utf-8"))
+    file.write_text(json.dumps({**saved, "format_version": 99}), encoding="utf-8")
+    plain = Story(title="Of today", style=new_story_style())
+    save_new_story(StoryBundle(story=plain), root=tmp_path)
+
+    assert cli.main(["--data-dir", str(tmp_path), "list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"{plain.id}  Of today  (0 messages)" in lines
+    newer = next(line for line in lines if line.startswith(story.id))
+    assert "From the future" in newer and "saved by a newer SealedLore" in newer
+    assert "format 99" in newer
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["new", "A story"],
+        ["list"],
+        ["configure", "--api-key", "k"],
+        ["chat", "--mock", "some-story"],
+        ["generate", "--mock", "a premise"],
+        ["import", "a.json"],
+        ["export", "some-story", "out.json"],
+        ["scenario", "import", "a.json"],
+        ["scenario", "export", "some-story", "out.json"],
+        ["duplicate", "some-story"],
+        ["delete", "some-story", "--yes"],
+    ],
+)
+def test_a_data_folder_that_is_a_file_is_refused_in_a_sentence(
+    tmp_path: Path, capsys, command: list[str]
+):
+    """`sealedlore --data-dir <a file> new X` ended in a FileExistsError
+    traceback, and `list` said there were no stories yet."""
+    file = tmp_path / "notes.txt"
+    file.write_text("mine", encoding="utf-8")
+    for given in (file, file / "under" / "it"):
+        assert cli.main(["--data-dir", str(given), *command]) == 1, given
+        said = capsys.readouterr()
+        assert f"{file} is a file, not a folder" in said.err, said
+        assert "Traceback" not in said.err and said.out == ""
+    assert file.read_text(encoding="utf-8") == "mine"
+    # A guard: a folder that isn't there yet is made, as before.
+    fresh = tmp_path / "not" / "yet"
+    assert cli.main(["--data-dir", str(fresh), "list"]) == 0
+
+
+def test_a_chat_s_prompt_in_the_terminal_says_whose_turn_it_is(tmp_path: Path, monkeypatch):
+    """It read "[Unknown · contested]": a chat has a user, not a speaker the
+    cast has to answer for, and no outcome mode."""
+    prompts: list[str] = []
+
+    def answer(prompt: str = "") -> str:
+        prompts.append(prompt)
+        raise EOFError
+
+    monkeypatch.setattr(builtins, "input", answer)
+    chat = Story(title="A chat", mode="chat")
+    save_new_story(StoryBundle(story=chat), root=tmp_path)
+    assert cli.main(["--data-dir", str(tmp_path), "chat", "--mock", chat.id]) == 0
+    story = Story(title="A story", style=new_story_style())
+    save_new_story(StoryBundle(story=story), root=tmp_path)
+    assert cli.main(["--data-dir", str(tmp_path), "chat", "--mock", story.id]) == 0
+    mode = story.defaults.agency_mode
+    assert prompts == ["[You] ", f"[Narrator · {mode}] "]  # the second a guard
