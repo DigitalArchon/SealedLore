@@ -19,8 +19,11 @@ import sealedlore.gui.main_window as window_module
 import sealedlore.gui.window_private as window_private
 from sealedlore.gui.setup_dialog import STILL_WORKING, SetupDialog
 from sealedlore.gui.story_suggestions_dialog import STORY_BUSY, StorySuggestionsDialog
+from sealedlore.models.character import Character
+from sealedlore.models.image import ImageRef
+from sealedlore.models.story import Story
 from sealedlore.models.story_suggestion import StorySuggestion
-from sealedlore.storage.repository import load_story_bundle
+from sealedlore.storage.repository import StoryBundle, load_story_bundle
 from tests.conftest import hold_replies
 from tests.test_background_queue import _send, _window
 from tests.test_private_gui import MARKER, app, wait_for  # noqa: F401 - app is a fixture
@@ -467,3 +470,39 @@ def test_setup_saves_nothing_while_a_thread_still_has_the_story(app, scene, monk
     dialog._save()
     assert story.title == "Another title" and dialog.result() == SetupDialog.Accepted
     dialog.deleteLater()
+
+
+# --- what an import leaves out, nothing points at -------------------------------------------
+
+UNREADABLE_GIF = b"GIF89a" + bytes(40)  # a picture by its first bytes, and nothing Qt can draw
+
+
+def test_a_picture_an_import_leaves_out_is_named_by_nothing_and_said(app, scene):  # noqa: F811
+    """A picture nothing can clean of its hidden data is left out of an
+    imported scenario or backup. The card, the background and the record
+    that named it went on naming a file that wasn't there, and nothing was
+    said."""
+    story = Story(title="Imported", background_image="images/background.gif")
+    owner = Character(
+        name="Marcus Hale", reference_images=[ImageRef(id="r1", file="images/refs/marcus.gif")]
+    )
+    bundle = StoryBundle(story=story, cast=[owner])
+    bundle.pending_files = {
+        "images/refs/marcus.gif": UNREADABLE_GIF,
+        "images/background.gif": UNREADABLE_GIF,
+    }
+    said = scene._cleaned_of_hidden_data(bundle)
+    assert bundle.pending_files == {}
+    assert owner.reference_images == [] and story.background_image is None
+    assert said == ["2 pictures in it couldn't have their hidden data removed and were left out."]
+
+
+def test_a_video_list_that_cant_be_read_raises_nothing_as_a_poster_arrives(app, scene):  # noqa: F811
+    """A guard for a slot: with videos.json damaged, a video's first frame
+    arriving raised out of the window's handler."""
+
+    class Unreadable:
+        def videos(self):
+            raise ValueError("videos.json can't be read")
+
+    scene._on_frames(scene.session.story.id, Unreadable(), "v1", b"first", b"last", 2.0)

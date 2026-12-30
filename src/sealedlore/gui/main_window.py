@@ -259,6 +259,7 @@ from sealedlore.storage.scenario import (
     SCENARIO_SUFFIX,
     ScenarioError,
     bundle_from_scenario,
+    forget_pictures,
     fresh_playthrough,
     read_scenario,
     scenario_bytes,
@@ -1850,8 +1851,25 @@ class MainWindow(
         if not self._leave_for_new():
             return
         bundle = bundle_from_scenario(scenario)
-        bundle.pending_files = clean_incoming(bundle.pending_files)
+        said = self._cleaned_of_hidden_data(bundle)
+        if said:
+            # Before Setup opens over the status bar, where it would go unread.
+            self._inform_plain("Imported with changes to its pictures", " ".join(said))
         self._open_new_bundle(bundle, review=True)
+
+    def _cleaned_of_hidden_data(self, bundle: StoryBundle) -> list[str]:
+        """A bundle from outside with nothing hidden left in its pictures
+        (ref_images.clean_incoming), and nothing left pointing at a picture
+        that was left out: a card's picture, the background or a drawn
+        picture's record named a file that wasn't there. What was made
+        smaller or left out, in sentences for the author."""
+        said: list[str] = []
+        before = set(bundle.pending_files)
+        bundle.pending_files = clean_incoming(bundle.pending_files, said)
+        left = before - set(bundle.pending_files)
+        if left:
+            forget_pictures(bundle, left)
+        return said
 
     def _read_plot_file(self, path: Path) -> ParsedPlotFile | None:
         """Parse a plot file, and show what it had trouble with.
@@ -3496,7 +3514,7 @@ class MainWindow(
             return
         try:
             bundle, api_log = read_archive(path) if raw is None else read_archive(path, raw)
-            bundle.pending_files = clean_incoming(bundle.pending_files)
+            bundle.notices += self._cleaned_of_hidden_data(bundle)
             if bundle.story.chat and bundle.story.chat_keep == "memory":
                 # Exported from a chat kept in memory only: back into memory,
                 # with nothing written, or saved as an ordinary chat.
@@ -4693,6 +4711,14 @@ class MainWindow(
     def _warn_plain(self, title: str, message: str) -> None:
         box = QMessageBox(
             QMessageBox.Warning, title, message, QMessageBox.Ok, self._dialog_parent()
+        )
+        box.setTextFormat(Qt.PlainText)
+        box.exec()
+
+    def _inform_plain(self, title: str, message: str) -> None:
+        """Something to know, not gone wrong; as plain text, like `_warn_plain`."""
+        box = QMessageBox(
+            QMessageBox.Information, title, message, QMessageBox.Ok, self._dialog_parent()
         )
         box.setTextFormat(Qt.PlainText)
         box.exec()

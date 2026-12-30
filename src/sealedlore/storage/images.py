@@ -369,14 +369,16 @@ def clean_story_images(story_id: str, root: Path | None = None) -> list[str]:
             continue
         if is_video_file(path.relative_to(directory).as_posix()):
             continue  # stripped as they arrive (engine.videos)
-        data = path.read_bytes()
         try:
+            data = path.read_bytes()
             clean = strip_metadata(data)
-        except MetadataError:
+            if clean != data:
+                write_bytes_atomic(path, clean)
+        except (MetadataError, OSError):
+            # One the disk won't give, or won't take back, is one that
+            # couldn't be cleaned: raised from here, it kept the whole story
+            # shut, since this runs as a story from before the cleaning opens.
             failed.append(path.relative_to(directory).as_posix())
-            continue
-        if clean != data:
-            write_bytes_atomic(path, clean)
     return failed
 
 

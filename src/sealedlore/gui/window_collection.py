@@ -255,6 +255,9 @@ class CollectionWindow:
             if self._collection_problem:
                 self._collection.save = lambda: False  # never over a folder unread
             else:
+                if bundle.notices:
+                    # What reading them had to put right (storage/collection.py).
+                    self.statusBar().showMessage(" ".join(bundle.notices), 20000)
                 self._settle_collection_files()
                 self._forget_unused_pictures()
         return self._collection

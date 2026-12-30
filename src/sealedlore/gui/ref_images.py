@@ -307,13 +307,14 @@ def clean_incoming(files: dict[str, bytes], said: list[str] | None = None) -> di
     A picture of more pixels than `PIXELS_MOST`, by its header alone, is made
     smaller to fit that (re-encoded, which carries nothing hidden over), and
     one past `PIXELS_READ_MOST` is left out. `said`: a sentence for each of
-    the two is added to it, for the import to tell the author."""
+    the two, and for pictures left out for their hidden data, is added to it,
+    for the import to tell the author."""
     from sealedlore.storage.image_meta import raster_kind
     from sealedlore.storage.images import RECORD_FILES
     from sealedlore.storage.video_meta import is_mp4
 
     cleaned: dict[str, bytes] = {}
-    smaller = too_large = 0
+    smaller = too_large = unclean = 0
     for relative, data in files.items():
         cleaned[relative] = data
         if relative in RECORD_FILES or is_mp4(data):
@@ -337,10 +338,18 @@ def clean_incoming(files: dict[str, bytes], said: list[str] | None = None) -> di
         if image.isNull():
             if raster_kind(data) is not None:
                 del cleaned[relative]
+                unclean += 1
             continue
         cleaned[relative] = _encoded_clean(image)
     if said is not None:
         most = PIXELS_MOST // 1_000_000
+        if unclean:
+            one = unclean == 1
+            said.append(
+                f"{'A picture' if one else f'{unclean} pictures'} in it couldn't have "
+                f"{'its' if one else 'their'} hidden data removed and "
+                f"{'was' if one else 'were'} left out."
+            )
         if smaller:
             one = smaller == 1
             said.append(

@@ -197,13 +197,14 @@ class TavernWindow:
                 imported.scenario, kept, user=options["player"], expressions=options["expressions"]
             )
         bundle = bundle_from_scenario(imported.scenario)
-        bundle.pending_files = clean_incoming(bundle.pending_files)
+        # With what became of its pictures (made smaller, or left out).
+        notes = [*imported.notes, *self._cleaned_of_hidden_data(bundle)]
         ready = f"{card.name} is ready to set up{lore_brought(len(imported.scenario.lore))}."
-        if imported.notes:
+        if notes:
             self._say_left_out(
                 "A new story from a card",
                 f"{ready} Not everything on the card came along:",
-                imported.notes,
+                notes,
             )
         elif imported.scenario.lore:
             self.statusBar().showMessage(ready, 12000)

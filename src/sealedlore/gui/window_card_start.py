@@ -108,6 +108,8 @@ class CardStartWindow:
         self._refresh_people()
         if shown:
             self.session.pictures.add_images(shown)
+            # Said now, should the list of pictures have had to be begun again.
+            self._say_begun_again(self.session.pictures)
             self._load_images()
             self.reload_transcript()
         setup.first = first.text

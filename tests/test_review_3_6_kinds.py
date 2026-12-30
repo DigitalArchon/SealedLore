@@ -22,7 +22,7 @@ from sealedlore.models.scene import SceneState
 from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.tee import TeeClient
 from sealedlore.storage import atomic, collection
-from sealedlore.storage.images import add_generated_images
+from sealedlore.storage.images import add_generated_images, clean_story_images
 from sealedlore.storage.paths import COLLECTION_ID, collection_dir
 from sealedlore.storage.repository import load_story_bundle, save_story_bundle
 from sealedlore.storage.tavern_cards import CardError, read_card
@@ -441,3 +441,25 @@ def test_an_attestation_the_author_stopped_leaves_what_stood():
     client.stopped = None
     assert client.signers == stood and stood
     assert checked(client) == "verified"
+
+
+# --- a story from before pictures were cleaned, with one the disk won't give ---------------
+
+
+def test_one_picture_that_cant_be_read_doesnt_keep_an_old_story_shut(tmp_path: Path, monkeypatch):
+    """Pictures of a story saved before they were cleaned are cleaned once as
+    it opens. One file the disk refused raised out of that, and the story
+    could not be opened at all."""
+    session, _main, _held = build(tmp_path)
+    folder = tmp_path / "stories" / session.story.id / "images"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "locked.png").write_bytes(b"not read")
+    real = Path.read_bytes
+
+    def refused(path: Path) -> bytes:
+        if path.name == "locked.png":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    assert clean_story_images(session.story.id, tmp_path) == ["images/locked.png"]

@@ -388,7 +388,10 @@ class VideosWindow:
         grabber = self._grabbers.pop(video_id, None)
         if grabber is not None:
             grabber.deleteLater()
-        record = next((v for v in store.videos() if v.id == video_id), None)
+        try:
+            record = next((v for v in store.videos() if v.id == video_id), None)
+        except (OSError, ValueError):
+            return  # the list of videos can't be read: no poster, and nothing raised in a slot
         if record is None or not first:
             return
         poster, end = f"{VIDEOS_DIR}/{video_id}-first.jpg", f"{VIDEOS_DIR}/{video_id}-last.jpg"
