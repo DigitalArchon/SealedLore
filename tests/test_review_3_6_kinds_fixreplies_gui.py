@@ -99,9 +99,11 @@ def test_the_video_dialog_opens_whatever_a_number_settings_default_is(
     steps = VideoParam("steps", "Steps", "number", default=0.5, minimum=0.0, maximum=1.0)
     model = VideoModelInfo(id="odd-video", name="Odd", api="nanogpt", params=(DURATION, cfg, steps))
     dialog = _video_dialog(window, model)
-    # Not set, as a setting with no default: the model's own goes.
-    assert "cfg" not in dialog.settings()
-    assert dialog.settings()["steps"] == 0.5
+    # Not set, as a setting with no default: the model's own goes. In what
+    # is sent, not only in what the boxes say: the request starts from the
+    # listing's defaults, and carried this one all the same.
+    assert "cfg" not in dialog.settings() and "cfg" not in dialog.sent_settings()
+    assert dialog.settings()["steps"] == 0.5 and dialog.sent_settings()["steps"] == 0.5
     dialog.deleteLater()
 
 

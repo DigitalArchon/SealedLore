@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
@@ -109,11 +110,14 @@ class VideoParam:
         if self.kind == "switch":
             return isinstance(value, bool)
         if self.kind == "number":
-            if not isinstance(value, (int, float)) or isinstance(value, bool):
+            # A number that can be one (`_number`: not NaN, an infinity or
+            # 400 digits, which a setting with no limits allowed), between
+            # the limits as they are read, whatever a kept listing holds for
+            # them: text there raised here, as a value was chosen.
+            if isinstance(value, str) or _number(value) is None:
                 return False
-            low = self.minimum if self.minimum is not None else float("-inf")
-            high = self.maximum if self.maximum is not None else float("inf")
-            return low <= value <= high
+            low, high = _number(self.minimum), _number(self.maximum)
+            return (low is None or low <= value) and (high is None or value <= high)
         return isinstance(value, str)
 
 
@@ -141,7 +145,24 @@ class VideoModelInfo:
         return next((p for p in self.params if p.key == key), None)
 
     def defaults(self) -> dict[str, Any]:
-        return {p.key: p.default for p in self.params if p.default not in (None, "")}
+        """Each setting's listed default. A number setting's is the number
+        read from it (`_stated`), and there is none where no number can be
+        read or the setting's own lowest and highest don't allow it. The
+        dialog shows such a setting as not set ("—"), and what is sent
+        starts from these (`clean`): from a listing kept for the day, which
+        is read back as it was kept, a default of 400 digits or "five" was
+        shown as "—", priced and approved without it, and sent. The other
+        kinds' controls always hold a value, and that is what goes."""
+        values: dict[str, Any] = {}
+        for param in self.params:
+            default = param.default
+            if param.kind == "number":
+                default = _stated(default)
+                if default is None or not param.allows(default):
+                    continue
+            if default not in (None, ""):
+                values[param.key] = default
+        return values
 
     def clean(self, chosen: dict[str, Any]) -> dict[str, Any]:
         """The settings to send: the model's defaults under what was chosen,
@@ -212,10 +233,38 @@ def _options(raw: Any) -> tuple[tuple[str, str], ...]:
     return tuple(options)
 
 
+# A number a listing wrote as text: plain decimal, ASCII digits (to `float`
+# "²" isn't one but "१२" is, and so are "nan", "inf" and "1_000").
+_NUMERAL = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+# And as long, at most: no setting's number takes more.
+NUMERAL_CHARS = 40
+
+
 def _number(value: Any) -> float | None:
+    """A number a listing states for a setting (its default, its lowest, its
+    highest), or None. Written as a number, or as text ("7", "2.5"): the
+    dialog had always shown a default written so, and one listing's numbers
+    are another's strings. Never NaN, an infinity, or anything past 1e300
+    (400 digits, "1e999")."""
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) > NUMERAL_CHARS or not _NUMERAL.fullmatch(text):
+            return None
+        value = float(text)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if abs(value) < 1e300 else None  # nor an infinity, NaN or 400 digits
+
+
+def _stated(value: Any) -> int | float | None:
+    """`value` as the number to send for it: a number as it is (a whole one
+    stays whole), text as the number written in it, None where `_number`
+    reads none."""
+    number = _number(value)
+    if number is None or not isinstance(value, str):
+        return None if number is None else value
+    text = value.strip()
+    return int(text) if text.lstrip("+-").isdigit() else number
 
 
 def _nanogpt_param(key: str, spec: dict) -> VideoParam | None:
@@ -232,7 +281,8 @@ def _nanogpt_param(key: str, spec: dict) -> VideoParam | None:
     elif kind == "number" and _number(default) is None:
         # Read as its lowest and highest are: a default no number can be read
         # from (one of 400 digits kept the video dialog from opening) is not
-        # set, and the model's own goes.
+        # set, and the model's own goes. One that can be read is kept as the
+        # listing wrote it; `VideoModelInfo.defaults` gives its number.
         default = None
     return VideoParam(
         key=key,

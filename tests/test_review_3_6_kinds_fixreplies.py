@@ -945,9 +945,10 @@ def test_a_number_settings_default_that_is_no_number_is_not_set():
         "cfg": {"type": "number", "min": 0, "max": 1, "default": "BIG"},
         "steps": {"type": "integer", "min": 1, "max": 50, "default": 30},
         "strength": {"type": "number", "min": 0, "max": 1, "default": 0.5},
-        "shift": {"type": "number", "default": "3"},
+        "shift": {"type": "number", "default": "three"},
         "odd": {"type": "number", "default": [1]},
         "on": {"type": "number", "default": True},
+        "text": {"type": "number", "default": "3"},
     }
     item = {"id": "odd-video", "supported_parameters": {"parameters": params}, "pricing": {}}
     text = json.dumps({"data": [item]}).replace('"BIG"', "9" * 400)
@@ -955,16 +956,20 @@ def test_a_number_settings_default_that_is_no_number_is_not_set():
     defaults = {param.key: param.default for param in model.params}
     assert defaults["cfg"] is None and defaults["shift"] is None
     assert defaults["odd"] is None and defaults["on"] is None
-    # A number is kept as it is written: a whole one stays whole.
+    # A number is kept as it is written: a whole one stays whole. So is one
+    # written as text, which the dialog had always shown (it was dropped
+    # here at first, and the box said "—"): its number is what goes.
     assert defaults["steps"] == 30 and type(defaults["steps"]) is int
-    assert defaults["strength"] == 0.5
+    assert defaults["strength"] == 0.5 and defaults["text"] == "3"
     assert "cfg" not in model.defaults() and model.defaults()["steps"] == 30
+    assert model.defaults()["text"] == 3
     # WaveSpeed's settings (a JSON schema) the same.
-    for odd in (10**400, float("nan"), "7", [7], True):
+    for odd in (10**400, float("nan"), "seven", [7], True):
         assert _schema_param("cfg", {"type": "number", "default": odd}).default is None
         assert _schema_param("n", {"type": "integer", "default": odd}).default is None
     assert _schema_param("cfg", {"type": "number", "default": 7.5}).default == 7.5
     assert _schema_param("n", {"type": "integer", "default": 7}).default == 7
+    assert _schema_param("n", {"type": "integer", "default": "7"}).default == "7"
     assert VideoParam("cfg", "Cfg", "number", default=None).allows(0.5)
 
 

@@ -16,6 +16,14 @@ from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story_suggestion import StorySuggestion
 from sealedlore.providers.mock import MockChatProvider
+from sealedlore.providers.videos import (
+    FrameInputs,
+    VideoModelInfo,
+    VideoParam,
+    _schema_param,
+    build_video_payload,
+    parse_nanogpt_video_models,
+)
 from sealedlore.storage import atomic
 from sealedlore.storage.repository import StoryBundle
 from tests.test_session import make_config, turn
@@ -177,3 +185,183 @@ def test_lore_switched_off_and_held_back_too_is_still_named_to_no_model(tmp_path
     request = session.story_suggestion_request("Serrik put his shoulder to the door.")
     assert "Tithe" not in _sent(request) and "tithe" not in _sent(request)
     assert _listed(request) == ["- The north gate"]
+
+
+# --- a video model's number settings --------------------------------------------------------
+
+DURATION = VideoParam("duration", "Duration", "select", (("5", "5 seconds"),), default="5")
+NAN, INFINITY = float("nan"), float("inf")
+
+
+def _video(*params: VideoParam, api: str = "nanogpt") -> VideoModelInfo:
+    return VideoModelInfo(id="odd-video", name="Odd", api=api, params=(DURATION, *params))
+
+
+def _sent_with(model: VideoModelInfo, **chosen) -> dict:
+    """The request for what was chosen, less the model and the prompt."""
+    payload = build_video_payload(model, "p", model.clean(chosen), FrameInputs())
+    return {key: value for key, value in payload.items() if key not in ("model", "prompt")}
+
+
+@pytest.mark.parametrize(
+    "default",
+    [10**400, NAN, INFINITY, -INFINITY, "five", "nan", "1e999", [5], {"a": 1}, True, -0.5, 7, "7"],
+    ids=lambda default: repr(default)[:14],
+)
+def test_a_number_settings_default_it_doesnt_allow_is_never_sent(default):
+    """A number setting whose listed default is no number, or is outside the
+    setting's own lowest and highest, is shown as not set, and was sent all
+    the same: what is sent starts from every listed default, checked by
+    nothing, so the price and the approval were for a request without it."""
+    cfg = VideoParam("cfg", "Cfg", "number", default=default, minimum=0.0, maximum=1.0)
+    model = _video(cfg)
+    assert "cfg" not in model.defaults()
+    assert model.clean({"duration": "5"}) == {"duration": "5"}
+    assert _sent_with(model, duration="5") == {"duration": "5"}
+    # What the author then chooses is sent, as before.
+    assert _sent_with(model, cfg=0.25) == {"duration": "5", "cfg": 0.25}
+
+
+@pytest.mark.parametrize(
+    "default",
+    [10**400, NAN, INFINITY, "five", [5], True],
+    ids=lambda default: repr(default)[:14],
+)
+def test_a_default_that_is_no_number_is_not_sent_for_a_setting_with_no_limits_either(default):
+    """A setting that lists no lowest and highest allowed anything that
+    compares with a number: an infinity, a whole number of 400 digits."""
+    shift = VideoParam("shift", "Shift", "number", default=default)
+    assert not shift.allows(default)
+    assert _sent_with(_video(shift), duration="5") == {"duration": "5"}
+
+
+@pytest.mark.parametrize(
+    ("listed", "read"),
+    [
+        (0.5, 0.5),
+        (1, 1),
+        (0, 0),
+        ("0.5", 0.5),
+        ("1", 1),
+        (" 0.25 ", 0.25),
+        ("+1", 1),
+        ("1e-05", 1e-05),
+    ],
+    ids=lambda value: repr(value),
+)
+def test_a_number_settings_default_it_allows_goes_as_the_number_it_states(listed, read):
+    """A guard for a number; for one written as text, as a listing kept by
+    an earlier version may hold it, the number read from it goes, and a
+    whole one stays whole."""
+    cfg = VideoParam("cfg", "Cfg", "number", default=listed, minimum=0.0, maximum=1.0)
+    default = _video(cfg).defaults()["cfg"]
+    assert default == read and type(default) is type(read)
+    assert _sent_with(_video(cfg), duration="5") == {"duration": "5", "cfg": read}
+    # With no limits listed.
+    assert _video(VideoParam("cfg", "Cfg", "number", default=listed)).defaults()["cfg"] == read
+
+
+def test_limits_kept_as_text_are_read_as_the_dialog_reads_them():
+    """A kept listing's lowest and highest written as text: the dialog set
+    its box by them, and choosing a value there raised (a number compared
+    with text) as the request's settings were made."""
+    cfg = VideoParam("cfg", "Cfg", "number", default="0.5", minimum="0", maximum="1")
+    assert cfg.allows(0.5) and cfg.allows(1) and not cfg.allows(1.5) and not cfg.allows(-0.1)
+    assert _sent_with(_video(cfg), cfg=0.75) == {"duration": "5", "cfg": 0.75}
+    assert _sent_with(_video(cfg), cfg=7) == {"duration": "5", "cfg": 0.5}
+
+
+def test_the_other_settings_defaults_go_as_they_did():
+    """A guard: a choice's default and a switch's are what their controls
+    show, and are sent as listed."""
+    ratio = VideoParam("aspect_ratio", "Aspect ratio", "select", (("16:9", "16:9"),), "16:9")
+    sound = VideoParam("generate_audio", "Generate audio", "switch", default=True)
+    words = VideoParam("negative_prompt", "Negative prompt", "text", default="blurry")
+    seed = VideoParam("seed", "Seed", "number", minimum=0)
+    model = _video(ratio, sound, words, seed)
+    assert model.defaults() == {
+        "duration": "5",
+        "aspect_ratio": "16:9",
+        "generate_audio": True,
+        "negative_prompt": "blurry",
+    }
+    assert model.clean({"generate_audio": False, "seed": 7})["seed"] == 7
+
+
+def _nano_video(params: dict) -> VideoModelInfo:
+    item = {"id": "odd-video", "supported_parameters": {"parameters": params}, "pricing": {}}
+    (model,) = parse_nanogpt_video_models(atomic.outside_json(json.dumps({"data": [item]})))
+    return model
+
+
+def test_a_listing_that_writes_its_numbers_as_text_keeps_them():
+    """A number setting's default written as text ("7", "2.5") was dropped
+    as the listing was read, where the video dialog had shown it: the box
+    said "—" for a setting the listing gives a default."""
+    model = _nano_video(
+        {
+            "duration": {"type": "select", "options": ["5"], "default": "5"},
+            "cfg": {"type": "number", "min": 0, "max": 10, "default": "7"},
+            "shift": {"type": "number", "default": "2.5"},
+            "steps": {"type": "integer", "min": "1", "max": "50", "default": "30"},
+            "strength": {"type": "number", "min": 0, "max": 1, "default": 0.5},
+        }
+    )
+    assert model.defaults() == {
+        "duration": "5",
+        "cfg": 7,
+        "shift": 2.5,
+        "steps": 30,
+        "strength": 0.5,
+    }
+    assert [type(model.defaults()[key]) for key in ("cfg", "shift", "steps")] == [int, float, int]
+    # Its lowest and highest are read the same way.
+    steps = model.param("steps")
+    assert (steps.minimum, steps.maximum) == (1.0, 50.0)
+    assert steps.allows(50) and not steps.allows(51)
+    # WaveSpeed's settings (a JSON schema) the same.
+    assert _schema_param("cfg", {"type": "number", "default": "7"}).default == "7"
+    assert _schema_param("n", {"type": "integer", "default": " 7 "}).default == " 7 "
+    seconds = {"type": "integer", "minimum": "4", "maximum": "6", "default": "5"}
+    duration = _schema_param("duration", seconds)
+    assert [value for value, _ in duration.options] == ["4", "5", "6"] and duration.default == "5"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "nan",
+        "NaN",
+        "inf",
+        "-inf",
+        "Infinity",
+        "1e999",
+        "-1e999",
+        "9" * 400,
+        "0x10",
+        "1_000",
+        "\u0967\u0968",  # digits to float() and to str.isdigit, and not ASCII
+        "\u00b2",
+        "7 seconds",
+        "1,5",
+        "1.2.3",
+        "e5",
+        ".",
+        "+",
+        "",
+        "   ",
+        "0." + "0" * 60 + "1",
+    ],
+    ids=lambda text: repr(text)[:16],
+)
+def test_text_that_is_no_number_is_no_default(text):
+    """Only a plain decimal number of a few dozen characters is read from
+    text: never NaN, an infinity, or one too large to be a number."""
+    model = _nano_video({"cfg": {"type": "number", "min": text, "max": text, "default": text}})
+    cfg = model.param("cfg")
+    assert (cfg.default, cfg.minimum, cfg.maximum) == (None, None, None)
+    assert model.defaults() == {}
+    assert _schema_param("cfg", {"type": "number", "default": text}).default is None
+    # Nor from a listing kept from before, which is read back as it was kept.
+    kept = VideoParam("cfg", "Cfg", "number", default=text, minimum=text, maximum=text)
+    assert _video(kept).defaults() == {"duration": "5"} and kept.allows(0.5)
