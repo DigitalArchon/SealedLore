@@ -145,6 +145,26 @@ def test_a_dialog_made_with_no_window_in_front_still_holds_them_all_back(
     assert up == [(window, Qt.ApplicationModal)]
 
 
+def test_a_wait_never_stands_over_the_dialog_of_the_one_before_it(
+    app,  # noqa: F811
+    window,  # noqa: F811
+    monkeypatch,
+):
+    """Hidden, that one can still be said to be in front a moment before it is
+    deleted: this one's dialog went with it, and nothing ended the wait."""
+    window.show()
+    app.processEvents()
+    before = user_files.Waiting("The first", window)
+    gone = before._dialog()
+    monkeypatch.setattr(QApplication, "activeWindow", staticmethod(lambda: gone))
+    gone.hide()
+    waiting = user_files.Waiting("The second")
+    assert waiting._parent is window  # or what follows never ends
+    before.close()
+    assert waiting.run(lambda _cancel: time.sleep(0.3) or "done") == "done"
+    waiting.close()
+
+
 def _plot(folder: Path, count: int = 2) -> ParsedPlotFile:
     """A plot file's reading, a place with that many pictures beside it."""
     parsed = ParsedPlotFile(scenario=Scenario(title="The well"))

@@ -130,7 +130,12 @@ class Waiting:
         # the desktop's own file dialog has closed), over whichever stands:
         # with nothing under it the dialog held no window back, and a click
         # on the one behind began the same import again beside this one.
-        over = parent or QApplication.activeWindow()
+        front = QApplication.activeWindow()
+        if front is not None and not front.isVisible():
+            # The dialog of the wait before this one, hidden and about to go:
+            # this one's would go with it, and the wait never end.
+            front = None
+        over = parent or front
         self._modality = Qt.WindowModal if over is not None else Qt.ApplicationModal
         self._parent = over or _standing()
         self._words = words
