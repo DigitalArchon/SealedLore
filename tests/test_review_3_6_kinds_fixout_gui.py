@@ -8,7 +8,6 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -255,9 +254,12 @@ def test_the_phones_are_told_which_private_scene_is_open(app, tmp_path, sockets,
     assert (state["private"], state["scene"]) == ("memory", span.id)
     window.session.discard_private()
     window.reload_transcript()
-    wait_for(app, lambda: [data for name, data in events.events() if name == "state"])
-    told = [data for name, data in events.events() if name == "state"][-1]
-    assert (told["private"], told["scene"]) == (None, None)
+
+    def states() -> list[dict]:
+        return [data for name, data in events.events() if name == "state"]
+
+    wait_for(app, lambda: any(state["scene"] is None for state in states()))
+    assert (states()[-1]["private"], states()[-1]["scene"]) == (None, None)
     window.close()
 
 
@@ -290,13 +292,13 @@ def test_a_stranger_s_connection_is_owed_one_answer_at_a_time(server):
     server.api._static["/big.js"] = (PAGE, "application/javascript")
     client = never_reading(server)
     client.send(page_request() * 50)
-    most = 0
-    until = time.monotonic() + 1.0  # the server has its chance to answer them all
-    while time.monotonic() < until:
-        in_time(lambda: False, timeout=0.02)
-        most = max(most, unsent(server))
-    assert most > 0, "nothing was answered"
-    assert most <= len(PAGE) + 1024, f"{most / 1e6:.1f} MB held unsent for a stranger"
+    # Until the server has read them all and stopped answering: some of an
+    # answer is unsent, and the requests after it wait.
+    assert in_time(lambda: unsent(server) > 0 and any(c._waiting for c in server._connections)), (
+        "nothing was answered"
+    )
+    held = unsent(server)
+    assert held <= len(PAGE) + 1024, f"{held / 1e6:.1f} MB held unsent for a stranger"
 
     # A guard: read, every answer comes, in order.
     reader = Client(server)
