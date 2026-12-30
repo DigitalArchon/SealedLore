@@ -229,6 +229,11 @@ def _nanogpt_param(key: str, spec: dict) -> VideoParam | None:
     default = spec.get("default")
     if kind == "select" and default is not None:
         default = str(default)
+    elif kind == "number" and _number(default) is None:
+        # Read as its lowest and highest are: a default no number can be read
+        # from (one of 400 digits kept the video dialog from opening) is not
+        # set, and the model's own goes.
+        default = None
     return VideoParam(
         key=key,
         label=str(spec.get("label") or key.replace("_", " ").capitalize()),
@@ -398,7 +403,8 @@ def _schema_param(key: str, spec: dict) -> VideoParam | None:
             key,
             label,
             "number",
-            default=default,
+            # Not set where no number can be read from it (`_nanogpt_param`).
+            default=default if _number(default) is not None else None,
             description=description,
             minimum=low,
             maximum=high,

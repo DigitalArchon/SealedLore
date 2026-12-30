@@ -23,6 +23,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+from sealedlore.providers.base import stated_cost
 from sealedlore.providers.videos import VideoModelInfo
 
 # A picture from Seedream 5.0 Pro, the default image model, for the
@@ -39,12 +40,42 @@ class VideoQuote:
     basis: str
 
 
+# Why there is no price, when the listing has one the app can't make sense of.
+UNREAD = "its listing prices it in a way the app can't read"
+
+
 def _float(value: Any) -> float | None:
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _price(value: Any) -> float | None:
+    """An amount of money a listing states (a price, a rate), or None for
+    what can be none: below zero, or past what anything costs
+    (`stated_cost`). A listing may write it as a number or as text."""
+    number = _float(value)
+    return number if number is not None and stated_cost(number) is not None else None
+
+
+def _whole(text: Any) -> bool:
+    """Whether a listed value is a whole number `int` reads: ASCII digits (to
+    `str.isdigit` "²" is one too), and no more of them than a number has."""
+    text = str(text)
+    return text.isascii() and text.isdigit() and len(text) <= 12
+
+
+def held(quote: VideoQuote) -> VideoQuote:
+    """The quote, or none where what was worked out can't be a price: below
+    zero, not a number, or past anything a video costs (`stated_cost`). A
+    listing at $-0.50 a second was offered as "Generate video ($-2.50)". No
+    price is then shown, never that one: the author is asked to accept an
+    unknown price, as for any listing the app can't read."""
+    if quote.amount is None or stated_cost(quote.amount) is not None:
+        return quote
+    return VideoQuote(None, UNREAD)
 
 
 def _seconds(settings: dict[str, Any], pricing: dict) -> float | None:
@@ -83,11 +114,12 @@ def quote_video(
     start_frame: bool = False,
     references: int = 0,
 ) -> VideoQuote:
-    """The price of one video with these (cleaned) settings."""
+    """The price of one video with these (cleaned) settings, or no price
+    (`held`: never one below zero or past all sense)."""
     if info.api == "nanogpt":
-        return _nanogpt(info, settings, start_frame=start_frame)
+        return held(_nanogpt(info, settings, start_frame=start_frame))
     if info.api in ("openrouter", "openai"):
-        return _openrouter(info, settings, start_frame=start_frame)
+        return held(_openrouter(info, settings, start_frame=start_frame))
     if info.api == "wavespeed":
         return VideoQuote(None, "WaveSpeed prices each request itself")
     return VideoQuote(None, "this endpoint lists no prices")
@@ -103,7 +135,7 @@ def _nanogpt(info: VideoModelInfo, settings: dict[str, Any], *, start_frame: boo
 
     def by_res(table: Any) -> float | None:
         if isinstance(table, dict) and resolution is not None:
-            return _float(table.get(resolution))
+            return _price(table.get(resolution))
         return None
 
     if raw is not None:
@@ -121,7 +153,7 @@ def _nanogpt(info: VideoModelInfo, settings: dict[str, Any], *, start_frame: boo
         return _per_second(rate, seconds)
     per_duration = pricing.get("per_duration")
     if isinstance(per_duration, dict) and seconds is not None:
-        price = _float(per_duration.get(str(int(seconds))))
+        price = _price(per_duration.get(str(int(seconds))))
         if price is not None:
             multiplier = _float(pricing.get("audio_multiplier")) if audio else None
             if multiplier:
@@ -129,10 +161,10 @@ def _nanogpt(info: VideoModelInfo, settings: dict[str, Any], *, start_frame: boo
                 return VideoQuote(price * multiplier, basis)
             return VideoQuote(price, f"${price:g} a video of {seconds:g} s")
     if "high_resolution_per_second" not in pricing:
-        rate = _float(pricing.get("per_second"))
+        rate = _price(pricing.get("per_second"))
         if rate is not None and seconds is not None:
             return _per_second(rate, seconds)
-    price = _float(pricing.get("per_video"))
+    price = _price(pricing.get("per_video"))
     if price is not None:
         return VideoQuote(price, f"${price:g} a video")
     price = by_res(pricing.get("per_resolution"))
@@ -142,8 +174,8 @@ def _nanogpt(info: VideoModelInfo, settings: dict[str, Any], *, start_frame: boo
     if base is not None and seconds is not None:
         overrides = pricing.get("duration_overrides")
         override = overrides.get(str(int(seconds))) if isinstance(overrides, dict) else None
-        if isinstance(override, dict) and _float(override.get(resolution)) is not None:
-            base = _float(override.get(resolution))
+        if isinstance(override, dict) and _price(override.get(resolution)) is not None:
+            base = _price(override.get(resolution))
             return VideoQuote(base, f"${base:g} a video")
         multipliers = pricing.get("duration_multipliers")
         if isinstance(multipliers, dict):
@@ -154,19 +186,19 @@ def _nanogpt(info: VideoModelInfo, settings: dict[str, Any], *, start_frame: boo
         durations = sorted(
             int(v)
             for v, _ in (info.param("duration").options if info.param("duration") else ())
-            if str(v).isdigit()
+            if _whole(v)
         )
         if factor is not None and durations:
             # The shortest duration is the base; the longest costs `factor` times.
             scale = 1.0 if seconds <= durations[0] else factor
             return VideoQuote(base * scale, f"${base:g} × {scale:g} for {seconds:g} s")
-    price = _float(pricing.get("base_price"))
+    price = _price(pricing.get("base_price"))
     base_seconds = _float(pricing.get("base_duration"))
-    extra = _float(pricing.get("per_extra_second"))
+    extra = _price(pricing.get("per_extra_second"))
     if price is not None and base_seconds is not None and extra is not None and seconds is not None:
         total = price + max(0.0, seconds - base_seconds) * extra
         return VideoQuote(total, f"${price:g} for {base_seconds:g} s, ${extra:g} a second more")
-    return VideoQuote(None, "its listing prices it in a way the app can't read")
+    return VideoQuote(None, UNREAD)
 
 
 _SHORT_SIDE = {
@@ -182,20 +214,24 @@ _SHORT_SIDE = {
 
 
 def seedance_tokens(resolution: str, aspect_ratio: str, seconds: float) -> float | None:
-    """Seedance's own count: width × height × frames / 1024."""
+    """Seedance's own count: width × height × frames / 1024. None for a
+    resolution it has no size for, and for an aspect ratio that isn't two
+    finite numbers above zero (`float` reads "nan" and "inf", and a count
+    made of either stopped the video dialog from opening)."""
     short = _SHORT_SIDE.get(resolution.lower())
     try:
         w, h = (float(x) for x in aspect_ratio.split(":"))
     except ValueError:
         return None
-    if short is None or w <= 0 or h <= 0:
+    if short is None or not (math.isfinite(w) and math.isfinite(h)) or w <= 0 or h <= 0:
         return None
     width, height = (short * w / h, short) if w >= h else (short, short * h / w)
-    return width * height * SEEDANCE_FPS * seconds / 1024
+    tokens = width * height * SEEDANCE_FPS * seconds / 1024
+    return tokens if math.isfinite(tokens) else None
 
 
 def _openrouter(info: VideoModelInfo, settings: dict[str, Any], *, start_frame: bool) -> VideoQuote:
-    skus = {k: _float(v) for k, v in info.pricing.items()}
+    skus = {k: _price(v) for k, v in info.pricing.items()}
     skus = {k: v for k, v in skus.items() if v is not None}
     seconds = _float(settings.get("duration"))
     resolution = str(settings.get("resolution") or "").lower()
@@ -234,9 +270,10 @@ def _openrouter(info: VideoModelInfo, settings: dict[str, Any], *, start_frame: 
             return VideoQuote(
                 skus[key] * tokens, f"{tokens:,.0f} video tokens at ${skus[key] * 1e6:g} a million"
             )
-    return VideoQuote(None, "its listing prices it in a way the app can't read")
+    return VideoQuote(None, UNREAD)
 
 
 def pictures_worth(amount: float) -> int:
-    """About how many pictures the same money would draw."""
-    return max(1, round(amount / PICTURE_PRICE))
+    """About how many pictures the same money would draw: one at least, and
+    one for an amount that is none (`stated_cost`)."""
+    return max(1, round((stated_cost(amount) or 0.0) / PICTURE_PRICE))

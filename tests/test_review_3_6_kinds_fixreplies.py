@@ -24,6 +24,7 @@ from sealedlore.engine.plot_file import render_plot_markdown
 from sealedlore.engine.portraits import fallback_prompt, parse_portrait_prompts
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
+from sealedlore.engine.video_price import pictures_worth, quote_video, seedance_tokens
 from sealedlore.models.character import Character
 from sealedlore.models.config import Config
 from sealedlore.models.lore import LoreEntry
@@ -35,7 +36,15 @@ from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.streaming import read_lines
 from sealedlore.providers.tee_price import Carried
 from sealedlore.providers.tinfoil_direct import listing_entries
+from sealedlore.providers.videos import (
+    VideoModelInfo,
+    VideoParam,
+    _schema_param,
+    parse_nanogpt_video_models,
+    parse_openrouter_video_models,
+)
 from sealedlore.storage.archive import read_archive, write_archive
+from sealedlore.storage.atomic import outside_json
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, read_api_log
 from tests.test_anthropic import provider_with as anthropic_with
 from tests.test_portraits import reply as portraits
@@ -757,3 +766,168 @@ def test_listed_sizes_are_read_as_before():
     shapes = {key: (w, h) for key, w, h in _sizes_read(model, config)[10]}
     assert shapes[picture_shapes.PORTRAIT] == (2, 3)
     assert shapes[picture_shapes.PICTURE] == (85, 48)
+
+
+# --- a video model's listing ----------------------------------------------------------------
+
+
+def _nano_video(params=None, pricing=None) -> VideoModelInfo:
+    item = {
+        "id": "odd-video",
+        "name": "Odd",
+        "capabilities": {"text_to_video": True},
+        "supported_parameters": {
+            "parameters": params
+            or {
+                "duration": {"type": "select", "options": ["5", "10"], "default": "5"},
+                "resolution": {"type": "select", "options": ["480p"], "default": "480p"},
+            }
+        },
+        "pricing": pricing or {"per_second_by_resolution": {"480p": 0.18}},
+    }
+    (model,) = parse_nanogpt_video_models(outside_json(json.dumps({"data": [item]})))
+    return model
+
+
+def _router_video(**more) -> VideoModelInfo:
+    item = {
+        "id": "odd-video",
+        "name": "Odd",
+        "supported_durations": [5],
+        "supported_resolutions": ["720p"],
+        "supported_aspect_ratios": ["16:9"],
+        "pricing_skus": {"video_tokens": "0.000002"},
+        **more,
+    }
+    (model,) = parse_openrouter_video_models(outside_json(json.dumps({"data": [item]})))
+    return model
+
+
+def _quoted(model: VideoModelInfo, **chosen):
+    return quote_video(model, model.clean(chosen))
+
+
+@pytest.mark.parametrize(
+    "pricing",
+    [
+        {"per_second": -0.5, "default_duration": 5},
+        {"per_second": 0.5, "default_duration": -5},
+        {"per_second": 0.5, "default_duration": 1e300},
+        {"per_video": 1e300},
+        {"per_video": -3},
+        {"per_video": 2_000_000},
+        {"per_second_by_resolution": {"480p": -0.18}},
+        {"per_duration": {"5": 1.0}, "audio_multiplier": -2.0},
+        {"per_duration": {"5": -1.0}},
+        {"per_resolution": {"480p": -1}},
+        {"base_prices_by_resolution": {"480p": 1.0}, "duration_multipliers": {"5": -4}},
+        {"base_prices_by_resolution": {"480p": 1.0}, "duration_multiplier": 1e300},
+        {"base_price": 1.0, "base_duration": 5, "per_extra_second": -9e9},
+        {"base_price": -1.0, "base_duration": 5, "per_extra_second": 0.1},
+    ],
+    ids=lambda pricing: json.dumps(pricing)[:44],
+)
+def test_a_video_is_never_priced_below_zero_or_past_all_sense(pricing):
+    """A video model listed at $-0.50 a second was offered as "Generate
+    video ($-2.50)", and one at 1e300 a video made a button of 322
+    characters: a price that can be none is no price, and the dialog asks
+    for an unknown one to be accepted."""
+    params = {
+        "duration": {"type": "select", "options": ["5", "10"], "default": "5"},
+        "resolution": {"type": "select", "options": ["480p"], "default": "480p"},
+        "generate_audio": {"type": "boolean", "default": True},
+    }
+    model = _nano_video(params=params, pricing=pricing)
+    for chosen in ({}, {"duration": "10"}):
+        quote = _quoted(model, **chosen)
+        assert quote.amount is None or 0 <= quote.amount <= 1_000_000, quote
+        if quote.amount is None:
+            assert quote.basis and "$-" not in quote.basis
+
+
+@pytest.mark.parametrize(
+    "ratio", ["nan:1", "inf:1", "1:inf", "0:1", "-16:9", "1e300:1", "16:9:1", "wide", ":", "²:1"]
+)
+def test_an_aspect_ratio_that_is_none_gives_no_price(ratio):
+    """Priced by tokens, a video's size is worked out from its aspect ratio:
+    listed as nan:1 or inf:1, the video dialog couldn't be opened."""
+    if ratio != "1e300:1":  # (two numbers, and a count of tokens no price comes of)
+        assert seedance_tokens("720p", ratio, 5) is None
+    model = _router_video(supported_aspect_ratios=[ratio])
+    quote = _quoted(model)
+    assert quote.amount is None and "can't read" in quote.basis
+    # (The words are the ones a price the app can't read always had.)
+
+
+def test_a_video_priced_in_a_way_that_is_read_costs_what_it_did():
+    """A guard: the prices checked live are worked out as before."""
+    model = _nano_video()
+    assert _quoted(model).amount == pytest.approx(0.90)
+    assert _quoted(model).basis == "$0.18 a second × 5 s"
+    assert _quoted(model, duration="10").amount == pytest.approx(1.80)
+    assert _quoted(_nano_video(pricing={"per_video": 0.35})).amount == 0.35
+    audio = {"per_duration": {"5": 1.0}, "audio_multiplier": 2.0}
+    params = {
+        "duration": {"type": "select", "options": ["5"], "default": "5"},
+        "generate_audio": {"type": "boolean", "default": True},
+    }
+    assert _quoted(_nano_video(params=params, pricing=audio)).amount == 2.0
+    extra = {"base_price": 1.0, "base_duration": 5, "per_extra_second": 0.1}
+    assert _quoted(_nano_video(pricing=extra), duration="10").amount == pytest.approx(1.5)
+    tokens = seedance_tokens("720p", "16:9", 5)
+    assert tokens == pytest.approx(1280 * 720 * 24 * 5 / 1024)
+    quote = _quoted(_router_video())
+    assert quote.amount == pytest.approx(0.000002 * tokens) and "video tokens" in quote.basis
+    assert _quoted(_router_video(pricing_skus={"duration_seconds": "0.1"})).amount == 0.5
+    assert _quoted(_router_video(pricing_skus={"duration_seconds": "-0.1"})).amount is None
+    assert [pictures_worth(n) for n in (0.01, 0.9, 9.0)] == [1, 10, 100]
+
+
+@pytest.mark.parametrize("odd", [float("nan"), float("inf"), -float("inf"), -4.0, 1e300, 10**400])
+def test_what_a_video_is_worth_in_pictures_is_always_a_number(odd):
+    """A guard: whatever amount reaches the comparison the dialog makes."""
+    assert pictures_worth(odd) >= 1
+
+
+def test_a_duration_that_is_no_number_is_no_duration():
+    """A guard beside the sizes: a duration listed as "²" is a digit to
+    `isdigit` and not to `int`."""
+    params = {
+        "duration": {"type": "select", "options": ["²", "5", "9" * 5000], "default": "5"},
+        "resolution": {"type": "select", "options": ["480p"], "default": "480p"},
+    }
+    pricing = {"base_prices_by_resolution": {"480p": 1.0}, "duration_multiplier": 2}
+    model = _nano_video(params=params, pricing=pricing)
+    assert _quoted(model).amount == 1.0
+
+
+def test_a_number_settings_default_that_is_no_number_is_not_set():
+    """A number setting whose default has 400 digits was kept as it came,
+    and the video dialog couldn't be opened for that model until another was
+    chosen or the day-old listing was fetched again."""
+    params = {
+        "duration": {"type": "select", "options": ["5"], "default": "5"},
+        "cfg": {"type": "number", "min": 0, "max": 1, "default": "BIG"},
+        "steps": {"type": "integer", "min": 1, "max": 50, "default": 30},
+        "strength": {"type": "number", "min": 0, "max": 1, "default": 0.5},
+        "shift": {"type": "number", "default": "3"},
+        "odd": {"type": "number", "default": [1]},
+        "on": {"type": "number", "default": True},
+    }
+    item = {"id": "odd-video", "supported_parameters": {"parameters": params}, "pricing": {}}
+    text = json.dumps({"data": [item]}).replace('"BIG"', "9" * 400)
+    (model,) = parse_nanogpt_video_models(outside_json(text))
+    defaults = {param.key: param.default for param in model.params}
+    assert defaults["cfg"] is None and defaults["shift"] is None
+    assert defaults["odd"] is None and defaults["on"] is None
+    # A number is kept as it is written: a whole one stays whole.
+    assert defaults["steps"] == 30 and type(defaults["steps"]) is int
+    assert defaults["strength"] == 0.5
+    assert "cfg" not in model.defaults() and model.defaults()["steps"] == 30
+    # WaveSpeed's settings (a JSON schema) the same.
+    for odd in (10**400, float("nan"), "7", [7], True):
+        assert _schema_param("cfg", {"type": "number", "default": odd}).default is None
+        assert _schema_param("n", {"type": "integer", "default": odd}).default is None
+    assert _schema_param("cfg", {"type": "number", "default": 7.5}).default == 7.5
+    assert _schema_param("n", {"type": "integer", "default": 7}).default == 7
+    assert VideoParam("cfg", "Cfg", "number", default=None).allows(0.5)

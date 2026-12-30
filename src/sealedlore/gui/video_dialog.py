@@ -21,6 +21,7 @@ sent, whatever happens after. So the dialog:
 from __future__ import annotations
 
 import html
+import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -49,7 +50,7 @@ from PySide6.QtWidgets import (
 
 from sealedlore.engine.picture_styles import DEFAULT_LABEL, picture_words, style_label
 from sealedlore.engine.session import StorySession
-from sealedlore.engine.video_price import VideoQuote, pictures_worth, quote_video
+from sealedlore.engine.video_price import VideoQuote, held, pictures_worth, quote_video
 from sealedlore.engine.videos import VideoRequest
 from sealedlore.gui import file_dialogs
 from sealedlore.gui.cast_board import Thumbs
@@ -86,6 +87,17 @@ ADD_FROM_DISK = "Add a picture from disk…"
 def _quote_key(model_id: str, settings: dict[str, Any]) -> str:
     """A quote's settings, as one string: the model and every setting sent."""
     return repr((model_id, sorted(settings.items())))
+
+
+def _number(value: Any) -> float | None:
+    """A number as a control can hold it, or None: what a number setting's
+    default, lowest and highest are read through, whatever the day's listing
+    kept for them (not a number at all, NaN, an infinity, 400 digits)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and abs(number) < 1e300 else None
 
 
 def _not_below(spin: QDoubleSpinBox, value: float, lowest: float) -> None:
@@ -402,9 +414,9 @@ class VideoDialog(QDialog):
             # lowest value the model takes, so the lowest itself can be chosen
             # and is sent. It was the lowest: 0 chosen for a setting from 0 to
             # 1 showed "—", and the default was sent instead.
-            lowest = param.minimum
+            lowest, highest = _number(param.minimum), _number(param.maximum)
             unset = lowest - spin.singleStep() if lowest is not None else -1
-            spin.setRange(unset, param.maximum if param.maximum is not None else 2_147_483_647)
+            spin.setRange(unset, highest if highest is not None else 2_147_483_647)
             spin.setSpecialValueText("—")
             spin.setValue(unset)
             if lowest is not None:
@@ -428,10 +440,13 @@ class VideoDialog(QDialog):
             elif isinstance(control, QCheckBox):
                 control.setChecked(bool(value))
             elif isinstance(control, QDoubleSpinBox):
-                try:
-                    control.setValue(float(value))
-                except (TypeError, ValueError):
-                    pass
+                # One no number can be read from stays not set ("—"): a
+                # default of 400 digits raised here and the dialog never
+                # opened, and one that wasn't a number was shown as the
+                # highest value the setting takes.
+                number = _number(value)
+                if number is not None:
+                    control.setValue(number)
             elif isinstance(control, QLineEdit):
                 control.setText(str(value))
             control.blockSignals(False)
@@ -579,7 +594,7 @@ class VideoDialog(QDialog):
         if info.api == "wavespeed":
             known = self._remote_quotes.get(_quote_key(info.id, settings))
             if known is not None:
-                return VideoQuote(*known)
+                return held(VideoQuote(*known))
             if self.catalog is not None:
                 # Asked now, or once the ask under way is answered.
                 self.catalog.price(info.id, settings)
