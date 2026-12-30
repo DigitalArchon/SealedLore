@@ -31,6 +31,13 @@ MAX_KEPT_BYTES = 32 * 1024 * 1024
 # changed in some other way, or priced by a rate not listed here, comes near it.
 SEARCH_SECONDS = 3
 _LOOK_AT_THE_CLOCK = 2048
+# A usage is read with the rest of its line, and what follows a lone one is hashed again
+# for each price tried, neither of which anything could end partway. An honest usage ends
+# its line, and a lone one the reply: with more than this after one, or more of them than
+# this in all, no price is looked for. (SealedLore's limits, Dec 29 2026: 32 MB of usages
+# on one line was hours of copying.)
+AFTER_USAGE_MOST_BYTES = 64 * 1024
+USAGES_MOST_BYTES = 16 * 1024 * 1024
 
 # RedPill's rates for the models nano-gpt offers of it (its public list, Dec 26 2026):
 # what is sent, what is answered, and what is sent and cached - None where it lists none,
@@ -83,6 +90,19 @@ def _count(value):
     return value if type(value) is int and 0 <= value <= 10 ** 8 else None
 
 
+def _too_much(data):
+    """Whether what is to be read, or hashed over and over, would take past the time there
+    is for it (AFTER_USAGE_MOST_BYTES), however the reply was written."""
+    first, usages, read = None, 0, 0
+    for match in _USAGE.finditer(data):
+        end = data.find(b"\n", match.end())
+        rest = (len(data) if end < 0 else end) - match.start()
+        first, usages, read = first if usages else match.start(), usages + 1, read + rest
+        if rest > AFTER_USAGE_MOST_BYTES or read > USAGES_MOST_BYTES:
+            return True
+    return usages == 1 and len(data) - first > AFTER_USAGE_MOST_BYTES
+
+
 def _places(data):
     """Where a price goes in each `usage` of the reply, and the tokens it is for:
     [(offset, sent, answered, cached)]. None where one cannot be read or has a price."""
@@ -124,11 +144,12 @@ def _price(place, rates):
     return (sent - cached) * in_ + cached * (in_ if kept is None else kept) + answered * out
 
 
-def restored(carried, signed, clock=time.monotonic):
-    """The price which, put back in the reply `carried` (a Carried), makes its hash the
-    one `signed` (hexadecimal), as the gateway writes it - or MORE or UNTOLD."""
-    data = carried.data
-    if data is None:
+def restored(carried, signed, clock=time.monotonic, stop=None):
+    """The price which, put back in the reply `carried` (a Carried, or None where its bytes
+    were not kept), makes its hash the one `signed` (hexadecimal), as the gateway writes it
+    - or MORE or UNTOLD. `stop`, a threading.Event, ends the search once it is set."""
+    data = carried.data if carried is not None else None
+    if data is None or _too_much(data):
         return UNTOLD
     places = _places(data)
     if not places:
@@ -138,21 +159,25 @@ def restored(carried, signed, clock=time.monotonic):
     except ValueError:
         return MORE
     until = clock() + SEARCH_SECONDS
+
+    def over():
+        return clock() > until or (stop is not None and stop.is_set())
+
     listed = [rates for rates in (carried.rates, *LISTED) if rates]
     # The dearer of the two for what was cached is where a model lists no other.
     listed += [(in_, out, None) for in_, out, kept in listed if kept is not None]
     if len(places) > 1:
-        return _in_each(data, places, listed, wanted, until, clock)
-    return _in_one(data, places[0], listed, wanted, until, clock)
+        return _in_each(data, places, listed, wanted, over)
+    return _in_one(data, places[0], listed, wanted, over)
 
 
-def _in_each(data, places, listed, wanted, until, clock):
+def _in_each(data, places, listed, wanted, over):
     """A reply with its `usage` so far in every piece has a price in every one: only the
     listed rates are tried, since each try hashes the whole reply."""
     offsets = [0, *(place[0] for place in places), len(data)]
     parts = [data[a:b] for a, b in zip(offsets, offsets[1:])]
     for rates in dict.fromkeys(listed):
-        if clock() > until:
+        if over():
             break
         digest = hashlib.sha256(parts[0])
         for place, part in zip(places, parts[1:]):
@@ -162,7 +187,7 @@ def _in_each(data, places, listed, wanted, until, clock):
     return UNTOLD
 
 
-def _in_one(data, place, listed, wanted, until, clock):
+def _in_one(data, place, listed, wanted, over):
     """A reply with one `usage`, at its end: what is before the price is hashed once, and
     each price tried is a few bytes more, a million of them in about a second."""
     offset, sent, answered, cached = place
@@ -189,6 +214,6 @@ def _in_one(data, place, listed, wanted, until, clock):
         digest.update(text.encode() + after)
         if digest.digest() == wanted:
             return text
-        if not tried % _LOOK_AT_THE_CLOCK and clock() > until:
+        if not tried % _LOOK_AT_THE_CLOCK and over():
             return UNTOLD
     return MORE

@@ -1277,7 +1277,8 @@ def test_a_receipt_lookup_waits_on_its_status_not_its_words(monkeypatch):
 def test_a_reply_whose_bytes_cant_be_compared_is_signed_not_verified():
     client = receipt_client()
     assert client.check_reply("req_9", sent_at=SENT, body_hash=streamed()) == "verified"
-    assert client.check_reply("req_9", sent_at=SENT) == "signed", "no bytes to compare"
+    with pytest.raises(ProviderError, match="weren't kept"):  # no bytes to compare
+        client.check_reply("req_9", sent_at=SENT)
     rebuilt = receipt_client(model="TEE/gemma-4-31b-it")
     assert rebuilt.check_reply("req_9", sent_at=SENT, body_hash=streamed(b"rebuilt")) == "signed"
     assert receipt_client(upstream="failed").check_reply(

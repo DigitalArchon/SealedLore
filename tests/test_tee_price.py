@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 from sealedlore.models.config import ModelPrice, ProviderConfig
-from sealedlore.providers import tee, tee_price
+from sealedlore.providers import tee_price
 from sealedlore.providers.base import ChatRequest, ProviderError, StreamCompleted
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from tests.test_tee import SENT, STREAM, receipt_client
@@ -210,7 +210,7 @@ class NothingElse(unittest.TestCase):
             b'{"usage":{"prompt_tokens":true,"completion_tokens":1}}',
             b'{"usage":{}}',
             b'{"usage":{"a":"\xff"}}',
-            b'{"usage":' + b'{"a":' * 100_000,
+            b'{"usage":' + b'{"a":' * 10_000,
         ):
             self.assertEqual(restored(signed, broken), tee_price.MORE, broken[:50])
 
@@ -348,17 +348,17 @@ def test_a_line_full_of_usages_is_not_read_over_and_over(monkeypatch):
     of copying, on the thread the reply came on, past any Stop."""
     one = b'"usage":{"prompt_tokens":1,"completion_tokens":1},'
     data = b"data: {" + one * 20_000 + b'"a":1}\n\n'
-    monkeypatch.setattr(tee_price, "restored", lambda *_a, **_k: pytest.fail("looked for"))
-    assert tee._price_put_back(carried(data), "0" * 64) == tee_price.UNTOLD
+    monkeypatch.setattr(tee_price, "_places", lambda *_a, **_k: pytest.fail("looked for"))
+    assert tee_price.restored(carried(data), "0" * 64) == tee_price.UNTOLD
 
 
 def test_a_usage_with_much_after_it_has_no_prices_tried(monkeypatch):
     """All of it is hashed again for each: with 30 MB after it, looking at the
     clock every 2,048 prices was an hour between looks."""
     _signed, came = at_its_end()
-    monkeypatch.setattr(tee_price, "restored", lambda *_a, **_k: pytest.fail("looked for"))
-    after = b": " + b"x" * tee.AFTER_USAGE_MOST_BYTES + b"\n\n"
-    assert tee._price_put_back(carried(came + after), "0" * 64) == tee_price.UNTOLD
+    monkeypatch.setattr(tee_price, "_places", lambda *_a, **_k: pytest.fail("looked for"))
+    after = b": " + b"x" * tee_price.AFTER_USAGE_MOST_BYTES + b"\n\n"
+    assert tee_price.restored(carried(came + after), "0" * 64) == tee_price.UNTOLD
 
 
 def test_stop_ends_the_search_for_a_price(monkeypatch):
@@ -368,11 +368,11 @@ def test_stop_ends_the_search_for_a_price(monkeypatch):
     timer = threading.Timer(0.2, stop.set)
     timer.start()
     began = time.monotonic()
-    assert tee._price_put_back(carried(came), "0" * 64, stop) == tee_price.UNTOLD
+    assert tee_price.restored(carried(came), "0" * 64, stop=stop) == tee_price.UNTOLD
     assert stop.is_set() and time.monotonic() - began < 10
     # Pressed before it began, it is still over at its first look at the clock.
     began = time.monotonic()
-    assert tee._price_put_back(carried(came), "0" * 64, stop) == tee_price.UNTOLD
+    assert tee_price.restored(carried(came), "0" * 64, stop=stop) == tee_price.UNTOLD
     assert time.monotonic() - began < 10
 
 
