@@ -4,17 +4,23 @@ but where it says it is a guard."""
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 
+import httpx
 import pytest
 
+from sealedlore.call_log import CALLS
 from sealedlore.engine import jsonreply
+from sealedlore.engine.images import ImageRequest, run_image_request
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.session import StorySession
 from sealedlore.engine.tokens import TokenEstimator, fallback_counter
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.story_suggestion import StorySuggestion
+from sealedlore.providers import images as picture_replies
+from sealedlore.providers.images import build_image_payload
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.videos import (
     FrameInputs,
@@ -25,7 +31,9 @@ from sealedlore.providers.videos import (
     parse_nanogpt_video_models,
 )
 from sealedlore.storage import atomic
-from sealedlore.storage.repository import StoryBundle
+from sealedlore.storage.repository import StoryBundle, read_api_log
+from tests.test_images import PNG, image_client
+from tests.test_images import saved as saved_story  # noqa: F401
 from tests.test_session import make_config, turn
 
 # --- a reply of millions of empty lists -----------------------------------------------------
@@ -365,3 +373,83 @@ def test_text_that_is_no_number_is_no_default(text):
     # Nor from a listing kept from before, which is read back as it was kept.
     kept = VideoParam("cfg", "Cfg", "number", default=text, minimum=text, maximum=text)
     assert _video(kept).defaults() == {"duration": "5"} and kept.allows(0.5)
+
+
+# --- more pictures than were asked for ------------------------------------------------------
+
+
+def _pictures(count: int, cost: float | None = 0.09) -> httpx.Response:
+    one = {"b64_json": base64.b64encode(PNG).decode()}
+    body: dict = {"created": 1, "data": [one] * count}
+    if cost is not None:
+        body["cost"] = cost
+    return httpx.Response(200, json=body)
+
+
+@pytest.mark.parametrize(("asked", "came"), [(1, 4), (1, 2), (2, 3), (4, 20), (1, 32)])
+def test_every_picture_a_reply_brings_is_kept_whatever_number_was_asked_for(asked, came):
+    """A model that answers a request for one picture with a set of four
+    charges for four. Only as many as were asked for were kept and the rest
+    dropped, counted in the API log alone: paid for whole, one shown, and
+    nothing said to the author."""
+    client = image_client(lambda request: _pictures(came))
+    reply = client.generate(build_image_payload("m", "A lantern.", "1k", asked, []))
+    assert len(reply.images) == came and set(reply.images) == {PNG}
+    assert reply.cost == 0.09 and not reply.problem
+    assert reply.left_out == 0 and picture_replies.LEFT_OUT not in reply.raw
+
+
+def test_a_set_of_four_for_a_request_for_one_is_in_the_story_whole(
+    tmp_path,
+    saved_story,  # noqa: F811
+):
+    """All four are the story's, and what the reply charged is shared among
+    the four of them."""
+    request = ImageRequest(
+        story_id=saved_story.story.id,
+        model="hidream",
+        prompt="A lantern.",
+        size="1024x1024",
+        n=1,
+        references=(),
+        anchor_node_id="a1",
+    )
+    records = run_image_request(image_client(lambda r: _pictures(4, 0.36)), request, tmp_path)
+    assert len(records) == 4 and len({record.file for record in records}) == 4
+    assert [record.cost for record in records] == [pytest.approx(0.09)] * 4
+    answered = read_api_log(saved_story.story.id, root=tmp_path)[-1]
+    assert answered["kind"] == "image_response" and len(answered["files"]) == 4
+    assert answered["usage"]["cost"] == 0.36 and picture_replies.LEFT_OUT not in answered["usage"]
+
+
+@pytest.mark.parametrize(("asked", "came"), [(1, 33), (4, 40), (4, 5000)])
+def test_past_the_most_any_model_makes_the_rest_are_left_out_and_the_reply_says_so(asked, came):
+    """Only past a number no model makes at once (32) is anything left out,
+    whatever was asked for, and then the reply itself says how many, for the
+    window to tell the author; the call's line under View → AI calls this
+    session says it too."""
+    most = picture_replies.PICTURES_MOST
+    answers = iter([_pictures(came), _pictures(2)])
+    client = image_client(lambda request: next(answers))
+    reply = client.generate(build_image_payload("m", "A lantern.", "1k", asked, []))
+    assert len(reply.images) == most == 32 and reply.cost == 0.09 and not reply.problem
+    assert reply.left_out == came - most == reply.raw[picture_replies.LEFT_OUT]
+    assert client.left_out == came - most
+    call = CALLS.calls()[-1]
+    assert call.status == "done" and call.detail == f"32 pictures, {came - most:,} more left out"
+    # A reply that leaves nothing out says nothing, and the next call on the
+    # same line starts from none.
+    assert client.generate(build_image_payload("m", "p", "1k", 2, [])).left_out == 0
+    assert client.left_out == 0 and CALLS.calls()[-1].detail == "2 pictures"
+
+
+def test_what_is_left_out_is_only_counted_never_decoded():
+    """A guard: past the limit a picture's base64 isn't decoded to be
+    dropped, and what holds no picture isn't counted as one."""
+    one = {"b64_json": base64.b64encode(PNG).decode()}
+    odd = [{"b64_json": "!" * 9}, {"url": "http://plain.example/a.png"}, {"note": "x"}, 7, None]
+    body = {"cost": 0.5, "data": [one] * 32 + odd + [{"url": "https://pictures.example/b.png"}]}
+    client = image_client(lambda request: httpx.Response(200, json=body))
+    reply = client.generate(build_image_payload("m", "p", "1k", 1, []))
+    # The broken base64 and the https link past the limit would be pictures.
+    assert len(reply.images) == 32 and reply.left_out == 2

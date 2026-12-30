@@ -1141,21 +1141,24 @@ def _pictures(count: int, cost: float | None = 0.09) -> httpx.Response:
     return httpx.Response(200, json=body)
 
 
-@pytest.mark.parametrize(("asked", "came"), [(1, 5), (2, 3), (4, 5000)])
-def test_no_more_pictures_are_kept_than_were_asked_for(asked, came):
-    """Every picture in a reply was kept, whatever number was asked for: an
-    endpoint that answered one request with thousands had them all put in
-    the story."""
+@pytest.mark.parametrize(("asked", "came"), [(1, 33), (2, 500), (4, 5000)])
+def test_no_more_pictures_are_kept_than_any_model_makes_at_once(asked, came):
+    """Every picture in a reply was kept, however many it held: an endpoint
+    that answered one request with thousands had them all put in the story.
+    (Held at first to the number asked for, which dropped without a word
+    what a model that answers one request with a set of four had charged
+    for: the limit is the number no model makes, whatever was asked.)"""
+    most = picture_replies.PICTURES_MOST
     client = image_client(lambda request: _pictures(came))
     reply = client.generate(build_image_payload("m", "A lantern.", "1k", asked, []))
-    assert len(reply.images) == asked and reply.images[0] == PNG
+    assert len(reply.images) == most and reply.images[0] == PNG
     assert reply.cost == 0.09 and not reply.problem
-    assert reply.raw[picture_replies.LEFT_OUT] == came - asked
-    # As many as were asked for, or fewer, are taken as they come.
-    for fewer in (asked, 1):
-        client = image_client(lambda request, fewer=fewer: _pictures(fewer))
+    assert reply.raw[picture_replies.LEFT_OUT] == came - most == reply.left_out
+    # Up to that many are taken as they come: those asked for, fewer, more.
+    for count in (asked, 1, asked + 3, most):
+        client = image_client(lambda request, count=count: _pictures(count))
         reply = client.generate(build_image_payload("m", "A lantern.", "1k", asked, []))
-        assert len(reply.images) == fewer and picture_replies.LEFT_OUT not in reply.raw
+        assert len(reply.images) == count and picture_replies.LEFT_OUT not in reply.raw
 
 
 def test_links_to_more_pictures_than_any_model_makes_are_not_all_fetched():

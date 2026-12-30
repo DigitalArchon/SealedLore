@@ -50,7 +50,7 @@ from sealedlore.models.character import Character
 from sealedlore.models.image import GeneratedImage, ImageRef
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.node import Usage
-from sealedlore.providers.images import IMAGE_TIMEOUT_SECONDS
+from sealedlore.providers.images import IMAGE_TIMEOUT_SECONDS, PICTURES_MOST, ImageClient
 from sealedlore.storage.image_meta import picture_kind
 from sealedlore.storage.paths import COLLECTION_ID
 from sealedlore.storage.picture_store import PictureStore, file_name
@@ -74,6 +74,10 @@ class ImagesWindow:
         # Pictures and videos whose filing failed for no reason of the disk's,
         # which has been printed (`_file_later`).
         self._filing_printed: set[str] = set()
+        # The line each picture job under way draws on, by the job's id: it
+        # knows how many pictures its reply held past those kept
+        # (`ImageClient.left_out`), which is said when they land.
+        self._picture_clients: dict[str, ImageClient] = {}
         # The transcript's pictures, faces and video posters as shown, kept
         # across its rebuilds; emptied as a story closes.
         self.shown_pictures = PictureCache()
@@ -749,13 +753,23 @@ class ImagesWindow:
         return True
 
     def _on_image_jobs_changed(self) -> None:
+        # Whoever started a job, while it is under way (`_picture_clients`).
+        for job in self.image_jobs.pending():
+            self._picture_clients.setdefault(job.id, job.client)
         self._count_drawing()
         self._ask_to_fetch()
 
     def _on_image_finished(
-        self, job_id: str, story_id: str, records: list, store: PictureStore
+        self,
+        job_id: str,
+        story_id: str,
+        records: list,
+        store: PictureStore,
+        left_out: int | None = None,
     ) -> None:
         key = f"picture {job_id}"
+        if left_out is None:  # not when its filing is tried again
+            left_out = self._left_out_by(job_id)
         try:
             store.add_images(records)
         except Exception as exc:  # noqa: BLE001 - paid for: kept whatever it was
@@ -765,14 +779,33 @@ class ImagesWindow:
             # Only the disk's own refusals were kept so; anything else left
             # this slot with the picture in no list, and nothing said.
             self._file_later(
-                key, store, lambda: self._on_image_finished(job_id, story_id, records, store), exc
+                key,
+                store,
+                lambda: self._on_image_finished(job_id, story_id, records, store, left_out),
+                exc,
             )
             return
         self._written(key)
         try:
             self._show_landed(story_id, records)
+            if left_out:
+                # After "Picture ready.", and for longer: the reply was paid
+                # for whole, and this was written in the API log alone.
+                count = len(records)
+                self.statusBar().showMessage(
+                    f"{count} picture{' is' if count == 1 else 's are'} kept. The image "
+                    f"service's reply held {left_out:,} more, which were left out: "
+                    f"{PICTURES_MOST} at most are taken from one reply.",
+                    30000,
+                )
         finally:
             self._say_begun_again(store)
+
+    def _left_out_by(self, job_id: str) -> int:
+        """How many pictures the job's reply held past those kept, read from
+        the line that drew them as it is let go of."""
+        client = self._picture_clients.pop(job_id, None)
+        return getattr(client, "left_out", 0) or 0
 
     def _file_later(self, key: str, store: PictureStore, file, exc: Exception) -> None:
         """What files a picture or a video that is paid for (`file`) ended in
@@ -830,6 +863,7 @@ class ImagesWindow:
         it all the same: its line of the log, which the store holds while the
         disk has no room, is written once there is, whatever becomes of the
         failed picture in the story. The story's cost had missed it."""
+        self._picture_clients.pop(job_id, None)
         key = f"picture {job_id}"
         try:
             store.write_held()

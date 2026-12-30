@@ -77,8 +77,10 @@ STATUS_SECONDS = 60.0
 
 # The most pictures of one reply that are fetched and kept, whatever it holds:
 # more than any model makes at once (twenty, of those listed), where a reply
-# of thousands of links was a fetch for each. And how a reply's log entry
-# says that some were left out.
+# of thousands of links was a fetch for each. Up to it every picture a reply
+# brings is kept, whatever number was asked for: what is paid for is kept.
+# And how a reply's log entry says that some were left out (the reply says it
+# too, `ImageReply.left_out`, for the window to tell the author).
 PICTURES_MOST = 32
 LEFT_OUT = "pictures_left_out"
 
@@ -149,6 +151,9 @@ class ImageReply:
     missing: int = 0
     problem: str = ""
     uncollected: Uncollected | None = None
+    # Pictures the reply brought past `PICTURES_MOST`: neither fetched nor
+    # kept, and nothing asks for them again.
+    left_out: int = 0
 
 
 def parse_image_models(body: Any) -> list[ImageModelInfo]:
@@ -379,6 +384,10 @@ class ImageClient:
             sealed_api=sealed_api,
         )
         self._wake = self.http._wake
+        # How many pictures the last reply brought that were left out
+        # (`ImageReply.left_out`): a client draws for one job, and the window
+        # reads it here once the job's pictures are on record.
+        self.left_out = 0
 
     @property
     def endpoint(self) -> str:
@@ -434,6 +443,7 @@ class ImageClient:
             address=self.base_url,
             protection=plain_protection(self.base_url),
         )
+        self.left_out = 0
         try:
             reply = ask()
         except StreamCancelled:
@@ -442,12 +452,16 @@ class ImageClient:
         except Exception as exc:
             CALLS.finish(call, "failed", detail=str(exc).splitlines()[0] if str(exc) else "")
             raise
+        self.left_out = reply.left_out
         count = len(reply.images)
         stopped = reply.problem and self.http.cancelled
+        came = f"{count} picture{'s' if count != 1 else ''}"
+        if reply.left_out:
+            came += f", {reply.left_out:,} more left out"
         CALLS.finish(
             call,
             "stopped" if stopped else "failed" if reply.problem else "done",
-            detail=reply.problem or f"{count} picture{'s' if count != 1 else ''}",
+            detail=reply.problem or came,
             cost=reply.cost,
         )
         return reply
@@ -467,23 +481,24 @@ class ImageClient:
         if cost is None and isinstance(usage, dict):
             cost = stated_cost(usage.get("cost"))
         raw = {key: value for key, value in body.items() if key != "data"}
-        # Never more pictures than were asked for: an endpoint that answered
-        # with more had every one of them kept in the story, and counted.
-        asked = stated_count(payload.get("n")) or 1
+        # Every picture the reply brings, whatever number was asked for: a
+        # model that answers a request for one with a set of four charges
+        # for four, and held to the number asked for the author was shown
+        # one, with nothing said. Past PICTURES_MOST they are only counted,
+        # never decoded: an endpoint that answered with thousands had every
+        # one of them kept in the story.
         came: list[bytes | str] = []
         over = 0
         for item in stated_list(body.get("data")):
             if not isinstance(item, dict):
                 continue
-            if len(came) >= asked:
-                over += 1
+            if len(came) >= PICTURES_MOST:
+                over += _holds_picture(item)
             elif found := _picture_or_link(item):
                 came.append(found)
-        if over:
-            raw[LEFT_OUT] = over
         if not came and cost is None:
             raise ProviderError("the image reply held no pictures", body=response.text[:2000])
-        return self._gathered(came, raw, cost)
+        return self._gathered(came, raw, cost, over)
 
     def _own_server(self, payload: dict[str, Any]) -> ImageReply:
         """ComfyUI or AUTOMATIC1111 / Forge: nothing charged on this computer
@@ -556,17 +571,18 @@ class ImageClient:
             self.http.wait(AGAIN_SECONDS)
 
     def _gathered(
-        self, came: Sequence[bytes | str], raw: dict[str, Any], cost: float | None
+        self, came: Sequence[bytes | str], raw: dict[str, Any], cost: float | None, over: int = 0
     ) -> ImageReply:
         """The pictures of a reply, those that are links fetched. One that
         can't be fetched costs neither the others nor what was charged. No
-        more of them than `PICTURES_MOST`, whoever answered."""
+        more of them than `PICTURES_MOST`, whoever answered: `over` are
+        those the caller counted past it already, and how many were left out
+        in all is in the reply and its log entry."""
         if len(came) > PICTURES_MOST:
-            raw = {
-                **raw,
-                LEFT_OUT: len(came) - PICTURES_MOST + (stated_count(raw.get(LEFT_OUT)) or 0),
-            }
+            over += len(came) - PICTURES_MOST
             came = came[:PICTURES_MOST]
+        if over:
+            raw = {**raw, LEFT_OUT: over}
         images: list[bytes] = []
         left: list[str] = []
         missing = 0
@@ -598,6 +614,7 @@ class ImageClient:
             missing=missing,
             problem=problem,
             uncollected=Uncollected(links=tuple(left)) if left else None,
+            left_out=over,
         )
 
     def _uploaded(self, url: str, index: int) -> str:
@@ -615,6 +632,15 @@ class ImageClient:
         handed the key (it is someone's storage)."""
         whole = self.http.timeout_seconds
         return self.http.request("GET", url, authorised=False, seconds=whole).content
+
+
+def _holds_picture(item: dict[str, Any]) -> bool:
+    """Whether one item of a reply holds a picture or a link to one, by the
+    look of it: nothing is decoded to say so."""
+    encoded, url = item.get("b64_json"), item.get("url")
+    return bool(isinstance(encoded, str) and encoded) or (
+        isinstance(url, str) and url.startswith("https://")
+    )
 
 
 def _picture_or_link(item: dict[str, Any]) -> bytes | str | None:
