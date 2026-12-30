@@ -62,7 +62,7 @@ from sealedlore.gui.fill_gaps import ask_fill_gaps
 from sealedlore.gui.image_codec import encoded
 from sealedlore.gui.picture_choose import choose_character, given_words
 from sealedlore.gui.picture_labels import edit_labels
-from sealedlore.gui.plain_text import literal
+from sealedlore.gui.plain_text import literal, short
 from sealedlore.gui.ref_images import PICTURE_FILTER, clean_incoming, image_of, store_reference
 from sealedlore.gui.window_saves import CHARACTERS
 from sealedlore.ids import new_id
@@ -464,13 +464,17 @@ class CollectionWindow:
                 replace = self._ask_replace_kept(again) if again else False
                 if replace is None:
                     return
-                with _waiting():
+                words = f"Reading {short(path.name)}…"
+                with _waiting(), user_files.Waiting(words, self._dialog_parent()) as waiting:
+                    # Each file read and cleaned off the window's thread, and
+                    # written here: a Cancel puts back nothing at all.
                     done = restore(
                         backup,
                         session.bundle,
                         session.pictures,
                         replace=replace,
                         clean=self._clean_picture,
+                        apart=lambda work: waiting.run(lambda _cancel: work()),
                     )
                     # Kept before anything else is brought over: whatever
                     # went wrong with the log left them in memory alone,
@@ -487,6 +491,11 @@ class CollectionWindow:
                     except OSError as exc:
                         # The characters are back all the same.
                         log_problem = str(exc)
+        except user_files.Cancelled:
+            self.statusBar().showMessage(
+                "Nothing was restored: your characters are as they were.", 8000
+            )
+            return
         except BackupError as exc:
             self._warn_plain("Couldn't restore your characters", str(exc))
             return
@@ -898,18 +907,27 @@ class CollectionWindow:
             return
         added: list[Character] = []
         notes: list[str] = []
-        for path, data in zip(map(Path, paths), found, strict=True):
-            if isinstance(data, OSError):
-                notes.append(f"{path.name}: {data}")
-                continue
-            try:
-                card = read_card(path, data)
-            except CardError as exc:
-                notes.append(str(exc))
-                continue
-            character, said = self._kept_from_card(card, path.name)
-            added.append(character)
-            notes += [f"{character.name}: {note}" for note in said] if len(paths) > 1 else said
+        with user_files.Waiting("Reading the cards…", self._dialog_parent()) as waiting:
+            for path, data in zip(map(Path, paths), found, strict=True):
+                if isinstance(data, OSError):
+                    notes.append(f"{path.name}: {data}")
+                    continue
+                try:
+                    card = waiting.run(
+                        lambda _cancel, path=path, data=data: read_card(path, data),
+                        f"Reading {short(path.name)}…",
+                    )
+                except user_files.Cancelled:
+                    if not added:
+                        return
+                    notes.append("Cancel was pressed: the rest weren't read.")
+                    break
+                except CardError as exc:
+                    notes.append(str(exc))
+                    continue
+                character, said = self._kept_from_card(card, path.name)
+                added.append(character)
+                notes += [f"{character.name}: {note}" for note in said] if len(paths) > 1 else said
         if not added and notes:
             self._warn_plain("Could not import", "\n".join(notes))
             return
@@ -963,6 +981,7 @@ class CollectionWindow:
             self._save_collection()
             self._refresh_collection()
 
+    @user_files.stops_on_cancel
     def _delete_kept(self, card_id: str) -> None:
         card = self._kept_card(card_id)
         if card is None:
@@ -1016,14 +1035,15 @@ class CollectionWindow:
             f"Deleted {what}" + (" (their card is in the Trash)" if trashed else ""), 8000
         )
 
-    def _to_trash(self, card: Character) -> bool:
+    def _to_trash(self, card: Character, waiting: user_files.Waiting | None = None) -> bool:
         """The card into the desktop's Trash as a CHARX file, every picture
-        and file with it; whether it went (no Trash, or a failed write: not)."""
+        and file with it; whether it went (no Trash, or a failed write: not).
+        Raises `user_files.Cancelled`, with nothing gone there."""
         folder = collection_dir(self.root) / "deleted"
         path = folder / f"{_safe(card.name)}.charx"
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            write_bytes_atomic(path, self._charx_of(card, shared=False))
+            write_bytes_atomic(path, self._charx_of(card, shared=False, waiting=waiting))
             return bool(move_to_trash(path))
         except (OSError, CardError):
             return False
@@ -1081,8 +1101,12 @@ class CollectionWindow:
         )
         if answer != QMessageBox.Yes:
             return
-        with _waiting():
-            trashed = [self._to_trash(card) for card in cards]
+        try:
+            with user_files.Waiting("Deleting…", self._dialog_parent()) as waiting:
+                trashed = [self._to_trash(card, waiting) for card in cards]
+        except user_files.Cancelled:
+            self.statusBar().showMessage("Nobody was deleted.", 6000)
+            return
         if not all(trashed):
             answer = QMessageBox.warning(
                 self._dialog_parent(),
@@ -1118,9 +1142,10 @@ class CollectionWindow:
         folder, kept = Path(chosen), self._kept()
         failed: list[str] = []
         written = 0
-        # In a folder on a network share, nothing is looked at on the
-        # window's thread: its names are read once, each card written by a
-        # Python of its own, under one progress dialog (gui/user_files.py).
+        # Each card is put together off the window's thread; in a folder on a
+        # network share nothing is looked at there either: its names are read
+        # once, each card written by a Python of its own. One progress dialog
+        # for all of it (gui/user_files.py).
         try:
             with (
                 _waiting(),
@@ -1137,7 +1162,7 @@ class CollectionWindow:
                         )
                     )
                     try:
-                        out.write(target, self._kept_bytes(card, kind))
+                        out.write(target, self._kept_bytes(card, kind, out.waiting))
                         written += 1
                     except user_files.ShareGone:
                         raise
@@ -1201,23 +1226,39 @@ class CollectionWindow:
 
     # --- cards out, and a story from one ------------------------------------------------------
 
-    def _charx_of(self, card: Character, *, shared: bool = True) -> bytes:
+    def _charx_of(
+        self,
+        card: Character,
+        *,
+        shared: bool = True,
+        waiting: user_files.Waiting | None = None,
+    ) -> bytes:
         """The character as a CHARX with every picture, labelled. `shared`: it
         leaves this computer (an export), so a picture whose hidden data can't
         be removed stops it; a copy kept here (the Trash's, one read back to
-        make a story) takes every picture as it is."""
+        make a story) takes every picture as it is. Put together off the
+        window's thread (each clip is cleaned once more), under `waiting`'s
+        dialog where there is one. Raises `user_files.Cancelled`."""
         store = self._collection_store()
-        pictures = []
-        for ref in card.reference_images:
-            data = store.read(ref.file)
-            if data:
-                pictures.append((ref, data))
-        files = [
-            (asset, store.read(asset.file) if asset.held else None)
-            for asset in (card.tavern.assets if card.tavern else [])
-        ]
-        _first, third = card_data(card, origin=MADE_HERE)
-        return card_charx(third, pictures, files, shared=shared)
+        card = card.model_copy(deep=True)
+
+        def made(_cancel: object) -> bytes:
+            pictures = []
+            for ref in card.reference_images:
+                data = store.read(ref.file)
+                if data:
+                    pictures.append((ref, data))
+            files = [
+                (asset, store.read(asset.file) if asset.held else None)
+                for asset in (card.tavern.assets if card.tavern else [])
+            ]
+            _first, third = card_data(card, origin=MADE_HERE)
+            return card_charx(third, pictures, files, shared=shared)
+
+        words = f"Putting {short(card.name)}'s card together…"
+        if waiting is not None:
+            return waiting.run(made, words)
+        return user_files.off_the_window(words, made, parent=self._dialog_parent())
 
     def _kept_portrait_png(self, card: Character) -> bytes | None:
         if not card.reference_images:
@@ -1261,17 +1302,20 @@ class CollectionWindow:
             return
         self.statusBar().showMessage(f"Saved {card.name}'s card to {path.name}.", 8000)
 
-    def _kept_bytes(self, card: Character, kind: str) -> bytes:
+    def _kept_bytes(
+        self, card: Character, kind: str, waiting: user_files.Waiting | None = None
+    ) -> bytes:
         """The card as a CHARX, PNG or JSON card's file. Raises CardError (a
         PNG card needs a portrait)."""
         if kind == "charx":
-            return self._charx_of(card)
+            return self._charx_of(card, waiting=waiting)
         png = self._kept_portrait_png(card) if kind == "png" else None
         if kind == "png" and png is None:
             raise CardError("their portrait couldn't be read")
         first, third = card_data(card, picture=png is not None, origin=MADE_HERE)
         return card_bytes(f".{kind}", first, third, png)
 
+    @user_files.stops_on_cancel
     def _story_from_kept(self, card_id: str) -> None:
         """A new story from the character's card, as a SillyTavern card makes
         one (gui/tavern_dialog.py): its scenario the world, a greeting the
@@ -1280,9 +1324,12 @@ class CollectionWindow:
         if card is None or self._story_job_says_wait():
             return
         try:
-            tavern = tavern_from_file(
-                io.BytesIO(self._charx_of(card, shared=False)), f"{card.name}.charx"
-            )
+            words = f"Reading {short(card.name)}'s card…"
+            with user_files.Waiting(words, self._dialog_parent()) as waiting:
+                made = io.BytesIO(self._charx_of(card, shared=False, waiting=waiting))
+                tavern = waiting.run(
+                    lambda _cancel: tavern_from_file(made, f"{card.name}.charx"), words
+                )
         except CardError as exc:
             self._warn_plain("Could not make the story", str(exc))
             return
@@ -1291,6 +1338,7 @@ class CollectionWindow:
 
     # --- their own lorebook, and expression pictures ------------------------------------------
 
+    @user_files.stops_on_cancel
     def _collection_lorebook(self, what: str, card_id: str) -> None:
         card = self._kept_card(card_id)
         if card is None or card.tavern is None:
@@ -1524,20 +1572,27 @@ class CollectionWindow:
         store = self._collection_store()
         refused: list[str] = []
         notes: list[str] = []
-        for name, data in zip(chosen, found, strict=True):
-            path = Path(name)
-            said: list[str] = []
-            if isinstance(data, OSError):
-                read: tuple[bytes, str] | str = str(data)
-            else:
-                read = self._card_file_from(path, data, said)
-            if isinstance(read, str):
-                refused.append(f"{path.name}: {read}")
-                continue
-            data, ext = read
-            collection.add_file(card, store, path.stem, ext, data, TYPES[0][0])
-            notes += [f"{path.name}: {note}" for note in said]
-        added = len(chosen) - len(refused)
+        added = 0
+        with user_files.Waiting("Reading the files…", self._dialog_parent()) as waiting:
+            for name, data in zip(chosen, found, strict=True):
+                path = Path(name)
+                said: list[str] = []
+                if isinstance(data, OSError):
+                    read: tuple[bytes, str] | str = str(data)
+                else:
+                    try:
+                        read = self._card_file_from(path, data, said, waiting=waiting)
+                    except user_files.Cancelled:
+                        if added:
+                            notes.append("Cancel was pressed: the rest weren't added.")
+                        break
+                if isinstance(read, str):
+                    refused.append(f"{path.name}: {read}")
+                    continue
+                data, ext = read
+                collection.add_file(card, store, path.stem, ext, data, TYPES[0][0])
+                added += 1
+                notes += [f"{path.name}: {note}" for note in said]
         if added:
             self._files_changed(card, len(card.tavern.assets) - 1)
             self.statusBar().showMessage(
@@ -1547,14 +1602,33 @@ class CollectionWindow:
             self._say_left_out("Files for a card", f"Added {added}.", refused + notes)
 
     def _card_file_from(
-        self, path: Path, data: bytes | None = None, said: list[str] | None = None
+        self,
+        path: Path,
+        data: bytes | None = None,
+        said: list[str] | None = None,
+        waiting: user_files.Waiting | None = None,
     ) -> tuple[bytes, str] | str:
         """A file from disk as a card keeps one: (its bytes, its ending), or
-        why it can't be. A picture is stripped of its hidden data as any
-        picture coming in is (re-encoded where it can't be), a video stripped
-        too, anything else kept as it is. `data`: its bytes, read already.
-        `said`: what the author should know of a file that is kept all the
-        same (a video whose hidden data couldn't be removed)."""
+        why it can't be. Read and cleaned off the window's thread, under
+        `waiting`'s dialog where there is one. `data`: its bytes, read
+        already. `said`: what the author should know of a file that is kept
+        all the same (a video whose hidden data couldn't be removed). Raises
+        `user_files.Cancelled`."""
+        words = f"Reading {short(path.name)}…"
+
+        def read(_cancel: object) -> tuple[bytes, str] | str:
+            return self._as_a_card_file(path, data, said)
+
+        if waiting is not None:
+            return waiting.run(read, words)
+        return user_files.off_the_window(words, read, parent=self._dialog_parent())
+
+    def _as_a_card_file(
+        self, path: Path, data: bytes | None, said: list[str] | None
+    ) -> tuple[bytes, str] | str:
+        """`_card_file_from`'s work, on any thread: a picture is stripped of
+        its hidden data as any picture coming in is (re-encoded where it can't
+        be), a video stripped too, anything else kept as it is."""
         try:
             # No larger than a card read back takes one (a CHARX's files are
             # each read to this): larger, it went out with an export and was
@@ -1602,6 +1676,7 @@ class CollectionWindow:
             return "its hidden data couldn't be removed."
         return data, (picture_kind(data) or f".{ext}").lstrip(".").replace("jpeg", "jpg")
 
+    @user_files.stops_on_cancel
     def _replace_card_file(self, card: Character, index: int) -> None:
         """A file's content from another on disk (the Files tab's Replace…):
         its name, kind and place on the card kept, so the greetings that show

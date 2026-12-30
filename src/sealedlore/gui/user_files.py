@@ -18,21 +18,30 @@ file written whole) and `Folder` (files written into a folder, a free name
 found for each). Windows 11 lab,
 Nov 29 2026: an import or an export left on the window's thread froze it for
 about 82 seconds on a share cut a moment before.
+
+What is made of a file once its bytes are here (`read_in`) goes off the
+window's thread the same way, from this computer's own disks too: a clip in a
+card, a backup or a scenario has its hidden data looked for all through it,
+some tenths of a second a megabyte at worst, and the window stood still for
+all of it.
 """
 
 from __future__ import annotations
 
+import functools
 import os
 import threading
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TypeVar
+from typing import ParamSpec, TypeVar
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog, QWidget
 
 from sealedlore import threads
 from sealedlore.gui import file_dialogs
+from sealedlore.gui.plain_text import short
 from sealedlore.storage import disk
 from sealedlore.storage.disk import Cancelled, Outside, ShareGone
 from sealedlore.threads import BackgroundThread
@@ -47,15 +56,44 @@ __all__ = [
     "off_the_window",
     "read_bytes",
     "read_each",
+    "read_in",
     "remote",
+    "stops_on_cancel",
+    "waiting",
     "where_to_save",
     "write_bytes",
 ]
 
 T = TypeVar("T")
+P = ParamSpec("P")
 
 # How long the work goes before the window says what it is waiting for.
 SHOW_AFTER_MS = 400
+
+# How many `Waiting.run` are under way (on the window's thread, all of them).
+_under_way = 0
+
+
+def waiting() -> bool:
+    """Whether the window is in the middle of something it waits for here,
+    its dialog shown yet or not: nothing from outside (a phone) is begun
+    then, as when a dialog is up."""
+    return _under_way > 0
+
+
+def stops_on_cancel(method: Callable[P, T]) -> Callable[P, T | None]:
+    """A method of the window's that goes no further when Cancel is pressed
+    on something it waits for (`Waiting.run`), and says nothing: the author
+    knows."""
+
+    @functools.wraps(method)
+    def run(*args: P.args, **kwargs: P.kwargs) -> T | None:
+        try:
+            return method(*args, **kwargs)
+        except Cancelled:
+            return None
+
+    return run
 
 
 def remote(path: str | Path) -> bool:
@@ -65,13 +103,15 @@ def remote(path: str | Path) -> bool:
 class Waiting:
     """One progress dialog, with Cancel, for one or more pieces of work done
     off the window's thread in turn (`run`), so a folder written a file at a
-    time shows one dialog, not one a file. Shown only once a piece has taken
-    SHOW_AFTER_MS."""
+    time shows one dialog, not one a file. Shown only once the pieces
+    together have taken SHOW_AFTER_MS."""
 
     def __init__(self, words: str, parent: QWidget | None = None) -> None:
         self._parent = parent or QApplication.activeWindow()
         self._words = words
         self._progress: QProgressDialog | None = None
+        self._began: float | None = None
+        self._given_up = False
 
     def __enter__(self) -> Waiting:
         return self
@@ -89,7 +129,7 @@ class Waiting:
         if self._progress is None:
             progress = QProgressDialog(self._words, "Cancel", 0, 0, self._parent)
             progress.setWindowModality(Qt.WindowModal)
-            progress.setMinimumDuration(10**9)  # shown by its own timer, below, and no other
+            progress.setMinimumDuration(10**9)  # shown by `_wait`, below, and no other
             progress.setMinimumWidth(420)
             self._progress = progress
         return self._progress
@@ -100,6 +140,11 @@ class Waiting:
         Cancel was pressed: `cancel` is set (a Python of storage/disk.py's is
         ended), the thread is let go of (`threads.let_go_of`: nothing it
         writes from then on is saved), and the window has its thread back."""
+        global _under_way
+        if self._given_up:  # pressed as the piece before this one ended
+            raise Cancelled()
+        if self._began is None:
+            self._began = time.monotonic()
         cancel = threading.Event()
         done = threading.Event()
         outcome: dict[str, object] = {}
@@ -125,6 +170,7 @@ class Waiting:
         loop = QEventLoop()
 
         def cancelled() -> None:
+            self._given_up = True
             cancel.set()
             with lock:
                 if not done.is_set():
@@ -133,28 +179,52 @@ class Waiting:
             loop.quit()
 
         progress.canceled.connect(cancelled)
-        poll = QTimer(progress)
-        poll.setInterval(20)
-        poll.timeout.connect(lambda: done.is_set() and loop.quit())
-        show = QTimer(progress)
-        show.setSingleShot(True)
-        show.timeout.connect(progress.show)
-        BackgroundThread(target=body, name="user-file").start()
-        if not done.wait(0.05):  # most are over at once: no loop, no dialog
-            if not progress.isVisible():
-                show.start(SHOW_AFTER_MS)
-            poll.start()
-            loop.exec()
-            poll.stop()
-        show.stop()
-        show.deleteLater()
-        poll.deleteLater()
-        progress.canceled.disconnect(cancelled)
+        _under_way += 1
+        try:
+            BackgroundThread(target=body, name="user-file").start()
+            self._wait(done, loop, progress)
+            if not done.is_set() and not outcome.get("cancelled"):
+                cancelled()  # the app is ending: no loop waits any more
+        finally:
+            _under_way -= 1
+            progress.canceled.disconnect(cancelled)
         if outcome.get("cancelled") and not done.is_set():
             raise Cancelled()
         if "error" in outcome:
             raise outcome["error"]  # type: ignore[misc]
         return outcome.get("value")  # type: ignore[return-value]
+
+    def _wait(self, done: threading.Event, loop: QEventLoop, progress: QProgressDialog) -> None:
+        """Until `done`, or `loop` is quit by Cancel."""
+        over = done.wait(0.05)  # most are over at once: no loop, no dialog
+        left = SHOW_AFTER_MS - int((time.monotonic() - self._began) * 1000)
+        if over:
+            if left <= 0:
+                # One of many short pieces, long together: the dialog is up
+                # all the same, and Cancel answers between them.
+                progress.show()
+                QApplication.processEvents()
+            return
+        poll = QTimer(progress)
+        poll.setInterval(20)
+        poll.timeout.connect(lambda: done.is_set() and loop.quit())
+        poll.start()
+        if not progress.isVisible() and left > 0:
+            # Whatever is pressed before the dialog is up waits, as it did
+            # while the window's own thread did the work: acted on, a second
+            # click began the same import again beside this one.
+            show = QTimer(progress)
+            show.setSingleShot(True)
+            show.timeout.connect(loop.quit)
+            show.start(left)
+            loop.exec(QEventLoop.ExcludeUserInputEvents)
+            show.stop()
+            show.deleteLater()
+        if not done.is_set():
+            progress.show()
+            loop.exec()
+        poll.stop()
+        poll.deleteLater()
 
 
 def off_the_window(
@@ -164,6 +234,15 @@ def off_the_window(
     `words` and Cancel once it takes SHOW_AFTER_MS (`Waiting.run`)."""
     with Waiting(words, parent) as waiting:
         return waiting.run(work)
+
+
+def read_in(path: str | Path, reader: Callable[[], T], *, parent: QWidget | None = None) -> T:
+    """What `reader` makes of a file the author chose (`path` names it; its
+    bytes, or where it is on this computer's own disks, are the reader's
+    affair), read and cleaned of its hidden data off the window's thread.
+    Raises whatever `reader` raises, and Cancelled."""
+    words = f"Reading {short(Path(path).name)}…"
+    return off_the_window(words, lambda _cancel: reader(), parent=parent)
 
 
 def read_bytes(
@@ -329,25 +408,24 @@ class Folder:
         self._here = here or (lambda path, data: path.write_bytes(data))
         self._taken: set[str] = set()
         self._names: set[str] | None = None
-        self._waiting = (
-            Waiting(f"Writing into {self.folder.name or self.folder} on the network share…", parent)
-            if self.remote
-            else None
+        # Also for whoever makes what is written, off the window's thread.
+        self.waiting = Waiting(
+            f"Writing into {self.folder.name or self.folder}"
+            + (" on the network share…" if self.remote else "…"),
+            parent,
         )
 
     def __enter__(self) -> Folder:
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        if self._waiting is not None:
-            self._waiting.close()
+        self.waiting.close()
 
     def _there(self, name: str) -> bool:
         if not self.remote:
             return (self.folder / name).exists()
         if self._names is None:
-            assert self._waiting is not None
-            names = self._waiting.run(lambda cancel: disk.names_in(self.folder, cancel=cancel))
+            names = self.waiting.run(lambda cancel: disk.names_in(self.folder, cancel=cancel))
             self._names = {found.casefold() for found in names}
         return name.casefold() in self._names
 
@@ -367,8 +445,7 @@ class Folder:
         if not self.remote:
             self._here(path, data)
             return
-        assert self._waiting is not None
-        self._waiting.run(
+        self.waiting.run(
             lambda cancel: disk.write_bytes(path, data, cancel=cancel),
             f"Writing {path.name} to the network share…",
         )

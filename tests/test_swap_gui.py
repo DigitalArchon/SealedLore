@@ -15,7 +15,7 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QLabel  # noqa: E402
 
 from sealedlore.engine.plot_md import parse_plot_markdown  # noqa: E402
-from sealedlore.gui import window_swap  # noqa: E402
+from sealedlore.gui import window_swap, window_tavern  # noqa: E402
 from sealedlore.gui.main_window import MainWindow  # noqa: E402
 from sealedlore.gui.start_dialog import StartDialog, swap_label  # noqa: E402
 from sealedlore.gui.swap_chooser import SwapChooser  # noqa: E402
@@ -218,7 +218,7 @@ def test_a_card_by_link_is_kept_and_offered(app, tmp_path: Path, monkeypatch):
         )
 
         class Fake:
-            file, name, picture = None, "card.png", None
+            file, name, picture, lorebook = None, "card.png", None, False
             closed = False
 
             def close(self):
@@ -231,7 +231,7 @@ def test_a_card_by_link_is_kept_and_offered(app, tmp_path: Path, monkeypatch):
 
         monkeypatch.setattr(window_swap._LinkFetch, "start", start)
         card = type("Card", (), {})()
-        monkeypatch.setattr(window_swap, "tavern_from_file", lambda *a, **k: card)
+        monkeypatch.setattr(window_tavern, "tavern_from_file", lambda *a, **k: card)
         monkeypatch.setattr(window_swap, "TavernCard", type(card))
         kept = Character(name="Lark", collection=CollectionInfo())
         monkeypatch.setattr(window, "_kept_from_card", lambda c, came_from: (kept, []))

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import zlib
 
+from sealedlore.threads import Stopped, let_go_here
+
 JPEG_SIGNATURE = b"\xff\xd8"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -172,9 +174,13 @@ def strip_metadata(data: bytes) -> bytes:
 def stripped_or_same(data: bytes) -> bytes:
     """Stripped when it can be, else as it was: for files coming in, which
     are kept either way. Anything that can't be stripped is refused on its
-    way out. A video is stripped too (`storage.video_meta`)."""
+    way out. A video is stripped too (`storage.video_meta`). On a thread that
+    was let go of (Cancel, on a file being read in) it ends that thread's
+    work there (`threads.Stopped`): what it reads is no one's any more."""
     from sealedlore.storage.video_meta import TracksKept, is_mp4, strip_video_metadata
 
+    if let_go_here():
+        raise Stopped()
     try:
         return strip_video_metadata(data) if is_mp4(data) else strip_metadata(data)
     except TracksKept as exc:

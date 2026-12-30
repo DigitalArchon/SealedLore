@@ -161,9 +161,13 @@ class TavernWindow:
         self, path: Path, *, quietly: bool = False, data: bytes | None = None
     ) -> TavernCard | None:
         """The card at `path` (`data`: its bytes, read already), or None
-        (said, unless `quietly`)."""
+        (said, unless `quietly`): read, and its pictures and clips cleaned of
+        their hidden data, off the window's thread. Raises
+        `user_files.Cancelled`."""
         try:
-            return read_card(path, data)
+            return user_files.read_in(
+                path, lambda: read_card(path, data), parent=self._dialog_parent()
+            )
         except CardError as exc:
             if not quietly:
                 self._warn_plain("Could not read the card", str(exc))
@@ -171,6 +175,7 @@ class TavernWindow:
 
     # --- a card into Your characters (File → Import…), a new story from one ------
 
+    @user_files.stops_on_cancel
     def _import_card(self, path: Path, data: bytes | None = None) -> None:
         """A card read in is kept among the author's own characters
         (gui/window_collection.py), whose page then offers a story or more
@@ -217,6 +222,7 @@ class TavernWindow:
         held_id = session.story.held_character_id if session is not None else None
         return next((c for c in session.cast if c.id == held_id), None) if held_id else None
 
+    @user_files.stops_on_cancel
     def import_card_to_cast(self, path: Path | None = None) -> None:
         # A chat's too: its characters are kept for their pictures.
         session = self.session
@@ -588,6 +594,7 @@ class TavernWindow:
 
     # --- lorebooks (the Lore page) ------------------------------------------------
 
+    @user_files.stops_on_cancel
     def import_lorebook(self, path: Path | None = None) -> None:
         """A SillyTavern lorebook (or a card's own, or one SillyTavern converts
         from NovelAI, Agnai or RisuAI) into the open story's lore."""
@@ -815,14 +822,12 @@ class TavernWindow:
         where = self._link_where
         self.stop_link_fetch()
         try:
-            found = tavern_from_file(
-                result.file, result.name, result.picture, lorebook=result.lorebook
-            )
+            found = self._read_fetched(result)
+        except user_files.Cancelled:
+            return
         except CardError as exc:
             self._warn_plain(LINK_FAILED, str(exc))
             return
-        finally:
-            result.close()
         if self._busy and where not in ("collection", "lorebooks"):
             return
         if isinstance(found, TavernCard) and self._busy and where == "lorebooks":
@@ -842,6 +847,21 @@ class TavernWindow:
             )
         else:
             self._lorebook_from_link(found, result.name, where=where)
+
+    def _read_fetched(self, result: Fetched) -> TavernCard | dict:
+        """What came by a link, read and cleaned off the window's thread,
+        which closes it: a Cancel leaves it to that. Raises CardError and
+        `user_files.Cancelled`."""
+
+        def read() -> TavernCard | dict:
+            try:
+                return tavern_from_file(
+                    result.file, result.name, result.picture, lorebook=result.lorebook
+                )
+            finally:
+                result.close()
+
+        return user_files.read_in(result.name, read, parent=self._dialog_parent())
 
     def _card_from_link(self, card: TavernCard, where: str) -> None:
         if where == "lorebooks":

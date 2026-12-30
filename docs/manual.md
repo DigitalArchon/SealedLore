@@ -515,8 +515,12 @@ stopping, and closing SealedLore lets go of it. Files you choose
 on a network share (an import, an export, a plot file and its pictures) are
 read and written without the window waiting on the share, with a Cancel
 while it takes long, and a share that hasn't answered in ten seconds counts
-as gone. A call made in the background (a chapter, a merge, condensed cards)
-is stopped once it has been out ten minutes.
+as gone. A card, a story backup, a scenario, a backup of your characters or a
+file for a card is read, and its pictures and videos cleaned of their hidden
+data, the same way from any disk: Cancel there brings nothing in (of several
+cards or files, those read by then are kept). So is a character's card put
+together to be exported or deleted. A call made in the background (a chapter,
+a merge, condensed cards) is stopped once it has been out ten minutes.
 
 **Settings** (File → Settings…, Ctrl+,) lists its pages down the left in
 groups: **Connection** (Endpoints, Models), **Writing** (Generation, Context,

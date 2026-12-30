@@ -307,9 +307,13 @@ class LorebooksWindow:
             if isinstance(data, OSError):
                 self._warn_plain("Could not read the lorebook", f"{path.name}: {data}")
                 continue
-            read = self._read_lorebook_file(path, data=data)
+            try:
+                read = self._read_lorebook_file(path, data=data)
+                name = self._name_for(path, data) if read is not None else ""
+            except user_files.Cancelled:
+                break  # the ones read by now are kept, and shown
             if read is not None:
-                last = self.keep_lorebook(read, self._name_for(path, data), path.name) or last
+                last = self.keep_lorebook(read, name, path.name) or last
         if last is not None:
             self.show_lorebooks(True, last.id)
             self.statusBar().showMessage(f"{last.name} is kept in Lorebooks.", 8000)

@@ -302,6 +302,7 @@ def restore(
     *,
     replace: bool,
     clean: Callable[[bytes], bytes] | None = None,
+    apart: Callable[[Callable[[], Any]], Any] | None = None,
 ) -> Restored:
     """`backup`'s characters into the collection `bundle`, their files into
     `store`: each one it doesn't have, under the same id; each it has, left
@@ -311,30 +312,28 @@ def restore(
     re-encode); a picture nothing can clean isn't written, as no picture
     comes in with its hidden data. No file here is written over: a backup's
     file whose name one here has, with other bytes, goes under a name of its
-    own (`_Files`). The bundle is the caller's to save.
+    own (`_Files`). The bundle is the caller's to save. `apart`: runs the
+    reading and cleaning of each file and hands back what it made (the window:
+    off its own thread, where a Cancel raises); every one of them before the
+    bundle is touched, for the window's thread goes on meanwhile.
 
     All or nothing: when a file can't be written (a full disk), BackupError
     says so, the files written so far are removed and the bundle is as it
-    was, so nothing is left that no saved record names."""
+    was, so nothing is left that no saved record names. The same when `apart`
+    raises, which goes on to the caller."""
     done = Restored()
-    files = _Files(backup, store, clean)
-    before = list(bundle.cast)
+    files = _Files(backup, store, clean, apart)
+    before: list[Character] | None = None
     replaced: list[Character] = []
     try:
-        by_id = {character.id: index for index, character in enumerate(bundle.cast)}
+        here = {character.id for character in bundle.cast}
+        coming: list[Character] = []
         for character in backup.characters:
-            index = by_id.get(character.id)
-            if index is not None and not replace:
+            if character.id in here and not replace:
                 done.kept.append(character.name)
                 continue
             done.missing += files.put_for(character)
-            if index is None:
-                bundle.cast.append(character)
-                done.added.append(character.name)
-            else:
-                replaced.append(bundle.cast[index])
-                bundle.cast[index] = character
-                done.replaced.append(character.name)
+            coming.append(character)
         try:
             known = {image.id for image in store.images()}
         except ValueError:
@@ -355,6 +354,17 @@ def restore(
             else:
                 image.file = placed
             drawn.append(image)
+        before = list(bundle.cast)
+        by_id = {character.id: index for index, character in enumerate(before)}
+        for character in coming:
+            index = by_id.get(character.id)
+            if index is None:
+                bundle.cast.append(character)
+                done.added.append(character.name)
+            else:
+                replaced.append(bundle.cast[index])
+                bundle.cast[index] = character
+                done.replaced.append(character.name)
         if drawn:
             store.add_images(drawn)
             # Each is on its card already, where its character came from, or
@@ -368,10 +378,13 @@ def restore(
             bundle.story.card_pictures_taken += [
                 image.id for image in drawn if image.id not in taken
             ]
-    except OSError as exc:
+    except Exception as exc:
         for file in files.written:
             store.remove(file)
-        bundle.cast[:] = before
+        if before is not None:
+            bundle.cast[:] = before
+        if not isinstance(exc, OSError):
+            raise
         raise BackupError(
             f"The backup's files couldn't be written here ({exc}). Nothing of it was put back: "
             "your characters are as they were."
@@ -410,11 +423,16 @@ class _Files:
     name numbered, and the backup's records are pointed at that."""
 
     def __init__(
-        self, backup: Backup, store: PictureStore, clean: Callable[[bytes], bytes] | None
+        self,
+        backup: Backup,
+        store: PictureStore,
+        clean: Callable[[bytes], bytes] | None,
+        apart: Callable[[Callable[[], Any]], Any] | None = None,
     ) -> None:
         self.backup = backup
         self.store = store
         self.clean = clean
+        self.apart = apart or (lambda work: work())
         # A backup's name for a file → where it is in the store; None for
         # one that couldn't be put there.
         self.placed: dict[str, str | None] = {}
@@ -430,13 +448,19 @@ class _Files:
         """The backup's file `name` into the store; the name it has there,
         None when the backup holds none or nothing could clean it."""
         if name not in self.placed:
-            data = self.backup.read(name)
-            if data is not None:
-                data = _without_hidden_data(data, self.clean)
-                if data is None:
-                    self.refused.add(name)
+            held, data = self.apart(lambda: self._read(name))
+            if held and data is None:
+                self.refused.add(name)
             self.placed[name] = None if data is None else self._write(name, data)
         return self.placed[name]
+
+    def _read(self, name: str) -> tuple[bool, bytes | None]:
+        """Whether the backup holds the file `name`, and its bytes with
+        nothing hidden in them, None where nothing could clean it."""
+        data = self.backup.read(name)
+        if data is None:
+            return False, None
+        return True, _without_hidden_data(data, self.clean)
 
     def names_nothing(self, name: str) -> bool:
         """Whether a record still naming the backup's `name`, which couldn't

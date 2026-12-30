@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QDialog, QProgressDialog, QWidget
 from sealedlore.engine.card_link import kept_from_story
 from sealedlore.engine.part_make_up import reviewed_card
 from sealedlore.engine.swap import has_placeholders_for, swappable
-from sealedlore.gui import file_dialogs
+from sealedlore.gui import file_dialogs, user_files
 from sealedlore.gui.describe_character import DescribeCharacterDialog
 from sealedlore.gui.made_up_dialog import MadeUp, MadeUpDialog
 from sealedlore.gui.modal_job import run_with_progress
@@ -27,7 +27,7 @@ from sealedlore.gui.worker import as_job
 from sealedlore.models.character import Character
 from sealedlore.models.swap import Swap
 from sealedlore.providers.card_links import Fetched, LinkError, read_link
-from sealedlore.storage.tavern_cards import CardError, TavernCard, tavern_from_file
+from sealedlore.storage.tavern_cards import CardError, TavernCard
 
 
 class _LinkWait(QObject):
@@ -152,6 +152,7 @@ class SwapWindow:
         self.statusBar().showMessage(message, 12000)
         return character
 
+    @user_files.stops_on_cancel
     def _card_file_now(self, parent: QWidget) -> Character | None:
         chosen, _ = file_dialogs.open_file_name(
             parent, "Import a character card", str(Path.home()), CARD_FILTER
@@ -165,6 +166,7 @@ class SwapWindow:
         card = self._read_card(path, data=data)
         return self._keep_brought(card, path.name) if card is not None else None
 
+    @user_files.stops_on_cancel
     def _card_link_now(self, parent: QWidget) -> Character | None:
         """A card by link, fetched while the chooser waits (Stop ends the
         wait at once; what comes later is closed unread)."""
@@ -191,12 +193,10 @@ class SwapWindow:
                 large_ok = True
                 continue
             try:
-                card = tavern_from_file(result.file, result.name, result.picture)
+                card = self._read_fetched(result)
             except CardError as exc:
                 self._warn_plain(LINK_FAILED, str(exc))
                 return None
-            finally:
-                result.close()
             if not isinstance(card, TavernCard):
                 self._warn_plain(
                     "A lorebook, not a character",

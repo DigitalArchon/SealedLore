@@ -33,7 +33,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from sealedlore import __version__
 from sealedlore.engine.dice import chip_text
 from sealedlore.engine.revision import revisable
-from sealedlore.gui import image_codec
+from sealedlore.gui import image_codec, user_files
 from sealedlore.gui.composer import GENERAL_SKILL, QUESTION, STORY_DEFAULT
 from sealedlore.gui.ref_images import image_of
 from sealedlore.gui.transcript import message_kind, speaker_label
@@ -103,6 +103,12 @@ SETTINGS_UNREAD = (
     "for phones and the phones paired with it aren't known. Start SealedLore again once they "
     "can be opened."
 )
+
+
+def _window_waiting() -> bool:
+    """Whether the desktop waits for an answer, or for a file it is reading
+    in, its dialog up yet or not: nothing is begun for a phone then."""
+    return QApplication.activeModalWidget() is not None or user_files.waiting()
 
 
 def phone_origin(device: str) -> str:
@@ -601,7 +607,7 @@ class PhoneWindow:
 
     def _phone_refusal(self, *, sending: bool = False) -> None:
         """Raises Refused when the window can't act for a phone now."""
-        if QApplication.activeModalWidget() is not None:
+        if _window_waiting():
             raise Refused(409, WAITING_ON_DESKTOP)
         if not self._busy and self._story_in_use():
             # A dialog's thread on the desktop is writing from the story.
@@ -951,7 +957,7 @@ class _Backend:
             "busy": window._busy,
             "background": window._background,
             "queued": window._queued is not None,
-            "desktop_waiting": QApplication.activeModalWidget() is not None,
+            "desktop_waiting": _window_waiting(),
             "private": window._phone_private_tag(),
             # Which private scene is open, if one is: the page lets go of
             # what it holds of a scene (its model's suggestions, a turn that
@@ -1032,7 +1038,7 @@ class _Backend:
         window = self.window
         if window._busy:
             raise Refused(409, BUSY)
-        if QApplication.activeModalWidget() is not None:
+        if _window_waiting():
             raise Refused(409, WAITING_ON_DESKTOP)
         # Opening another asks about an edit left open, a chapter's on Story
         # so far too (`_edit_allows_leave(leaving=True)`).

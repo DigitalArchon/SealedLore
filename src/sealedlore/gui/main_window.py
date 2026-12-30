@@ -310,6 +310,33 @@ def _breakable(path: Path) -> str:
     return str(path).replace("\\", "\\\u200b")
 
 
+def _what_it_is(path: Path, raw: bytes | None) -> str:
+    """What a file chosen in File → Import… is, by its name and its first
+    words or, where those don't say, by what it holds: "plot", "characters"
+    (a backup of Your characters), "lorebook", "card", "backup" (a story's),
+    "prompts" or "scenario" (that, or none of them)."""
+    suffix = path.suffix.lower()
+    if suffix == PLOT_SUFFIX:
+        return "plot"
+    if suffix == ".zip" and is_backup(path, raw):
+        return "characters"
+    # A picture or a zip is never one of SealedLore's own JSON files.
+    kind = None
+    if suffix not in (".png", ".charx", ".zip"):
+        kind = file_format(path) if raw is None else format_of(raw)
+    if kind is None and is_converted_lorebook(path, raw):
+        # NovelAI's (a .lorebook, or a picture), Agnai's or RisuAI's, which
+        # SillyTavern converts. Asked before a card: a picture would be
+        # taken for one, and an Agnai book with a description reads as an
+        # old one.
+        return "lorebook"
+    if suffix in (".png", ".charx"):
+        return "card"
+    if kind in (ARCHIVE_FORMAT, PROMPT_SET_FORMAT):
+        return "backup" if kind == ARCHIVE_FORMAT else "prompts"
+    return tavern_kind(path, raw) or "scenario"
+
+
 def store_python_warning(home: Path, hidden: Path) -> str:
     return (
         "SealedLore is running on the Microsoft Store's Python. Windows keeps what that "
@@ -1794,45 +1821,31 @@ class MainWindow(
             self._warn_plain(title, f"{Path(path).name}: {exc}")
             return False, None
 
+    @user_files.stops_on_cancel
     def _import_file_at(self, path: str, raw: bytes | None = None) -> None:
         """Import the file at `path` as whatever it turns out to be; `raw`,
         its bytes read already (a file on a network share), else it is read
         where it is."""
-        suffix = Path(path).suffix.lower()
-        # A picture or a zip is never one of SealedLore's own JSON files.
-        kind = (
-            None
-            if suffix in (PLOT_SUFFIX, ".png", ".charx", ".zip")
-            else file_format(Path(path))
-            if raw is None
-            else format_of(raw)
-        )
+        parent = self._dialog_parent()
+        what = user_files.read_in(path, lambda: _what_it_is(Path(path), raw), parent=parent)
         # A card, a lorebook or a prompt set leaves the story open. What opens
         # another asks about a memory-only scene or chat once the file is read
         # and the new story certain (`_leave_for_new`): asked first, a file
         # with errors, or notes answered Cancel, still cost the scene.
-        if suffix == PLOT_SUFFIX:
+        if what == "plot":
             self._import_plot_file(Path(path))
-        elif suffix == ".zip" and is_backup(Path(path), raw):
+        elif what == "characters":
             # Your characters, put back: no story opens, nothing is asked.
             self.restore_collection(Path(path), data=raw)
-        elif kind is None and is_converted_lorebook(Path(path), raw):
-            # NovelAI's (a .lorebook, or a picture), Agnai's or RisuAI's, which
-            # SillyTavern converts. Asked before a card: a picture would be
-            # taken for one, and an Agnai book with a description reads as an
-            # old one.
+        elif what == "lorebook":
             self._import_lorebook_file(Path(path), raw)
-        elif suffix in (".png", ".charx"):
+        elif what == "card":
             self._import_card(Path(path), raw)
-        elif kind == ARCHIVE_FORMAT:
+        elif what == "backup":
             self._import_archive(Path(path), raw=raw)
-        elif kind == PROMPT_SET_FORMAT:
+        elif what == "prompts":
             # Not a story: the prompts, into the editor, kept on its Save.
             self.open_prompt_editor(import_path=Path(path), import_data=raw)
-        elif tavern_kind(Path(path), raw) == "card":
-            self._import_card(Path(path), raw)
-        elif tavern_kind(Path(path), raw) == "lorebook":
-            self._import_lorebook_file(Path(path), raw)
         else:
             # Anything else gets the scenario reader's plain-words error.
             self._import_scenario(Path(path), raw)
@@ -1847,16 +1860,21 @@ class MainWindow(
         if read is not None:
             self.lorebook_arrived(read, path.stem, path.name)
 
+    @user_files.stops_on_cancel
     def _import_scenario(self, path: Path, raw: bytes | None = None) -> None:
+        def read() -> tuple[StoryBundle, list[str]]:
+            bundle = bundle_from_scenario(read_scenario(path, raw))
+            return bundle, self._cleaned_of_hidden_data(bundle)
+
         try:
-            scenario = read_scenario(path, raw)
+            # Read and cleaned off the window's thread, all of it before a
+            # memory-only scene or chat is left for it: Cancel costs nothing.
+            bundle, said = user_files.read_in(path, read, parent=self._dialog_parent())
         except ScenarioError as exc:
             self._warn_plain("Could not read scenario", str(exc))
             return
         if not self._leave_for_new():
             return
-        bundle = bundle_from_scenario(scenario)
-        said = self._cleaned_of_hidden_data(bundle)
         if said:
             # Before Setup opens over the status bar, where it would go unread.
             self._inform_plain("Imported with changes to its pictures", " ".join(said))
@@ -3521,8 +3539,15 @@ class MainWindow(
             parent=self,
         )
 
+    @user_files.stops_on_cancel
     def _import_archive(self, path: Path, *, raw: bytes | None = None) -> None:
         """A story backup into a new story; `raw`, its bytes read already."""
+
+        def read() -> tuple[StoryBundle, list[dict]]:
+            found, log = read_archive(path) if raw is None else read_archive(path, raw)
+            found.notices += self._cleaned_of_hidden_data(found)
+            return found, log
+
         try:
             # Read off the window's thread when it is on a network share.
             if raw is None and user_files.remote(path):
@@ -3533,8 +3558,8 @@ class MainWindow(
             self._warn_plain("Could not import the story backup", f"{path}: {exc}")
             return
         try:
-            bundle, api_log = read_archive(path) if raw is None else read_archive(path, raw)
-            bundle.notices += self._cleaned_of_hidden_data(bundle)
+            # Off the window's thread, its clips and pictures cleaned there.
+            bundle, api_log = user_files.read_in(path, read, parent=self._dialog_parent())
             if bundle.story.chat and bundle.story.chat_keep == "memory":
                 # Exported from a chat kept in memory only: back into memory,
                 # with nothing written, or saved as an ordinary chat.
