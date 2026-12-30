@@ -456,15 +456,15 @@ def test_what_is_blanked_is_what_working_it_out_a_byte_at_a_time_gives():
     mdats = [(AT, AT + len(first)), (AT + len(first) + 8, AT + len(first) + 8 + len(second))]
     end = mdats[1][1]
     # The sound's description, the bytes its table gives a sample, and the
-    # bytes a sample may take by either (None: nothing says).
+    # most and the least bytes a sample may take by either (None: nothing says).
     ways = [
-        (_sound(b"raw ", 1, 8), 1, 1),
-        (_sound(b"sowt"), 1, 4),
-        (_sound(b"ulaw", 3, 8), 1, 3),
-        (_sound(b"sowt", version=1), 1, 4),
-        (_sound(b"mp4a"), 1, None),
-        (_sound(b"sowt"), 3, 4),
-        (_sound(b"sowt", version=1), 5, 5),
+        (_sound(b"raw ", 1, 8), 1, 1, 1),
+        (_sound(b"sowt"), 1, 4, 4),
+        (_sound(b"ulaw", 3, 8), 1, 3, 3),
+        (_sound(b"sowt", version=1), 1, 4, 4),
+        (_sound(b"mp4a"), 1, None, None),
+        (_sound(b"sowt"), 3, 4, 3),
+        (_sound(b"sowt", version=1), 5, 5, 4),
     ]
 
     def chunks(most: int, sizes: tuple[int, ...]) -> list[tuple[int, int]]:
@@ -482,7 +482,7 @@ def test_what_is_blanked_is_what_working_it_out_a_byte_at_a_time_gives():
         pictures = chunks(4, (0, 1, 3, 9, 20))
         frames = rng.choice((0, 1, 2, 6))
         heard = [(at, frames) for at, _size in chunks(3, (1,))]
-        described, said, takes = rng.choice(ways)
+        described, said, takes, surely = rng.choice(ways)
         gps, text = chunks(3, (0, 1, 2, 7, 15)), chunks(2, (1, 4, 30))
         video = (
             FTYP
@@ -499,6 +499,12 @@ def test_what_is_blanked_is_what_working_it_out_a_byte_at_a_time_gives():
         )
         sound = [(at, size * (takes or 0)) for at, size in heard]
         expected = _by_hand(video, mdats, pictures + sound, gps + text)
+        if expected is not None and heard and surely:
+            # What only the larger size plays may be something else, and there
+            # is something in every byte.
+            smaller = [(at, size * surely) for at, size in heard]
+            if _by_hand(video, mdats, pictures + smaller, []) != expected:
+                expected = None
         if heard and (takes is None or not frames):
             expected = None  # its size isn't said, or that its chunks hold any
         if not any(size for _at, size in pictures + sound):

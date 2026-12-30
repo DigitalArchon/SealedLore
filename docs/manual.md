@@ -3809,23 +3809,23 @@ heard if the video has sound, starting from the picture chosen. Change the
 length, sound or pictures afterwards and write it again. The prompt is sent
 exactly as it stands in the box.
 
-The video is made in the background, which takes a few minutes; its place
-after the passage says so, with **Stop waiting**. It is already paid for, so
-it is never lost: stopped, or with the app closed, it is fetched when you
-press **Check again** or next open the story. (In a chat kept in memory only
-it is lost with the chat, and closing the chat says so.) When it arrives,
-its hidden data is removed without re-encoding: only the parts a player needs
-are kept, and in them the encoder's name and settings, creation times,
-handler names and padding are blanked in place. So is everything among the
-pictures and the sound that is neither: subtitles, a timecode track, a
-camera's or phone's location data, and the copies of the movie header an
-iPhone leaves there as it records, with the place, the time and the phone in
-them. So is whatever follows the movie in its file (an action camera's log),
-what an AVCHD camera writes among its pictures, the photo data in each frame
-of a motion JPEG or a PNG sequence (but for which way up it goes), a
-QuickTime alias to the file a clip was made from, and the buyer's name in a
-song from iTunes. (An encoder's name or version stays where players need it to
-read the pictures rightly.)
+The video is made in the background, which takes a few minutes; its place after
+the passage says so, with **Stop waiting**. It is already paid for, so it is
+never lost: stopped, or with the app closed, it is fetched when you press
+**Check again** or next open the story. (In a chat kept in memory only it is
+lost with the chat, and closing the chat says so.) When it arrives, its hidden
+data is removed without re-encoding: only the parts a player needs are kept, and
+in them the encoder's name and settings, creation times, handler names and
+padding are blanked in place. So is everything among the pictures and the sound
+that is neither: subtitles, a timecode track, a camera's or phone's location
+data, and the copies of the movie header an iPhone leaves there as it records,
+with the place, the time and the phone in them. So is whatever follows the movie
+in its file (an action camera's log), what an AVCHD camera writes among its
+pictures, whatever each frame of a motion JPEG or a PNG sequence holds besides
+the picture (its photo data, comments, a signature of where it came from; but
+not which way up it goes), a QuickTime alias to the file a clip was made from,
+and the buyer's name in a song from iTunes. (An encoder's name or version stays
+where players need it to read the pictures rightly.)
 It shows as its first frame: click to play it in place, with sound and a
 position bar. Its ⋯ menu opens it in your default player, saves it, shows its
 prompt, makes the next video from its last frame, or uses that frame as a
@@ -3833,16 +3833,16 @@ reference picture. Videos are listed on the Media page and saved by **Save
 all…**. A story backup of a story with videos asks whether to put them in
 (they are megabytes each) or leave them out.
 
-A clip of your own added on a card's Files tab, an MP4 or a QuickTime movie
-(an iPhone's Live Photo too), is cleaned the same way. One whose hidden data
-can't be removed (any WebM, a movie whose pictures are in another file, one cut
-short) is kept as it came, and the app says so. One in which what is neither
-pictures nor sound can't be told from them for certain (a clip in fragments
-with something among them that nothing plays, or with tables that can be read
-more than one way) has everything else removed, and the app says that this
-stayed. So it does for a DV tape's clip, which says in every frame when it was
-recorded, and for one whose frames are each a TIFF, a GIF or the like. A 360°
-clip whose view is described in the old way plays flat
+A clip of your own added on a card's Files tab, an MP4 or a QuickTime movie (an
+iPhone's Live Photo too), is cleaned the same way. One whose hidden data can't
+be removed (any WebM, a movie whose pictures are in another file, one cut short)
+is kept as it came, and the app says so. One in which what is neither pictures
+nor sound can't be told from them for certain (a clip in fragments with
+something among them that nothing plays, or with tables that can be read more
+than one way) has everything else removed, and the app says that this stayed. So
+it does for a DV tape's clip, which says in every frame when it was recorded,
+for a GoPro's CineForm, and for one whose frames are each a JPEG 2000, a TIFF, a
+GIF or the like. A 360° clip whose view is described in the old way plays flat
 afterwards, since that description is hidden data too.
 
 The default is Seedance 2.5 at 480p for 5 seconds with sound, on NanoGPT

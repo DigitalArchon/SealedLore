@@ -244,22 +244,23 @@ SPEECH = _sound(b"Qclp", 1, 16, version=1)[:-16] + _numbers(320, 35, 35, 2)
 
 
 @pytest.mark.parametrize(
-    ("entry", "count", "ticks", "sizes"),
+    ("entry", "count", "ticks", "sizes", "clean"),
     [
-        (_sound(b"sowt"), 40, 0xFFFFFFFF, [0, 40, *[2] * 40]),
-        (_sound(b"sowt"), 40, 9, [0, 40, *[2] * 40]),
-        (_sound(b"sowt", 2, 4), 40, 1, [1, 40]),
-        (_sound(b"twos", 2, 1), 40, 1, [2, 40]),
-        (SPEECH, 640, 1, [0, 640, *[0] * 640]),
+        (_sound(b"sowt"), 40, 0xFFFFFFFF, [0, 40, *[2] * 40], False),
+        (_sound(b"sowt"), 40, 9, [0, 40, *[2] * 40], False),
+        (_sound(b"sowt", 2, 4), 40, 1, [1, 40], True),
+        (_sound(b"twos", 2, 1), 40, 1, [2, 40], False),
+        (SPEECH, 640, 1, [0, 640, *[0] * 640], False),
     ],
     ids=["a tick by its size", "a size for each", "4 bits", "1 bit", "speech"],
 )
-def test_sound_is_as_large_as_any_player_takes_it_to_be(entry, count, ticks, sizes):
+def test_sound_is_as_large_as_any_player_takes_it_to_be(entry, count, ticks, sizes, clean):
     """ffmpeg takes a time too large for a number with a sign for one tick,
     sound of any bits it doesn't know for 16, and this kind of speech for 160
     frames a packet; Android's player goes by the description whenever
     uncompressed sound has a size for each sample. The rest of the sound was
-    zeroed, in a clip given back as clean."""
+    zeroed, in a clip given back as clean. (It isn't called clean where the
+    two differ: what is past the smaller might be something else.)"""
     whole = STEREO if entry is not SPEECH else STEREO[:140]
     body, where = _laid(("S", whole), ("V", FRAME))
     (at, _size) = where["S"][0]
@@ -267,9 +268,9 @@ def test_sound_is_as_large_as_any_player_takes_it_to_be(entry, count, ticks, siz
     tables = (_stts((count, ticks)), _stsc((1, count, 1)), stsz, _stco(at))
     pictures = _track(1, b"vide", _pictures(), _table(where["V"]))
 
-    stripped = strip_video_metadata(_movie(body, pictures, _trak(2, b"soun", entry, *tables)))
+    video = _movie(body, pictures, _trak(2, b"soun", entry, *tables))
 
-    assert whole in stripped
+    assert whole in (strip_video_metadata(video) if clean else kept_but_for_its_tracks(video))
 
 
 @pytest.mark.parametrize(
@@ -411,7 +412,7 @@ def test_a_track_that_names_no_handler_goes_by_what_it_describes():
 def test_a_name_goes_from_an_entry_with_zeros_after_it():
     """QuickTime ends a list of entries with four zeros. They read as a box
     that doesn't fit, and then nothing in the list was blanked."""
-    entry = _pictures(b"jpeg", b"A camera's own name")
+    entry = _pictures(b"SVQ3", b"A camera's own name")
     video = _movie(*_of_frames(FRAME, entry=entry + bytes(4)))
     stripped = strip_video_metadata(video)
     assert b"camera" not in stripped and b"appl" not in stripped and FRAME in stripped

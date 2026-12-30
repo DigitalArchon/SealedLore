@@ -23,6 +23,7 @@ from __future__ import annotations
 import struct
 import sys
 from array import array
+from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from heapq import merge
 from itertools import chain, islice
@@ -67,6 +68,31 @@ def boxes(data: _Bytes, start: int, end: int) -> Iterator[tuple[bytes, int, int,
         kind, payload, stop = box_at(data, offset, end)
         yield kind, offset, payload, stop
         offset = stop
+
+
+def media_data(data: _Bytes, end: int) -> list[tuple[int, int]]:
+    """Where the pictures and the sound of a file stand (whose boxes end at
+    `end`): each `mdat` box's contents, in the file's order."""
+    return [
+        (payload, stop)
+        for kind, _box, payload, stop in boxes(data, 0, end)
+        if kind == b"mdat" and payload < stop
+    ]
+
+
+_ZEROS = bytes(1 << 20)
+
+
+def zero(out: bytearray, start: int, stop: int) -> None:
+    """[start, stop) of `out` zeroed, a stretch at a time: a clip's worth of
+    zeros was made beside it, twice."""
+    if start >= stop:
+        return
+    with memoryview(out) as view:
+        while start < stop:
+            last = min(stop, start + len(_ZEROS))
+            view[start:last] = _ZEROS[: last - start]
+            start = last
 
 
 def child(data: _Bytes, start: int, end: int, wanted: bytes) -> tuple[int, int] | None:
@@ -229,7 +255,7 @@ _FARTHEST = 1 << 62
 _PAST_ANY_FILE = "a track's samples are said to stand past the end of any file"
 # More kinds of sound in one track than any has: each chunk is measured by
 # each (55 KB of them took 0.4 s, and twice that four times as long).
-_DESCRIPTIONS_MOST = 4
+_DESCRIPTIONS_MOST = 8
 
 
 class SampleTable(NamedTuple):
@@ -241,7 +267,8 @@ class SampleTable(NamedTuple):
     total: int  # how many samples there are
     sizes: array | None  # each one's, where they have their own
     by_frame: bool  # a player of sound may count it by the frame
-    frames: tuple[tuple[int, int], ...] = ()  # and then a chunk's size by those
+    sized: bool  # its sizes are real ones, not "1 a frame"
+    frames: tuple[tuple[int, int, bool], ...] = ()  # and then a chunk's size by those
 
 
 def _one_each(
@@ -356,12 +383,9 @@ def _sample_table(data: _Bytes, table: tuple[int, int], room: list[int]) -> Samp
         raise MetadataError(_TWO_WAYS)
     # Each sample one tick long, or so long that ffmpeg takes it for one.
     lasts = lasting[1::2]
-    by_frame = (
-        constant == 1
-        or (sizes is not None and max(sizes, default=0) <= 1)
-        or all(ticks == 1 or ticks > _SIGNED_MOST for ticks in lasts)
-    )
-    return SampleTable(offsets, runs, constant, total, sizes, by_frame)
+    said = constant > 1 or (sizes is not None and max(sizes, default=0) > 1)
+    by_frame = not said or all(ticks == 1 or ticks > _SIGNED_MOST for ticks in lasts)
+    return SampleTable(offsets, runs, constant, total, sizes, by_frame, said)
 
 
 # Sound kept as it was taken, a number for each channel of each frame: how
@@ -374,6 +398,8 @@ _BYTES_A_NUMBER = {
     b"ulaw": 1, b"alaw": 1, b"in24": 3, b"in32": 4, b"fl32": 4, b"fl64": 8,
 }  # fmt: skip
 _TWO_AT_LEAST = {b"twos", b"sowt", b"lpcm", b"ipcm", b"fpcm"}
+# And those whose description always says 16 bits, whatever they have: ISO's own.
+_BITS_BESIDE = {b"ipcm", b"fpcm"}
 # Sound packed so many frames to so many bytes for each channel, whatever
 # its description says (QuickTime's own kinds).
 _PACKED = {b"MAC3": (6, 2), b"MAC6": (6, 1), b"ima4": (64, 34), b"agsm": (160, 33)}
@@ -396,10 +422,11 @@ def entry_children(data: _Bytes, entry: Entry, pictures: bool) -> int:
 
 def _sound_by_its_description(
     data: _Bytes, track: Track, by_frame: bool
-) -> tuple[tuple[tuple[int, int], ...], bool]:
+) -> tuple[tuple[tuple[int, int, bool], ...], bool]:
     """How large a track's sound may be by its description rather than its
-    table: every (frames, the bytes they take together) that a player may go
-    by, and whether each description gives one. None for pictures.
+    table: every (frames, the bytes they take together, whether that is ever
+    their real size) that a player may go by, and whether each description
+    gives one. None for pictures.
 
     QuickTime counts uncompressed sound by the frame, "1 a frame" in the
     table, and the frame's real size is in the sound's own description;
@@ -410,11 +437,10 @@ def _sound_by_its_description(
     of its AAC would be with no compression, and chunks taken to be so reached
     over what stood beside them. The description has had
     three layouts, which players don't read alike. So each reading there is
-    counts, and a chunk is as large as the largest makes it (`_chunks`):
-    where the file is honest they agree."""
+    counts (`chunks`): where the file is honest they agree."""
     if track.handler == b"vide" or track.table is None:
         return (), True
-    found: dict[int, int] = {}
+    found: dict[tuple[int, int, bool], None] = {}  # in order, each once
     known, any_sound = True, track.handler == b"soun"
     for entry in entries(data, track.table):
         kind, at, stop = entry.kind, entry.payload, entry.stop
@@ -451,11 +477,10 @@ def _sound_by_its_description(
             ways.append((1, channels * wide))
         ways = [(held, taken) for held, taken in ways if taken]
         known = known and bool(ways)
-        for held, taken in ways:
-            found[held] = max(taken, found.get(held, 0))
+        found.update(dict.fromkeys((*way, kind not in _BITS_BESIDE) for way in ways))
         if len(found) > _DESCRIPTIONS_MOST:
             raise MetadataError("a track's sound is described in more ways than any is")
-    return tuple(found.items()), known and (bool(found) or not any_sound)
+    return tuple(found), known and (bool(found) or not any_sound)
 
 
 def read_table(data: _Bytes, track: Track, room: list[int]) -> SampleTable | None:
@@ -471,12 +496,13 @@ def read_table(data: _Bytes, track: Track, room: list[int]) -> SampleTable | Non
     return read._replace(frames=frames)
 
 
-def chunks(read: SampleTable) -> Iterator[tuple[int, int]]:
+def chunks(read: SampleTable, least: bool = False) -> Iterator[tuple[int, int]]:
     """Where a track's samples stand in the file, by its sample table: each
     chunk's (first byte, one past its last), one at a time and in the
-    table's order, a chunk of nothing among them. Never made a list of: a
-    chunk is four bytes of its table, and its place in a list forty times
-    that (a track of a million chunks took 145 MB)."""
+    table's order, a chunk of nothing among them; as large as the largest
+    reading of the track makes it, or with `least` as the smallest does.
+    Never made a list of: a chunk is four bytes of its table, and its place in
+    a list forty times that (a track of a million chunks took 145 MB)."""
     runs, constant, sizes, frames = read.runs, read.constant, read.sizes, read.frames
     run, sample, last = 0, 0, len(runs) - 3
     for chunk, offset in enumerate(read.offsets, 1):
@@ -484,21 +510,57 @@ def chunks(read: SampleTable) -> Iterator[tuple[int, int]]:
             run += 3
         samples = runs[run + 1]
         size = samples * constant if sizes is None else sum(sizes[sample : sample + samples])
-        for held, taken in frames:
-            size = max(size, -(-samples // held) * taken)
+        if frames:
+            ways = [
+                -(-samples // held) * taken
+                for held, taken, real in frames
+                if real or not (least and read.sized)
+            ]
+            if read.sized or not least:
+                ways.append(size)
+            size = min(ways) if least else max(ways)
         sample += samples
         if offset + size > _FARTHEST:
             raise MetadataError(_PAST_ANY_FILE)
         yield offset, offset + size
 
 
-def _in_order(read: SampleTable) -> Iterator[tuple[int, int]]:
+def samples(read: SampleTable, data: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    """Where each of a track's samples stands (first byte, one past its last),
+    one at a time and in the table's order, but for those of nothing.
+    MetadataError for one that isn't inside one of `data` (`media_data`), or
+    where they come to more bytes than those hold: two would be the same
+    ones, over and over."""
+    runs, constant, sizes = read.runs, read.constant, read.sizes
+    taken = read.total * constant if sizes is None else sum(sizes)
+    if taken > sum(high - low for low, high in data):
+        raise MetadataError("its tables say it has more pictures than it holds")
+    lows = [low for low, _high in data]
+    low = high = run = sample = 0
+    for chunk, first in enumerate(read.offsets, 1):
+        while run < len(runs) - 3 and runs[run + 3] <= chunk:
+            run += 3
+        for index in range(sample, sample + runs[run + 1]):
+            last = first + (constant if sizes is None else sizes[index])
+            if last == first:
+                continue
+            if not low <= first < last <= high:
+                at = bisect_right(lows, first) - 1
+                low, high = data[at] if at >= 0 else (0, 0)
+                if not low <= first < last <= high:
+                    raise MetadataError("a picture of it stands where no picture is")
+            yield first, last
+            first = last
+        sample += runs[run + 1]
+
+
+def _in_order(read: SampleTable, least: bool) -> Iterator[tuple[int, int]]:
     """A track's chunks by where they begin. Nearly every table is in that
     order already, and is read as it is gone through; one that isn't has to
     be put in it."""
     if all(map(le, read.offsets, islice(read.offsets, 1, None))):
-        return chunks(read)
-    return _sorted(chunks(read))
+        return chunks(read, least)
+    return _sorted(chunks(read, least))
 
 
 def _sorted(stretches: Iterable[tuple[int, int]]) -> Iterator[tuple[int, int]]:
@@ -513,18 +575,14 @@ def _sorted(stretches: Iterable[tuple[int, int]]) -> Iterator[tuple[int, int]]:
 
 
 def played(
-    data: _Bytes, end: int, kept: list[Track], room: list[int], fragments: bool
+    data: _Bytes, end: int, kept: list[SampleTable], fragments: bool, least: bool = False
 ) -> tuple[array, array]:
-    """Where the tracks that stay play from: stretches of the file as two
-    arrays, where each begins and where it ends, in order and joined where
-    they touch, each chunk as large as any reading of its track makes it, and
-    the samples of a movie's fragments with them. MetadataError where a table
-    can't be read one way."""
-    found: list[Iterator[tuple[int, int]]] = []
-    for track in kept:
-        read = read_table(data, track, room)
-        if read is not None:
-            found.append(_in_order(read))
+    """Where the tracks that stay play from, by their tables: stretches of the
+    file as two arrays, where each begins and where it ends, in order and
+    joined where they touch, each chunk as large as any reading of its track
+    makes it (with `least`, only as every one does), and the samples of a
+    movie's fragments with them."""
+    found = [_in_order(read, least) for read in kept]
     if fragments:
         found.append(_sorted(fragment_runs(data, end)))
     begins, ends = array("Q"), array("Q")

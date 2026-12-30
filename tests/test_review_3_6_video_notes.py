@@ -37,7 +37,7 @@ from tests.test_review_3_6_kinds_fixvideo import (
     _table,
     _track,
 )
-from tests.test_review_3_6_video_shapes import MVHD, SHOT_AT, _of_frames, _stsz
+from tests.test_review_3_6_video_shapes import MVHD, SHOT_AT, _drawn, _of_frames, _stsz
 
 # --- pictures that are each a file -------------------------------------------------------
 
@@ -178,8 +178,9 @@ def test_where_and_when_an_avchd_camera_was_goes_from_among_its_pictures(entries
     was copied into: the day, the hour, the place and the camera's make."""
     note = AVCHD + bytes([len(entries)]) + b"".join(entries)
     sei = b"\x06" + _escaped(bytes([5, len(note)]) + note + after)
-    frame = struct.pack(">I", len(sei)) + sei + FRAME
-    video = _movie(*_of_frames(frame, frame))
+    frame = struct.pack(">I", len(sei)) + sei + struct.pack(">I", len(FRAME)) + FRAME
+    setup = _box(b"avcC", b"\x01\x64\x00\x28\xff\xe1\x00")
+    video = _movie(*_of_frames(frame, frame, entry=_drawn(b"avc1", setup)))
 
     stripped = strip_video_metadata(video)
 
@@ -197,12 +198,13 @@ def test_where_and_when_an_avchd_camera_was_goes_from_among_its_pictures(entries
 
 
 def test_a_cameras_note_cut_short_costs_nothing_after_it():
-    """A guard: one that says more entries than its box has room for."""
+    """A guard: one that says more entries than its box has room for, in no
+    message a decoder would find: left, and said."""
     for note in (AVCHD, AVCHD + b"\xff", AVCHD + b"\xff" + PLACE):
         body = FRAME + note
         track = _track(1, b"vide", _pictures(), _table([(AT, len(body))]))
-        stripped = strip_video_metadata(_movie(body, track))
-        assert FRAME in stripped and PLACE not in stripped and stripped[-8:] == track[-8:]
+        kept = kept_but_for_its_tracks(_movie(body, track))
+        assert body in kept and kept[-8:] == track[-8:]
 
 
 def test_who_bought_a_song_from_itunes_goes():
@@ -271,12 +273,14 @@ def test_a_track_copied_by_a_program_that_couldnt_name_it_is_blanked():
 
 def test_samples_that_stand_nowhere_cost_no_pictures():
     """A table of places that counts none and holds some: a player that goes
-    on regardless (GStreamer) played what was then zeroed."""
-    body, where = _laid(("V", FRAME), ("V", FRAME))
+    on regardless (GStreamer) played what was then zeroed. (With nothing else
+    in the clip that plays, nothing was.)"""
+    body, where = _laid(("V", FRAME), ("S", TONE), ("V", FRAME))
     places = _full(b"stco", _numbers(0, *(at for at, _size in where["V"])))
     sizes = _stsz(len(FRAME), len(FRAME))
     track = _trak(1, b"vide", _pictures(), _stts((2, 9)), _stsc((1, 1, 1)), sizes, places)
-    assert kept_but_for_its_tracks(_movie(body, track)).count(FRAME) == 2
+    heard = _track(2, b"soun", _sound(), _table(where["S"]))
+    assert kept_but_for_its_tracks(_movie(body, track, heard)).count(FRAME) == 2
 
 
 @pytest.mark.parametrize("kind", [b"uuid", b"udta", b"junk", b"pict", b"PICT", b"prfl"])

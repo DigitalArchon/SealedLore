@@ -13,9 +13,10 @@ the last (Sept 2026). And whatever a writer leaves in padding (`free`,
 Sony camera's, the buyer's name in a song from iTunes), the name ffmpeg's own
 AAC encoder writes into the first frame of sound (the same "Lavc60.31.102", as
 fill data a decoder skips), where and when an AVCHD camera was, among its
-pictures, the EXIF of each picture of a motion JPEG and the text of each PNG of
-a sequence, any top-level box a player has no use for, and what follows the
-last box (an Insta360's whole log of where it was).
+pictures, whatever each picture of a motion JPEG or a PNG sequence holds
+besides itself (`storage.video_pictures`), any top-level box a player has no
+use for, and what follows the last box (an Insta360's whole log of where it
+was).
 
 Nothing is removed from the file, only blanked where it stands: a metadata
 box, padding, or any box that isn't one a player needs where it stands (at
@@ -46,9 +47,10 @@ blanked without losing them), one that plays from a box that has to be
 blanked, or that has a sample table where the format has none
 (`_blanked_what_plays`, `_hides_a_table`). One in which what stands among the
 pictures and the sound can't be told from them for certain (tables that can
-be read two ways, a movie in fragments with something among them that no
-track plays), or whose pictures hold notes that aren't looked for (a DV
-tape's say when they were taken: `_NOTES_WITHIN`), is `TracksKept`:
+be read two ways, sound that players size two ways with something past the
+smaller, a movie in fragments with something among them that no track plays),
+or whose pictures hold notes that aren't looked for (a DV tape's say when they
+were taken) or can't be followed (`storage.video_pictures`), is `TracksKept`:
 everything else could be blanked, and the error carries the clip so, for a
 caller that keeps it either way to keep that and say so. Never is a video
 given back as clean that still has one of those.
@@ -56,7 +58,9 @@ given back as clean that still has one of those.
 What stays, in a clip called clean: a codec's own setup and a sample group's
 description, whatever they hold, and what a copy-protected song needs to play,
 the buyer's name in it; the names other encoders than ffmpeg's, x264 and x265
-write into a stream (libfaac's); the brands in `ftyp`; and JPEG previews in a
+write into a stream (libfaac's), and any message beside H.264's or H.265's
+pictures but those two encoders' and an AVCHD camera's; an ICC profile in a
+picture that is a file of its own; the brands in `ftyp`; and JPEG previews in a
 track that says it is neither pictures nor sound but describes its samples as
 pictures (none is known to write them so). And two things go that some
 players use: a 360° video's old kind of description (a `uuid` of XML that
@@ -69,19 +73,16 @@ from __future__ import annotations
 
 import re
 import struct
-import zlib
 from array import array
 from bisect import bisect_left, bisect_right
 
 from sealedlore.storage.image_meta import (
     PICTURE_BRANDS,
-    PNG_SIGNATURE,
     MetadataError,
     bmff_brands,
-    orientation_alone,
-    png_keeps,
 )
 from sealedlore.storage.video_kinds import is_pictures, is_sound
+from sealedlore.storage.video_pictures import blank_notes
 from sealedlore.storage.video_tables import (
     Entry,
     Track,
@@ -95,6 +96,7 @@ from sealedlore.storage.video_tables import (
     entry_children,
     fragment_runs,
     handler_in,
+    media_data,
     number,
     numbers,
     played,
@@ -102,6 +104,7 @@ from sealedlore.storage.video_tables import (
     read_table,
     track_id,
     tracks,
+    zero,
 )
 
 # The boxes whose children are boxes, walked into, and for each the children
@@ -238,33 +241,6 @@ _MPEG4_BY_VERSION = ((55, 66, 100), (57, 66, 104))
 # clip ffmpeg made and named so came out different in every picture. In those
 # the name stays, whatever its version.
 _MPEG4_BY_NAME = {b"XVID", b"XVIX", b"RMP4", b"ZMP4", b"SIPP", b"DIVX"}
-# Pictures that are each a JPEG (motion JPEG), as sample entries name them.
-_JPEGS = {b"JPEG", b"MJPA", b"MJPG", b"AVDJ", b"AVRN", b"DMB1"}
-# A JPEG's EXIF, XMP and IPTC, by the marker, the length and the name each
-# begins with. No picture's own data holds the marker: 0xFF is followed there
-# by a zero or by a restart's number.
-_JPEG_NOTE = re.compile(
-    rb"\xff(?:\xe1(..)(?:Exif\0|http://ns\.adobe\.com/)|\xed(..)Photoshop 3\.0\0)", re.DOTALL
-)
-
-# Pictures that are each a PNG, and what a chunk of one that isn't the
-# picture's becomes: a name of nobody's, which a decoder goes over.
-_PNGS = {b"PNG ", b"PNG1", b"MPNG"}
-_PNG_NOTHING = b"skIp"
-# Pictures that hold notes of their own which aren't looked for: a DV tape's
-# say in every frame when they were taken, and each of the rest is a whole
-# file of its own kind, tags and all. A clip of those isn't called clean.
-_NOTES_WITHIN = {
-    b"DVC ", b"DVCP", b"DVPP", b"DV5N", b"DV5P", b"DVL ", b"DVLP", b"AVDV", b"AVD1",
-    b"DVHQ", b"DVHP", b"DVH2", b"DVH3", b"DVH4", b"DVH5", b"DVH6", b"DVSD", b"DVSL", b"DVHD",
-    b"DVCS", b"DVIS", b"DV25", b"DV50", b"CDVC", b"CDV5", b"CDVH", b"PDVC", b"SLDV", b"SL25",
-    b"TIFF", b"GIF ", b"DPX ", b"EXR ", b"TGA ", b"SGI ",
-}  # fmt: skip
-# What an AVCHD camera writes with its H.264 pictures (a note a decoder skips:
-# whose it is, then "MDPM"): how many entries, and each one's name and four
-# bytes, among them the date, the time, the place and the camera's make.
-_CAMERA_NOTE = bytes.fromhex("17ee8c60f84d11d98cd60800200c9a66") + b"MDPM"
-
 # The most chunks a file's tracks may name between them for what stands
 # between them to be blanked: four hours and a half of pictures at thirty a
 # second with their sound, every sample in a chunk of its own (a camera's clip
@@ -332,22 +308,9 @@ def video_kind(data: bytes) -> str | None:
 # --- blanking boxes ---------------------------------------------------------------------
 
 
-_ZEROS = bytes(1 << 20)
-
-
-def _zero(out: bytearray, start: int, stop: int) -> None:
-    """[start, stop) of `out` zeroed, a stretch at a time: a clip's worth of
-    zeros was made beside it, twice."""
-    with memoryview(out) as view:
-        while start < stop:
-            last = min(stop, start + len(_ZEROS))
-            view[start:last] = _ZEROS[: last - start]
-            start = last
-
-
 def _blank_box(out: bytearray, start: int, payload: int, stop: int) -> None:
     out[start + 4 : start + 8] = b"free"
-    _zero(out, payload, stop)
+    zero(out, payload, stop)
 
 
 # The boxes that say what a track's samples are and where they stand, and the
@@ -390,7 +353,7 @@ def _zero_times(out: bytearray, payload: int, stop: int) -> None:
     first = payload + 4
     end = first + (16 if out[payload] == 1 else 8)
     if end <= stop:
-        _zero(out, first, end)
+        zero(out, first, end)
 
 
 def _contents_end(out: bytearray, kind: bytes, payload: int, stop: int) -> int:
@@ -433,13 +396,13 @@ def _blank_entries(out: bytearray, payload: int, stop: int, handler: bytes, name
             if not sound and not pictures:
                 continue
             if pictures and at - first >= _COMPRESSOR[1]:
-                _zero(out, first + _VENDOR[0], first + _VENDOR[1])
+                zero(out, first + _VENDOR[0], first + _VENDOR[1])
                 _blank_compressor(out, first + _COMPRESSOR[0], first + _COMPRESSOR[1])
             _blank_notes(out, entry_children(out, entry, pictures), at)
             _blank_encoder_text(out, first, at, kind == b"mp4v", named)
     except MetadataError:
         return
-    _zero(out, at, stop)
+    zero(out, at, stop)
 
 
 def _blank_compressor(out: bytearray, first: int, last: int) -> None:
@@ -450,7 +413,7 @@ def _blank_compressor(out: bytearray, first: int, last: int) -> None:
             out[first] = len(name)
             first += 1 + len(name)
             break
-    _zero(out, first, last)
+    zero(out, first, last)
 
 
 def _blank_notes(out: bytearray, start: int, stop: int) -> None:
@@ -484,7 +447,7 @@ def _walk(out: bytearray, start: int, end: int, parent: bytes, named: bool) -> N
     offset = start
     while True:
         while end - offset < 8:  # no room for a box
-            _zero(out, offset, end)
+            zero(out, offset, end)
             if not inside:
                 return
             offset = end
@@ -503,7 +466,7 @@ def _walk(out: bytearray, start: int, end: int, parent: bytes, named: bool) -> N
             offset, end, known = payload, stop, _CHILDREN[kind]
             continue
         elif kind == b"hdlr":
-            _zero(out, payload + _HANDLER_NAME, stop)
+            zero(out, payload + _HANDLER_NAME, stop)
         elif kind == b"stsd":
             if _holds_a_table(out, payload, stop):
                 raise MetadataError(_TABLE_ASTRAY)
@@ -513,7 +476,7 @@ def _walk(out: bytearray, start: int, end: int, parent: bytes, named: bool) -> N
         else:
             if kind in _TIMED:
                 _zero_times(out, payload, stop)
-            _zero(out, _contents_end(out, kind, payload, stop), stop)
+            zero(out, _contents_end(out, kind, payload, stop), stop)
         offset = stop
 
 
@@ -532,13 +495,13 @@ def _blank_references(out: bytearray, payload: int, stop: int) -> None:
             continue
         rest = entry + 4  # after its version and flags
         if out[entry + 3] & 1:
-            _zero(out, rest, at)
+            zero(out, rest, at)
         elif any(out[rest:at]):
             raise MetadataError(
                 "its pictures or sound are kept in another file, which it names: that can't "
                 "be blanked"
             )
-    _zero(out, at, stop)
+    zero(out, at, stop)
 
 
 # --- what nothing plays, among what does --------------------------------------------------
@@ -577,12 +540,8 @@ def _blank_unplayed(out: bytearray, end: int, found: list[Track]) -> None:
     chunks all tracks name are counted against what a clip of this size can
     hold; those that play are joined as they are read, in the file's order,
     and what is between them is zeroed once."""
-    data: list[tuple[int, int]] = []  # each `mdat`'s contents, in the file's order
-    fragments = False
-    for top, _box, payload, stop in boxes(out, 0, end):
-        if top == b"mdat" and payload < stop:
-            data.append((payload, stop))
-        fragments = fragments or top == b"moof"
+    data = media_data(out, end)
+    fragments = any(top == b"moof" for top, *_place in boxes(out, 0, end))
     kept: list[Track] = []
     going: list[Track] = []
     for track in found:
@@ -599,15 +558,16 @@ def _blank_unplayed(out: bytearray, end: int, found: list[Track]) -> None:
     # have bytes (a still and silent clip from ffmpeg, as small as samples get,
     # has near eight bytes a chunk). Nor more than `_CHUNKS_MOST`.
     room = [min(_CHUNKS_MOST, sum(high - low for low, high in data))]
-    begins, ends = played(out, end, kept, room, fragments)
+    tables = [read for track in kept if (read := read_table(out, track, room)) is not None]
+    begins, ends = played(out, end, tables, fragments)
     if (why := _cant_blank(out, kept, going, fragments, bool(begins))) is not None:
-        left = between(begins, ends, data)
+        left = between(*played(out, end, tables, fragments, least=True), data)
         if going or any(_SOMETHING.search(out, low, high) for low, high in left):
             raise MetadataError(why)
     else:
         _check_apart(out, going, data, begins, ends, room)
         for low, high in between(begins, ends, data):
-            _zero(out, low, high)
+            zero(out, low, high)
         for track in going:
             _blank_box(out, track.box, track.payload, track.stop)
         _blank_mentions(out, kept)
@@ -615,6 +575,12 @@ def _blank_unplayed(out: bytearray, end: int, found: list[Track]) -> None:
         raise MetadataError(
             "a copy of its movie header stands among its pictures, which can't be told apart"
         )
+    if why is None and any(read.frames for read in tables):
+        # Sound that players size two ways: what only the larger plays was
+        # left, and is something.
+        surely = played(out, end, tables, fragments, least=True)
+        if any(_SOMETHING.search(out, low, high) for low, high in between(*surely, data)):
+            raise MetadataError("its sound can't be told from what stands beside it")
 
 
 def _cant_blank(
@@ -761,90 +727,10 @@ def _blank_encoder_text(out: bytearray, payload: int, stop: int, mpeg4: bool, na
         at = out.find(b"Lav", name.end() if name else at + 3, stop)
 
 
-def _blank_camera_notes(out: bytearray, payload: int, stop: int) -> None:
-    """An AVCHD camera's notes among its H.264 pictures (`_CAMERA_NOTE`), each
-    entry's name and what it says written over. The stream has a 3 after any
-    two zeros, for its own use, which a decoder takes out: as many of those
-    stay as there were, or the note would come out longer than it says."""
-    at = out.find(_CAMERA_NOTE, payload, stop)
-    while at != -1:
-        first = at + len(_CAMERA_NOTE) + 1
-        last, zeros, taken_out = first, 0, 0
-        left = 5 * out[first - 1] if first <= stop else 0
-        while last < stop:
-            byte = out[last]
-            if zeros == 2 and byte == 3:
-                zeros, taken_out = 0, taken_out + 1
-            elif left:
-                zeros = 0 if byte else min(2, zeros + 1)
-                left -= 1
-            else:
-                break
-            last += 1
-        blank = bytearray(b"\xff") * max(0, last - first)
-        blank[: 3 * taken_out] = b"\0\0\3" * taken_out
-        if taken_out and len(blank) > 3 * taken_out:
-            blank[3 * taken_out] = 1  # by the format, no larger than the 3 before it
-        out[first:last] = blank
-        at = out.find(_CAMERA_NOTE, first, stop)
-
-
-def _blank_jpeg_notes(out: bytearray, payload: int, stop: int) -> None:
-    """The EXIF, XMP and IPTC of each picture of a motion JPEG, zeroed where
-    they stand: a decoder goes over them by their length. All but which way
-    up the picture is, which players go by."""
-    for note in _JPEG_NOTE.finditer(out, payload, stop):
-        length = int.from_bytes(note[1] or note[2], "big")
-        first, last = note.start() + 4, min(note.start() + 2 + length, stop)
-        exif = out[first : first + 6] == b"Exif\0\0"
-        if not exif or not _leave_orientation(out, first + 6, last):
-            _zero(out, first, last)
-
-
-def _leave_orientation(out: bytearray, first: int, last: int) -> bool:
-    """An EXIF block with everything zeroed but which way up the picture is.
-    Whether it said."""
-    upright = orientation_alone(bytes(out[first:last]))
-    _zero(out, first, last)
-    if upright is None:
-        return False
-    # (The zeros it ends with may not all fit, and stand there already.)
-    kept = upright[: last - first]
-    out[first : first + len(kept)] = kept
-    return True
-
-
-def _blank_png_notes(out: bytearray, payload: int, stop: int) -> None:
-    """Every chunk of each PNG of a sequence that isn't the picture's (its
-    text, its EXIF, its time) zeroed where it stands, but for which way up the
-    picture is. A picture is gone through by its chunks, from its first bytes
-    to its last."""
-    at = out.find(PNG_SIGNATURE, payload, stop)
-    while at != -1:
-        at += len(PNG_SIGNATURE)
-        while stop - at >= 12:
-            length, kind = struct.unpack(">I4s", out[at : at + 8])
-            body, end = at + 8, at + 12 + length
-            if end > stop:
-                break
-            if not png_keeps(kind):
-                if kind != b"eXIf" or not _leave_orientation(out, body, end - 4):
-                    out[at + 4 : body] = _PNG_NOTHING
-                    _zero(out, body, end - 4)
-                with memoryview(out) as view:
-                    check = zlib.crc32(view[at + 4 : end - 4])
-                out[end - 4 : end] = struct.pack(">I", check)
-            at = end
-            if kind == b"IEND":
-                break
-        at = out.find(PNG_SIGNATURE, at, stop)
-
-
 def _read_by_name(out: bytearray, found: list[Track]) -> set[bytes]:
     """The names, in capitals, that the clip's tracks have for their samples,
-    of those that decide what of its pictures' notes and its encoder's is
-    looked for."""
-    telling = _MPEG4_BY_NAME | _JPEGS | _PNGS | _NOTES_WITHIN | {b"MP4V"}
+    of those a decoder goes by its encoder's name for."""
+    telling = _MPEG4_BY_NAME | {b"MP4V"}
     names: set[bytes] = set()
     for track in found:
         try:
@@ -863,7 +749,7 @@ class TracksKept(MetadataError):
     """A clip in which what is neither pictures nor sound couldn't be told
     from them for certain (why, in its words): its other tracks, a copy of its
     movie header, or something no track names; or whose pictures hold notes
-    that aren't looked for (`_NOTES_WITHIN`). Everything else of its hidden
+    that aren't looked for (`storage.video_pictures`). Everything else of its hidden
     data was blanked: `cleaned` is the clip so, those as they came. For a
     caller that keeps the clip either way, which keeps that and says so."""
 
@@ -930,14 +816,10 @@ def strip_video_metadata(data: bytes) -> bytes:
         # copy let go of before the second is made.
         del out
         out = bytearray(data)
+    within = blank_notes(out, end, found)
     for kind, box, payload, stop in boxes(out, 0, end):
         if kind == b"mdat":
             _blank_encoder_text(out, payload, stop, mpeg4, named)
-            _blank_camera_notes(out, payload, stop)
-            if names & _JPEGS:
-                _blank_jpeg_notes(out, payload, stop)
-            if names & _PNGS:
-                _blank_png_notes(out, payload, stop)
         elif kind in _STRUCTURAL and kind in _CHILDREN:
             _walk(out, payload, stop, kind, named)
         elif kind not in _STRUCTURAL:
@@ -946,16 +828,15 @@ def strip_video_metadata(data: bytes) -> bytes:
                 raise MetadataError(_TABLE_ASTRAY)
             _blank_box(out, box, payload, stop)
         else:
-            _zero(out, _contents_end(out, kind, payload, stop), stop)
-    _zero(out, end, len(out))
+            zero(out, _contents_end(out, kind, payload, stop), stop)
+    zero(out, end, len(out))
     if 8 <= len(out) - end < 1 << 32:  # what follows the last box, made one
         out[end : end + 8] = struct.pack(">I4s", len(out) - end, b"free")
     if _blanked_what_plays(data, out, end):
         raise MetadataError(
             "its pictures or sound are kept in a part of the file that has to be blanked"
         )
-    if kept is None and names & _NOTES_WITHIN:
-        kept = "its pictures hold notes of their own (when each was taken, or a file's tags)"
+    kept = kept or within
     if kept is not None:
         raise TracksKept(kept, bytes(out))
     return bytes(out)

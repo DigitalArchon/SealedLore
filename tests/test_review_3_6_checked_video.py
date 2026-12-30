@@ -290,7 +290,7 @@ def test_pictures_named_as_in_an_avi_are_pictures():
     """ffmpeg knows an AVI's names for pictures in a QuickTime movie too,
     in small letters or capitals: such a track under another handler was
     zeroed as data."""
-    for name in (b"H264", b"xvid", b"MJPG", b"AVC1"):
+    for name in (b"H264", b"xvid", b"DX50", b"AVC1"):
         body, where = _laid(("O", FRAME), ("G", GPS), ("S", TONE))
         video = _movie(
             body,
