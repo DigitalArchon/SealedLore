@@ -26,7 +26,15 @@ import json
 import re
 from typing import Any
 
-from sealedlore.storage.atomic import MAX_NESTING, nests_deeper, outside_json, whole_characters
+from sealedlore.storage.atomic import (
+    CONTAINERS_USUAL,
+    MAX_NESTING,
+    NestedTooDeep,
+    TooManyItems,
+    nests_deeper,
+    outside_json,
+    whole_characters,
+)
 
 # How deep what is taken from a reply may nest. No shape any prompt asks for
 # nests past seven (a review's change that adds a character with skills); a
@@ -68,6 +76,14 @@ def extract_json(text: str, kind: type[dict] | type[list], what: str) -> Any:
 
 def _extracted(text: str, kind: type[dict] | type[list], what: str) -> Any:
     opener, closer = ("{", "}") if kind is dict else ("[", "]")
+    if _holds_too_many(text):
+        # Before anything below looks at it: the fence, the depth and every
+        # repair read a reply a character at a time, and the last repair
+        # parses with a decoder of its own. A reply of four million empty
+        # lists was refused by `outside_json`, taken for one that needed
+        # repair, gone over four times more and then read all the same: ten
+        # seconds and 400 MB for 12 MB of reply.
+        raise ValueError(_too_many(what))
     cleaned = _FENCE.sub("", text.strip())
     if _nests_past(cleaned, MAX_NESTING):
         # Before any of the repairs below parses it: one reads its last whole
@@ -84,6 +100,12 @@ def _extracted(text: str, kind: type[dict] | type[list], what: str) -> Any:
     span = cleaned[start : end + 1]
     try:
         data = outside_json(span)
+    except TooManyItems as exc:
+        # The reply's refusal, not a slip to repair: every repair would be
+        # refused the same way, after going over all of it.
+        raise ValueError(_too_many(what)) from exc
+    except NestedTooDeep as exc:
+        raise ValueError(f"the {what} was nested deeper than {MAX_NESTING} levels") from exc
     except json.JSONDecodeError as exc:
         data = _repaired(span)
         if data is None:
@@ -95,6 +117,20 @@ def _extracted(text: str, kind: type[dict] | type[list], what: str) -> Any:
     if not isinstance(data, kind):
         raise ValueError(f"the reply held no {what}")
     return data
+
+
+def _holds_too_many(text: str) -> bool:
+    """Whether the text holds more lists and objects than `outside_json`
+    reads of anything from outside, counted as it counts them: in the text,
+    brackets inside strings and in the words round the value too. No reply
+    comes near (a review of a thousand changes holds a few thousand)."""
+    if len(text) <= CONTAINERS_USUAL:
+        return False  # each takes a character at least
+    return text.count("[") + text.count("{") > CONTAINERS_USUAL
+
+
+def _too_many(what: str) -> str:
+    return f"the reply held millions of lists or objects, far more than any {what} holds"
 
 
 def _nests_past(text: str, limit: int) -> bool:
@@ -229,7 +265,11 @@ def _next(text: str, index: int) -> str:
 
 
 def _last_whole(text: str, opener: str, kind: type) -> Any:
-    """The last complete top-level value of `kind` in the text, if any parse."""
+    """The last complete top-level value of `kind` in the text, if any parse.
+    Nothing is read of a text `outside_json` would refuse for what it holds:
+    the decoder here is json's own, which counts nothing."""
+    if _holds_too_many(text):
+        return None
     decoder = json.JSONDecoder()
     found: Any = None
     position = text.find(opener)
