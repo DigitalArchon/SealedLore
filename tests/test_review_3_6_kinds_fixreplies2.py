@@ -12,7 +12,8 @@ import httpx
 import pytest
 
 from sealedlore.call_log import CALLS
-from sealedlore.engine import jsonreply
+from sealedlore.engine import authoring, jsonreply
+from sealedlore.engine.authoring import parse_review
 from sealedlore.engine.images import ImageRequest, run_image_request
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.session import StorySession
@@ -453,3 +454,41 @@ def test_what_is_left_out_is_only_counted_never_decoded():
     reply = client.generate(build_image_payload("m", "p", "1k", 1, []))
     # The broken base64 and the https link past the limit would be pictures.
     assert len(reply.images) == 32 and reply.left_out == 2
+
+
+# --- how many changes a review may propose --------------------------------------------------
+
+
+def test_a_review_of_a_large_lorebook_is_taken_whole(tmp_path, story, cast):
+    """A review was held to 100 changes, which an honest one reaches: asked
+    to switch off every entry about later events in a lorebook of a few
+    hundred (a change is some fifty tokens, and the review has its model's
+    whole output limit), it was cut at the hundredth, with a note."""
+    lore = [LoreEntry(title=f"Entry {i}", content=f"What happens in year {i}.") for i in range(320)]
+    session = _session(tmp_path, story, cast, lore=lore)
+    reply = {
+        "summary": "Later events are switched off.",
+        "changes": [
+            {"kind": "lore_disable", "target": entry.title, "reason": "Not yet."} for entry in lore
+        ],
+        "cannot_fix": [f"Entry {i} names a year the story hasn't reached." for i in range(150)],
+        "app_findings": [{"problem": f"Problem {i}."} for i in range(150)],
+    }
+    review = parse_review(json.dumps(reply), session.bundle)
+    assert len(review.changes) == 320 and review.changes[-1].target == "Entry 319"
+    assert len(review.cannot_fix) == 150 and len(review.app_findings) == 150
+    assert not any("at most" in note for note in review.cannot_fix)
+    assert authoring.REVIEW_CHANGES_MOST == authoring.REVIEW_NOTES_MOST == 1_000
+
+
+def test_a_review_past_a_thousand_changes_still_says_how_many_were_left_out(tmp_path, story, cast):
+    """A guard: a reply of tens of thousands is still cut, and says so."""
+    session = _session(tmp_path, story, cast)
+    change = {"kind": "style", "field": "notes", "value": "More talk.", "reason": "r"}
+    reply = {"summary": "s", "changes": [change] * 1_250, "cannot_fix": ["A note."] * 3_000}
+    review = parse_review(json.dumps(reply), session.bundle)
+    assert len(review.changes) == 1_000
+    assert review.cannot_fix[-2:] == [
+        "The review left out 2,000 more notes: 1,000 at most are taken.",
+        "The review left out 250 more proposed changes: 1,000 at most are taken.",
+    ]

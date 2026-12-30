@@ -477,14 +477,19 @@ def _list(value: object) -> list[dict[str, Any]]:
 DRAFT_CAST_MOST = 50
 DRAFT_SUPPORTING_MOST = 100
 DRAFT_LORE_MOST = 300
-REVIEW_CHANGES_MOST = 100
-REVIEW_NOTES_MOST = 100
+# A review has its model's whole output limit, and a change is some fifty
+# tokens: asked to switch off or hold back the entries about later events in
+# a lorebook of a few hundred, it honestly proposes more than a hundred, with
+# a note for each it couldn't change. So a thousand, not the hundred these
+# were at first.
+REVIEW_CHANGES_MOST = 1_000
+REVIEW_NOTES_MOST = 1_000
 
 
 def _at_most(items: list[Any], most: int, what: str, said: list[str]) -> list[Any]:
     """The first `most` of `items`, with how many more were left out said."""
     if len(items) > most:
-        said.append(f"left out {len(items) - most:,} more {what}: {most} at most are taken")
+        said.append(f"left out {len(items) - most:,} more {what}: {most:,} at most are taken")
     return items[:most]
 
 

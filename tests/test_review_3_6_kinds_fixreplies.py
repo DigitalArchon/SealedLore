@@ -1118,14 +1118,16 @@ def test_a_review_proposes_only_so_many_changes(tmp_path, story, cast):
         "app_findings": [{"problem": f"Problem {i}."} for i in range(1500)],
     }
     review = parse_review(json.dumps(reply), session.bundle)
+    # (A thousand of each: a hundred, as it was at first, is within reach of
+    # an honest review of a lorebook of a few hundred entries.)
     most = authoring.REVIEW_CHANGES_MOST
-    assert len(review.changes) == most == 100 and review.changes[-1].value == "Note 99."
-    assert len(review.app_findings) == authoring.REVIEW_NOTES_MOST == 100
-    assert len(review.cannot_fix) == 103
+    assert len(review.changes) == most == 1_000 and review.changes[-1].value == "Note 999."
+    assert len(review.app_findings) == authoring.REVIEW_NOTES_MOST == 1_000
+    assert len(review.cannot_fix) == 1_003
     assert review.cannot_fix[-3:] == [
-        "The review left out 1,400 more notes: 100 at most are taken.",
-        "The review left out 1,400 more findings about SealedLore: 100 at most are taken.",
-        "The review left out 1,400 more proposed changes: 100 at most are taken.",
+        "The review left out 500 more notes: 1,000 at most are taken.",
+        "The review left out 500 more findings about SealedLore: 1,000 at most are taken.",
+        "The review left out 500 more proposed changes: 1,000 at most are taken.",
     ]
     # One of ordinary size is taken whole, with nothing said.
     reply = {"summary": "s", "changes": [change] * 3, "cannot_fix": ["A note."]}
