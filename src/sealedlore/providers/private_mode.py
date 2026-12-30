@@ -59,7 +59,12 @@ from sealedlore.models.config import (
     require_https,  # noqa: F401 - the rule the SDK's redirects are held to, by this name
     shown,
 )
-from sealedlore.providers.base import ChatRequest, ProviderError, StreamCancelled, relay_said
+from sealedlore.providers.base import (
+    ChatRequest,
+    ProviderError,
+    StreamCancelled,
+    endpoint_words,
+)
 from sealedlore.providers.http import make_client, reply_json
 from sealedlore.providers.openai_compat import OpenAICompatibleProvider
 from sealedlore.providers.private_catalog import fetch_private_ids, offered, offers_private_mode
@@ -87,10 +92,17 @@ from sealedlore.providers.sealed_ehbp import (  # noqa: F401
     sdk_verify,
     windows_roots,
 )
+from sealedlore.providers.streaming import error_code
 from sealedlore.providers.tee import is_private_mode
 from sealedlore.providers.wire import to_wire_messages
 
 RELAY_PATH = "/api/v1/private/tinfoil"
+# The code of the relay's refusal while it has Private Mode paused on an account,
+# every private/ model with it: one that was asked for kept being answered as
+# another (live, Dec 30 2026, private/deepseek-v4-1-flash, which was being
+# replaced; "Retry-After: 60", and still paused minutes later). Asking again after
+# each refusal, as after any 429 or 502, is what brings it on.
+MISMATCH_PAUSED = "private_model_mismatch_paused"
 PREFLIGHT_TIMEOUT_SECONDS = 30.0
 ENCLAVE_URL_HEADER = "X-Tinfoil-Enclave-Url"
 
@@ -259,12 +271,16 @@ class PrivateModeProvider(SealedEhbpProvider):
                 raise ModelRetired(model, status_code=response.status_code)
             # The relay's own words, said as its (error_detail would add them
             # to a dialog as they came).
-            said = relay_said(response.text, RELAY_SAID_CHARS)
-            raise ProviderError(
+            said = endpoint_words(response.text, RELAY_SAID_CHARS)
+            why = self._not_again(response.text)
+            refused = ProviderError(
                 f"nano-gpt refused the Private Mode request (HTTP {response.status_code})"
+                + (f": {why}" if why else "")
                 + (f"; NanoGPT's relay said (unauthenticated): {said}" if said else ""),
                 status_code=response.status_code,
             )
+            refused.final = bool(why)
+            raise refused
         try:
             data = reply_json(response)
         except ValueError as exc:
@@ -307,6 +323,22 @@ class PrivateModeProvider(SealedEhbpProvider):
         # And nano-gpt saying the request went the private way at all.
         if response.headers.get("x-nanogpt-private-mode") != "tinfoil":
             raise ProviderError("the reply didn't come back through Private Mode; refused")
+
+    def _not_again(self, written: str) -> str:
+        code = error_code(written)
+        if code == MISMATCH_PAUSED:
+            return (
+                "NanoGPT has paused Private Mode on your account for a while, every private/ "
+                "model with it, because one that was asked for kept being answered as another. "
+                "Choose another model in place of that one, and wait some minutes"
+            )
+        if "model_mismatch" in code:
+            return (
+                "the private model asked for was answered as another model, so NanoGPT refused "
+                "the reply. It may have been replaced: choose another private model. It wasn't "
+                "asked again, as NanoGPT pauses Private Mode on an account this keeps happening to"
+            )
+        return ""
 
     def _may_resend(self, error: ProviderError) -> bool:
         return _missing_seal(error)

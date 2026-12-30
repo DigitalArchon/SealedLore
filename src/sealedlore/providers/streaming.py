@@ -251,7 +251,7 @@ def _seconds(value: str | None) -> float | None:
         return None  # an HTTP date; the default will do
 
 
-def _error_code(body: str) -> str:
+def error_code(body: str) -> str:
     """The `error.code` an OpenAI-shaped error body names, or ""."""
     try:
         data = outside_json(body)
@@ -413,7 +413,7 @@ class StreamingHttpProvider(ChatProvider):
         status, its body (the endpoint's own words, as far as ERROR_BODY_BYTES)
         and how long it asked us to wait."""
         body = read_start(response).decode("utf-8", errors="replace")
-        said = FINAL_REFUSALS.get(_error_code(body), "")
+        said = FINAL_REFUSALS.get(error_code(body), "")
         error = ProviderError(
             f"{url} returned HTTP {response.status_code}" + (f": {said}" if said else ""),
             status_code=response.status_code,

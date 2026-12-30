@@ -74,6 +74,7 @@ from sealedlore.providers.base import (
     ProviderError,
     StreamCancelled,
     StreamEvent,
+    endpoint_words,
     relay_said,
 )
 from sealedlore.providers.connect import make_stoppable
@@ -632,18 +633,21 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
         """What the relay wrote in refusing: never sealed, so never taken for
         the model's words (an instruction to the reader in it, say). Said as
         the relay's, on one line, without control or invisible characters
-        (`relay_said`), and short; the words themselves are kept only for
+        (`endpoint_words`), and short; the words themselves are kept only for
         `_may_resend`, with whether the refusal came back the enclave's way."""
         from ehbp.protocol import RESPONSE_NONCE_HEADER
 
         error = super()._http_error(url, response)
         written = error.body or ""
-        said = relay_said(written, RELAY_SAID_CHARS)
+        said = endpoint_words(written, RELAY_SAID_CHARS)
+        why = self._not_again(written)
         labelled = ProviderError(
-            f"{error}; {self.relay_name} said (unauthenticated): {said}" if said else str(error),
+            (f"{error}: {why}" if why else str(error))
+            + (f"; {self.relay_name} said (unauthenticated): {said}" if said else ""),
             status_code=error.status_code,
         )
         labelled.retry_after = error.retry_after
+        labelled.final = error.final or bool(why)
         labelled.relay_body = written
         labelled.through_enclave = RESPONSE_NONCE_HEADER in response.headers
         return labelled
@@ -652,6 +656,11 @@ class SealedEhbpProvider(OpenAICompatibleProvider):
         if not (finish_reason and saw_done):
             # The proxy's private_stream_incomplete: whatever came may be partial.
             raise ProviderError("the encrypted reply ended before it was complete")
+
+    def _not_again(self, written: str) -> str:
+        """Why a refusal the relay `written` isn't one to ask again after,
+        whatever its status, with what to do about it; "" for any other."""
+        return ""
 
     def _may_resend(self, error: ProviderError) -> bool:
         """A refusal, before anything was run, that the request may be sent
