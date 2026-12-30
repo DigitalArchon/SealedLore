@@ -517,10 +517,16 @@ def mp4_box(kind: bytes, payload: bytes) -> bytes:
 MARK = b"MARKER-48.8566N"
 
 
-def track(handler: bytes, entry: bytes) -> bytes:
+def track(handler: bytes, entry: bytes, at: int = 0, size: int = 0) -> bytes:
+    """A track of one sample, `size` bytes at `at` (none: nothing in it)."""
     hdlr = mp4_box(b"hdlr", bytes(8) + handler + bytes(12) + b"Handler " + MARK + b"\x00")
-    stsd = mp4_box(b"stsd", b"\x00\x00\x00\x00\x00\x00\x00\x01" + entry)
-    return mp4_box(b"trak", mp4_box(b"mdia", hdlr + mp4_box(b"minf", mp4_box(b"stbl", stsd))))
+    tables = mp4_box(b"stsd", bytes(7) + b"\x01" + entry)
+    if size:
+        tables += mp4_box(b"stts", struct.pack(">4I", 0, 1, 1, 100))
+        tables += mp4_box(b"stsc", struct.pack(">5I", 0, 1, 1, 1, 1))
+        tables += mp4_box(b"stsz", struct.pack(">4I", 0, 0, 1, size))
+        tables += mp4_box(b"stco", struct.pack(">3I", 0, 1, at))
+    return mp4_box(b"trak", mp4_box(b"mdia", hdlr + mp4_box(b"minf", mp4_box(b"stbl", tables))))
 
 
 def test_a_videos_padding_names_and_unknown_boxes_are_blanked_in_place():
@@ -530,17 +536,16 @@ def test_a_videos_padding_names_and_unknown_boxes_are_blanked_in_place():
     avc1 = mp4_box(b"avc1", bytes(12) + b"FFMP" + bytes(26) + b"\x0f" + MARK + bytes(16) + bytes(4))
     sound = bytes(8) + bytes(20) + mp4_box(b"esds", b"\x03" * 40)  # its own layout: kept
     mp4a = mp4_box(b"mp4a", sound)
-    sidx = mp4_box(b"sidx", b"\x01" * 24)
-    moov = mp4_box(b"moov", mp4_box(b"free", MARK) + track(b"vide", avc1) + track(b"soun", mp4a))
-    video = (
+    sidx = mp4_box(b"sidx", bytes(4) + b"\x01" * 18 + b"\x00\x01" + b"\x01" * 12)
+    before = (
         mp4_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
         + mp4_box(b"free", MARK)
         + mp4_box(b"skip", MARK)
         + mp4_box(b"zzzz", MARK)
-        + moov
-        + sidx
-        + mp4_box(b"mdat", b"\x00\x00\x00\x01")
     )
+    pictures = track(b"vide", avc1, len(before) + 8, 4)
+    moov = mp4_box(b"moov", mp4_box(b"free", MARK) + pictures + track(b"soun", mp4a))
+    video = before + mp4_box(b"mdat", b"\x00\x00\x00\x01") + moov + sidx
     stripped = strip_video_metadata(video)
     assert len(stripped) == len(video) and MARK not in stripped and b"FFMP" not in stripped
     assert sound in stripped and sidx in stripped, "what a player reads is kept"
@@ -556,8 +561,11 @@ def test_ffmpegs_name_in_the_sound_is_blanked_and_nothing_round_it():
     round it, and anything that only begins like it, stay."""
     frame = b"\xde\x02\x00" + b"Lavc60.31.102" + b"\x00\x02\x34"
     near = b"Lavc\x9a" + b"Lavc60\x01" + b"Lavc60.31\x05" + b"Lavc.31.102\x00"
-    moov = mp4_box(b"moov", track(b"soun", mp4_box(b"mp4a", bytes(28))))
-    video = mp4_box(b"ftyp", b"isom\x00\x00\x02\x00isom") + moov + mp4_box(b"mdat", frame + near)
+    ftyp = mp4_box(b"ftyp", b"isom\x00\x00\x02\x00isom")
+    entry, size = mp4_box(b"mp4a", bytes(28)), len(frame + near)
+    at = len(ftyp) + 8 + len(track(b"soun", entry, 1, size)) + 8
+    moov = mp4_box(b"moov", track(b"soun", entry, at, size))
+    video = ftyp + moov + mp4_box(b"mdat", frame + near)
     stripped = strip_video_metadata(video)
     assert len(stripped) == len(video) and b"Lavc60.31.102" not in stripped
     assert stripped.endswith(b"\xde\x02\x00" + b" " * 13 + b"\x00\x02\x34" + near)

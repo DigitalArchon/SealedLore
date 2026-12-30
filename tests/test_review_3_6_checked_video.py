@@ -26,6 +26,7 @@ from tests.test_review_3_6_kinds_fixvideo import (
     _pictures,
     _sound,
     _table,
+    _times,
     _track,
 )
 
@@ -61,7 +62,9 @@ def _trak(
     tkhd = _full(b"tkhd", bytes(8) + _numbers(number) + bytes(68))
     hdlr = _full(b"hdlr", bytes(4) + handler + bytes(12) + b"Handler\0")
     also = _full(b"hdlr", b"dhlr" + second + bytes(12)) if second else b""
-    stbl = _box(b"stbl", _full(b"stsd", _numbers(1) + entry) + b"".join(tables))
+    held = b"".join(tables)
+    times = b"" if b"stts" in held else _times(held)
+    stbl = _box(b"stbl", _full(b"stsd", _numbers(1) + entry) + times + held)
     dref = _full(b"dref", _numbers(1) + _full(b"url ", flags=1))
     minf = _box(b"minf", also + _box(b"dinf", dref) + stbl)
     return _box(b"trak", tkhd + _box(b"mdia", _full(b"mdhd", bytes(20)) + hdlr + minf) + more)
@@ -107,12 +110,11 @@ def test_a_phones_unfinished_movie_header_among_the_pictures_goes(others):
 def test_a_header_among_pictures_that_cant_be_told_apart_is_never_called_clean():
     """Where the tables don't say for certain what plays (here samples with
     places of their own beside the table's), nothing among the pictures can
-    be zeroed: the clip isn't clean, and is only passed over as before when
-    there is no such copy in it."""
+    be zeroed: the clip isn't clean, unless all of it plays."""
     body, where = _laid(("V", FRAME), ("X", UNFINISHED), ("V", FRAME))
     beside = _table(where["V"]) + _full(b"saio", _numbers(1, AT))
 
-    with pytest.raises(TracksKept, match="copy of its movie header") as refused:
+    with pytest.raises(TracksKept, match="keys are kept among them") as refused:
         strip_video_metadata(_movie(body, _trak(1, b"vide", _pictures(), beside)))
     assert body in refused.value.cleaned
 

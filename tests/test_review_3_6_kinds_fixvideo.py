@@ -69,6 +69,13 @@ def _table(chunks: list[tuple[int, int]], *, a_frame: int = 0) -> bytes:
     return stsc + stsz + _full(b"stco", count + offsets)
 
 
+def _times(tables: bytes) -> bytes:
+    """An stts for as many samples as the stsz among `tables` counts."""
+    if (at := tables.find(b"stsz")) == -1:
+        return _full(b"stts", bytes(4))
+    return _full(b"stts", struct.pack(">I", 1) + tables[at + 12 : at + 16] + struct.pack(">I", 100))
+
+
 def _track(
     number: int, handler: bytes, entries: bytes | None, tables: bytes, how_many: int = 1
 ) -> bytes:
@@ -78,7 +85,7 @@ def _track(
     tkhd = _full(b"tkhd", bytes(8) + struct.pack(">I", number) + bytes(68))
     hdlr = _full(b"hdlr", bytes(4) + handler + bytes(12) + b"Handler\0")
     stsd = b"" if entries is None else _full(b"stsd", struct.pack(">I", how_many) + entries)
-    stbl = _box(b"stbl", stsd + _full(b"stts", bytes(4)) + tables)
+    stbl = _box(b"stbl", stsd + _times(tables) + tables)
     dref = _full(b"dref", struct.pack(">I", 1) + _full(b"url ", flags=1))
     minf = _box(b"minf", _box(b"dinf", dref) + stbl)
     return _box(b"trak", tkhd + _box(b"mdia", _full(b"mdhd", bytes(20)) + hdlr + minf))
@@ -416,7 +423,7 @@ def test_only_sound_that_is_plainly_a_byte_a_frame_is_taken_at_its_tables_word(e
         stripped = strip_video_metadata(video)
         assert GPS not in stripped and bytes(range(1, FRAMES + 1)) in stripped
     else:
-        with pytest.raises(MetadataError, match="can't be told from the video's"):
+        with pytest.raises(MetadataError, match="can't be told from the video's|no frame's size"):
             strip_video_metadata(video)
 
 

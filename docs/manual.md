@@ -3820,8 +3820,10 @@ handler names and padding are blanked in place. So is everything among the
 pictures and the sound that is neither: subtitles, a timecode track, a
 camera's or phone's location data, and the copies of the movie header an
 iPhone leaves there as it records, with the place, the time and the phone in
-them. So is a QuickTime alias to the file a clip was made from. (The version
-of an old encoder stays where players need it to read the pictures rightly.)
+them. So is whatever follows the movie in its file (an action camera's log),
+the photo data in each frame of a motion JPEG, and a QuickTime alias to the
+file a clip was made from. (An encoder's name or version stays where players
+need it to read the pictures rightly.)
 It shows as its first frame: click to play it in place, with sound and a
 position bar. Its ⋯ menu opens it in your default player, saves it, shows its
 prompt, makes the next video from its last frame, or uses that frame as a
@@ -3829,12 +3831,15 @@ reference picture. Videos are listed on the Media page and saved by **Save
 all…**. A story backup of a story with videos asks whether to put them in
 (they are megabytes each) or leave them out.
 
-A clip of your own added on a card's Files tab is cleaned the same way. One
-whose hidden data can't be removed (any WebM, a movie whose pictures are in
-another file) is kept as it came, and the app says so. One in which what is
-neither pictures nor sound can't be told from them for certain (a clip in
-fragments, or with tables that can be read more than one way) has everything
-else removed, and the app says that this stayed.
+A clip of your own added on a card's Files tab, an MP4 or a QuickTime movie
+(an iPhone's Live Photo too), is cleaned the same way. One whose hidden data
+can't be removed (any WebM, a movie whose pictures are in another file, one cut
+short) is kept as it came, and the app says so. One in which what is neither
+pictures nor sound can't be told from them for certain (a clip in fragments
+with something among them that nothing plays, or with tables that can be read
+more than one way) has everything else removed, and the app says that this
+stayed. A 360° clip whose view is described in the old way plays flat
+afterwards, since that description is hidden data too.
 
 The default is Seedance 2.5 at 480p for 5 seconds with sound, on NanoGPT
 ($0.90 when this was written). **Settings → Video** also takes another

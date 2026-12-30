@@ -404,7 +404,7 @@ SECRET = b"GPS 47.3769N 8.5417E owner=John Smith serial=SN-0042"
 def test_a_videos_boxes_nobody_listed_are_blanked_wherever_they_are():
     """Unknown boxes were blanked at the top of the file only: one inside
     the movie header, a track or its sample table kept whatever it held."""
-    stsd = _box(b"stsd", bytes(8) + _box(b"mp4a", bytes(28)))
+    stsd = _box(b"stsd", bytes(7) + b"\x01" + _box(b"mp4a", bytes(28)))
     stco = _box(b"stco", bytes(4) + struct.pack(">II", 1, 4242))
     stbl = _box(b"stbl", stsd + _box(b"XtrA", SECRET) + stco)
     hdlr = _box(b"hdlr", bytes(8) + b"soun" + bytes(12) + b"h\x00")
@@ -412,7 +412,7 @@ def test_a_videos_boxes_nobody_listed_are_blanked_wherever_they_are():
         b"mdia", _box(b"mdhd", bytes(24)) + hdlr + _box(b"minf", stbl + _box(b"nope", SECRET))
     )
     trak = _box(b"trak", _box(b"tkhd", bytes(84)) + mdia + _box(b"loci", SECRET))
-    nested = _box(b"trak", _box(b"trak", _box(b"stbl", _box(b"stco", SECRET))))
+    nested = _box(b"trak", _box(b"trak", _box(b"stbl", _box(b"stss", SECRET))))
     moov = _box(b"moov", _box(b"mvhd", bytes(100)) + trak + nested + _box(b"gps ", SECRET))
     moof = _box(
         b"moof",

@@ -33,7 +33,8 @@ from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import DiskPictures
 from sealedlore.storage.repository import load_story_bundle, save_story_bundle
-from sealedlore.storage.video_meta import TracksKept, _boxes, strip_video_metadata
+from sealedlore.storage.video_meta import TracksKept, strip_video_metadata
+from sealedlore.storage.video_tables import boxes as _boxes
 from tests.test_images import PNG
 from tests.test_saving import _saved_twice, _turn_saved, bundle_of, chain
 
@@ -759,7 +760,8 @@ def _mp4_track(
     stco = _mp4_box(
         b"stco", bytes(4) + count + b"".join(struct.pack(">I", at) for at, _s in samples)
     )
-    stbl = _mp4_box(b"stbl", stsd + _mp4_box(b"stts", bytes(8)) + stsc + stsz + stco)
+    stts = _mp4_box(b"stts", bytes(4) + struct.pack(">II", 1, len(samples)) + struct.pack(">I", 9))
+    stbl = _mp4_box(b"stbl", stsd + stts + stsc + stsz + stco)
     here = _mp4_box(b"url ", b"\x00\x00\x00\x01") if reference is None else reference
     dref = _mp4_box(b"dref", bytes(4) + struct.pack(">I", 1) + here)
     minf = _mp4_box(b"minf", _mp4_box(b"nmhd", bytes(4)) + _mp4_box(b"dinf", dref) + stbl)
