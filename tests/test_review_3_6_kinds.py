@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 import zipfile
 import zlib
 from pathlib import Path
@@ -1436,3 +1437,61 @@ def test_a_suggestion_naming_held_back_lore_by_its_filled_title_is_told_to_no_mo
     sent = "\n".join(part.text for message in request.messages for part in message.parts)
     assert "The mill race" in sent  # a guard: what names nothing hidden is told
     assert "debt to the Camp" not in sent
+
+
+# --- what a reader of the video stripper's rework found --------------------------------------
+
+
+def test_a_clip_whose_tracks_cant_be_followed_still_loses_its_other_hidden_data():
+    """A clip with a track that is neither pictures nor sound, whose samples
+    can't be found for certain, was refused whole: kept as it came, with
+    where it was shot and when, where the version before tracks were looked
+    at blanked those; and on its way in with a backup, a scenario or a card
+    nobody was told. Everything but those tracks is blanked, and the answer
+    says which it is (`TracksKept`)."""
+    from sealedlore.storage.image_meta import stripped_or_same
+    from sealedlore.storage.video_meta import TracksKept, strip_video_metadata
+    from tests.test_review_3_6_kinds_fixfiles import (
+        GPS_TEXT,
+        MDAT_AT,
+        _camera_clip,
+        _mp4_box,
+        kept_but_for_its_tracks,
+    )
+
+    where = b"+52.5200+013.4050/"
+    shot = _mp4_box(b"udta", _mp4_box(b"\xa9xyz", b"\x00\x12\x15\xc7" + where))
+    video = _camera_clip(subtitles_at=MDAT_AT + 4) + shot  # its subtitles point into a picture
+    kept = kept_but_for_its_tracks(video)  # not a sample touched, every track still there
+    assert where in video and where not in kept
+    assert GPS_TEXT in kept  # the track that couldn't be followed, as it came
+    assert stripped_or_same(video) == kept
+    with pytest.raises(TracksKept) as again:
+        strip_video_metadata(kept)
+    assert again.value.cleaned == kept  # and cleaned again, it is the same
+    # A guard: a clip whose tracks can be followed is cleaned of them too.
+    whole = strip_video_metadata(_camera_clip() + shot)
+    assert where not in whole and GPS_TEXT not in whole
+
+
+def test_a_file_of_more_boxes_than_any_video_is_refused_before_it_is_walked():
+    """A file of nothing but one-byte `mdat` boxes was walked a box at a
+    time and its boxes listed: 32 MB took six seconds and half a gigabyte,
+    a card of 64 KB that held one the same."""
+    from sealedlore.storage.image_meta import MetadataError
+    from sealedlore.storage.video_meta import _TOP_BOXES_MOST, strip_video_metadata
+    from tests.test_review_3_6_kinds_fixfiles import _camera_clip, _mp4_box
+
+    video = _camera_clip() + _mp4_box(b"mdat", b"x") * (_TOP_BOXES_MOST + 10)
+    tracemalloc.start()
+    began = time.process_time()
+    try:
+        with pytest.raises(MetadataError, match="more boxes than any video"):
+            strip_video_metadata(video)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert time.process_time() - began < 5
+    assert peak < 1.5 * len(video)  # the copy worked on, and no list of its boxes
+    # A guard: as many boxes as a long clip in fragments has are walked as ever.
+    assert strip_video_metadata(_camera_clip() + _mp4_box(b"free", b"x") * 5000)

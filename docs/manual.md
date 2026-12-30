@@ -3824,8 +3824,10 @@ videos asks whether to put them in (they are megabytes each) or leave them out.
 
 A clip of your own added on a card's Files tab is cleaned the same way. One
 whose hidden data can't be removed (any WebM, a movie whose pictures are in
-another file, a clip in fragments, or one whose tables can't be followed for
-certain) is kept as it came, and the app says so.
+another file) is kept as it came, and the app says so. One whose tracks that
+are neither pictures nor sound can't be followed for certain (a clip in
+fragments, or with tables that don't add up) has everything else removed, and
+the app says that those tracks stayed.
 
 The default is Seedance 2.5 at 480p for 5 seconds with sound, on NanoGPT
 ($0.90 when this was written). **Settings → Video** also takes another

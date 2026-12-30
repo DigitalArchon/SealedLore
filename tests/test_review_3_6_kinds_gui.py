@@ -832,3 +832,27 @@ def test_a_reviews_many_notes_leave_its_changes_their_room(app):  # noqa: F811
     assert few.notes.height() < NOTES_MOST
     none.close()
     few.close()
+
+
+# --- what a reader of the video stripper's rework found --------------------------------------
+
+
+def test_a_clip_added_to_a_card_whose_tracks_cant_be_followed_loses_the_rest(  # noqa: PLR0913
+    app,  # noqa: F811
+    kept_window,  # noqa: F811
+    tmp_path,
+):
+    """A clip with a track that can't be followed for certain was added as it
+    came, where it was shot and when with it, for that one track. All its
+    other hidden data is removed, and the Files tab says what stayed."""
+    from tests.test_review_3_6_kinds_fixfiles import MDAT_AT, _camera_clip, _mp4_box
+
+    where = b"+52.5200+013.4050/"
+    shot = _mp4_box(b"udta", _mp4_box(b"\xa9xyz", b"\x00\x12\x15\xc7" + where))
+    video = _camera_clip(subtitles_at=MDAT_AT + 4) + shot
+    said: list[str] = []
+    kept = kept_window._card_file_from(tmp_path / "clip.mp4", video, said)
+    assert isinstance(kept, tuple) and len(kept[0]) == len(video)
+    assert where in video and where not in kept[0]
+    [words] = said
+    assert "neither pictures nor sound" in words and "added as it came" not in words

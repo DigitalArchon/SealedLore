@@ -13,8 +13,9 @@ import tracemalloc
 import pytest
 
 from sealedlore.storage import video_meta
-from sealedlore.storage.image_meta import MetadataError, stripped_or_same
+from sealedlore.storage.image_meta import MetadataError
 from sealedlore.storage.video_meta import strip_video_metadata
+from tests.test_review_3_6_kinds_fixfiles import kept_but_for_its_tracks
 
 
 def _box(kind: bytes, body: bytes = b"") -> bytes:
@@ -193,8 +194,10 @@ def test_more_chunks_than_the_clip_has_bytes_is_refused_before_any_is_read():
     finally:
         tracemalloc.stop()
     assert spent < 2
-    assert peak < 2 * len(video), "the copy worked on, and little besides"
-    assert stripped_or_same(video) == video
+    # The copy worked on and the one handed back (all but its tracks
+    # cleaned), and little besides: never the tables' twenty times.
+    assert peak < 2.3 * len(video)
+    kept_but_for_its_tracks(video)
 
 
 def test_the_chunks_of_all_tracks_are_counted_together(monkeypatch):
@@ -297,7 +300,7 @@ def test_a_track_that_cant_be_told_from_pictures_or_sound_is_never_blanked(entri
 
     with pytest.raises(MetadataError, match="can't be told from pictures or sound"):
         strip_video_metadata(video)
-    assert stripped_or_same(video) == video
+    kept_but_for_its_tracks(video)
 
 
 # --- sound counted by the frame ---------------------------------------------------------
@@ -330,7 +333,7 @@ def test_a_track_to_blank_that_points_into_sound_counted_by_the_frame_blanks_not
 
     with pytest.raises(MetadataError, match="can't be told from the video's"):
         strip_video_metadata(video)
-    assert stripped_or_same(video) == video
+    kept_but_for_its_tracks(video)
 
 
 @pytest.mark.parametrize("described", [PLAIN, LATER], ids=["plainly", "the second way"])

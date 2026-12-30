@@ -173,10 +173,14 @@ def stripped_or_same(data: bytes) -> bytes:
     """Stripped when it can be, else as it was: for files coming in, which
     are kept either way. Anything that can't be stripped is refused on its
     way out. A video is stripped too (`storage.video_meta`)."""
-    from sealedlore.storage.video_meta import is_mp4, strip_video_metadata
+    from sealedlore.storage.video_meta import TracksKept, is_mp4, strip_video_metadata
 
     try:
         return strip_video_metadata(data) if is_mp4(data) else strip_metadata(data)
+    except TracksKept as exc:
+        # A clip whose other tracks couldn't be followed: the rest of its
+        # hidden data blanked, which is more than as it came.
+        return exc.cleaned
     except MetadataError:
         return data
 

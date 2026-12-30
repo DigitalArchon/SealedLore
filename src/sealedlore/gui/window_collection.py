@@ -109,7 +109,12 @@ from sealedlore.storage.tavern_lore import (
     open_lorebook,
     world_bytes,
 )
-from sealedlore.storage.video_meta import is_mp4, strip_video_metadata, video_kind
+from sealedlore.storage.video_meta import (
+    TracksKept,
+    is_mp4,
+    strip_video_metadata,
+    video_kind,
+)
 
 COLLECTION_TIP = (
     "Characters you keep for any story or chat: import SillyTavern cards, make your own, "
@@ -135,6 +140,13 @@ MADE_HERE = "the author's own characters"
 VIDEO_AS_IT_CAME = (
     "added as it came. Its hidden data (where and when it was made, and with what) couldn't "
     "be removed ({why}), and goes with the card wherever the card goes."
+)
+# And of one whose hidden data was removed but for its tracks that are neither
+# pictures nor sound, which couldn't be followed for certain.
+VIDEO_TRACKS_KEPT = (
+    "added with its hidden data removed, but for its tracks that are neither pictures nor "
+    "sound (subtitles, a timecode, a camera's or phone's location data): those couldn't be "
+    "blanked ({why}), and go with the card wherever the card goes."
 )
 # Why a picture for a card's files isn't kept when the cleaner left it out
 # (`_clean_picture`): which of the two, the cleaner alone knows.
@@ -1563,6 +1575,13 @@ class CollectionWindow:
                 if not is_mp4(data):
                     raise MetadataError("it isn't an MP4 or QuickTime video")
                 return strip_video_metadata(data), ext
+            except TracksKept as exc:
+                # All of its hidden data but those tracks is gone: kept so,
+                # and said (kept as it came, where and when it was shot
+                # stayed too, for one track that couldn't be followed).
+                if said is not None:
+                    said.append(VIDEO_TRACKS_KEPT.format(why=exc))
+                return exc.cleaned, ext
             except MetadataError as exc:
                 if said is not None:
                     said.append(VIDEO_AS_IT_CAME.format(why=exc))

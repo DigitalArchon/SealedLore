@@ -46,7 +46,7 @@ from sealedlore.providers.videos import (
 from sealedlore.storage.image_meta import MetadataError, picture_kind, strip_metadata
 from sealedlore.storage.images import MEDIA_TYPES, VIDEOS_DIR
 from sealedlore.storage.picture_store import PictureStore
-from sealedlore.storage.video_meta import strip_video_metadata
+from sealedlore.storage.video_meta import TracksKept, strip_video_metadata
 
 # How often a video is asked after. They took three to six minutes live.
 POLL_SECONDS = 10.0
@@ -193,6 +193,8 @@ def follow_video(
     try:
         data = strip_video_metadata(data)
         kept_metadata = False
+    except TracksKept as exc:
+        data, kept_metadata = exc.cleaned, True  # all but its other tracks
     except MetadataError:
         kept_metadata = True  # paid for, so kept either way
     relative = f"{VIDEOS_DIR}/{record.id}.mp4"

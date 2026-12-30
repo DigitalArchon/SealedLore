@@ -38,7 +38,20 @@ sound are in another file it names (a data reference: the path can't be
 blanked without losing them), and one with such a track whose samples can't
 be found for certain, whose own kind can't be, or whose tables name more
 than a clip of its size holds. Never is a video given back as clean that
-still has one of those.
+still has one of those. The last kind is `TracksKept`: everything but those
+tracks could be blanked, and the error carries the clip so, for a caller
+that keeps it either way to keep that and say so.
+
+What "never touched" rests on: the file's own tables, read as written. A
+file made so that a lenient player reads it otherwise than its tables say
+(two tables of one kind, of which a player takes the first; sound whose
+sizes are written smaller than its description's frame; samples kept in a
+box that isn't `mdat`) can have its own sound or pictures zeroed. That
+harms nobody but whoever made the file, who could have zeroed them
+themselves; an honest clip has no track pointing into its own sound. And a
+track under another handler whose entries are a picture's stays whole,
+with whatever each picture holds (a camera's JPEG previews under `meta`
+would keep their EXIF; none is known to write them so).
 """
 
 from __future__ import annotations
@@ -751,14 +764,53 @@ def _blank_libavcodec(out: bytearray, payload: int, stop: int) -> None:
         at = out.find(b"Lavc", end, stop)
 
 
+class TracksKept(MetadataError):
+    """A clip whose tracks that are neither pictures nor sound couldn't be
+    blanked for certain (why, in its words). Everything else of its hidden
+    data could: `cleaned` is the clip so, those tracks as they came. For a
+    caller that keeps the clip either way, which keeps that and says so."""
+
+    def __init__(self, why: str, cleaned: bytes) -> None:
+        super().__init__(why)
+        self.cleaned = cleaned
+
+
+# More boxes at the top of a file than any video has (one in fragments has
+# two a fragment: ten hours of half-second ones are 144,000). A file of
+# nothing but one-byte `mdat` boxes was walked a box at a time, and listed:
+# 32 MB of them took six seconds and half a gigabyte.
+_TOP_BOXES_MOST = 200_000
+
+
 def strip_video_metadata(data: bytes) -> bytes:
-    """The same MP4 with its metadata blanked (see the module docstring)."""
+    """The same MP4 with its metadata blanked (see the module docstring).
+    `TracksKept` when all of it was but its tracks that are neither pictures
+    nor sound, which couldn't be followed for certain."""
     if not is_mp4(data):
         raise MetadataError("it isn't an MP4 video")
     out = bytearray(data)
-    if not any(kind == b"moov" for kind, *_ in _boxes(out, 0, len(out))):
+    boxes, movie = 0, False
+    for kind, *_ in _boxes(out, 0, len(out)):
+        boxes += 1
+        if boxes > _TOP_BOXES_MOST:
+            raise MetadataError("it is made of more boxes than any video is")
+        movie = movie or kind == b"moov"
+    if not movie:
         raise MetadataError("the video has no movie header")
-    _blank_other_tracks(out)
+    kept: str | None = None
+    try:
+        _blank_other_tracks(out)
+    except MetadataError as exc:
+        kept = str(exc)  # its words alone: the error holds the copy worked on
+    if kept is not None:
+        # The rest of its hidden data is blanked all the same (where it was
+        # shot and when, the encoder's name), as it was before tracks were
+        # looked at: refused whole, a camera's clip came in with all of it
+        # because of one track that couldn't be followed. From the file as
+        # it came (nothing of what a refusal may have begun), the first
+        # copy let go of before the second is made.
+        del out
+        out = bytearray(data)
     for kind, box, payload, stop in _boxes(out, 0, len(out)):
         if kind == b"mdat":
             _blank_encoder_text(out, payload, stop)
@@ -767,4 +819,6 @@ def strip_video_metadata(data: bytes) -> bytes:
         elif kind not in _STRUCTURAL:
             # Metadata, padding, and anything else no player needs.
             _blank_box(out, box, payload, stop)
+    if kept is not None:
+        raise TracksKept(kept, bytes(out))
     return bytes(out)

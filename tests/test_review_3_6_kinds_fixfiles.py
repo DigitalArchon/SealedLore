@@ -33,9 +33,33 @@ from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import DiskPictures
 from sealedlore.storage.repository import load_story_bundle, save_story_bundle
-from sealedlore.storage.video_meta import strip_video_metadata
+from sealedlore.storage.video_meta import TracksKept, _boxes, strip_video_metadata
 from tests.test_images import PNG
 from tests.test_saving import _saved_twice, _turn_saved, bundle_of, chain
+
+
+def kept_but_for_its_tracks(video: bytes) -> bytes:
+    """What a clip comes back as when its tracks that are neither pictures
+    nor sound can't be followed: `TracksKept`, with not a sample of any
+    track touched and every track still there. (Its other hidden data is
+    blanked all the same: tests/test_review_3_6_kinds.py.)"""
+    with pytest.raises(TracksKept) as refused:
+        strip_video_metadata(video)
+    kept = refused.value.cleaned
+    assert stripped_or_same(video) == kept and len(kept) == len(video)
+    assert _samples(kept) == _samples(video)
+    assert kept.count(b"trak") == video.count(b"trak")
+    return kept
+
+
+def _samples(data: bytes) -> list[bytes]:
+    held = bytearray(data)
+    return [
+        bytes(held[at:stop])
+        for kind, _box, at, stop in _boxes(held, 0, len(held))
+        if kind == b"mdat"
+    ]
+
 
 # --- 4: a picture or video paid for, beside a list of them that can't be read -----------
 
@@ -866,9 +890,7 @@ def test_a_track_that_claims_the_videos_own_samples_blanks_nothing(where):
         "past the end": len(clean) - 8,
     }[where]
     video = _camera_clip(subtitles_at=aim)
-    with pytest.raises(MetadataError):
-        strip_video_metadata(video)
-    assert stripped_or_same(video) == video
+    kept_but_for_its_tracks(video)
 
 
 def test_a_clip_in_fragments_with_such_a_track_is_refused_not_half_blanked():
