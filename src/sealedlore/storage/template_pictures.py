@@ -82,8 +82,32 @@ def read_kept(template: str, root: Path | None = None) -> Kept | None:
         template=str(data.get("template") or template),
         kept_from=str(data.get("kept_from") or ""),
         kept_at=str(data.get("kept_at") or ""),
-        cards=cards if isinstance(cards, dict) else {},
+        cards={
+            name: kept
+            for name, card in (cards.items() if isinstance(cards, dict) else ())
+            if (kept := _card(card)) is not None
+        },
     )
+
+
+def _card(card: object) -> dict | None:
+    """A kept card as the rest of this module reads one: its pictures a list
+    of rows, its sheet's rows and columns lists. The file is the author's to
+    edit and a sync tool's to damage, and whatever of it can't be read is
+    nothing kept: a card of another shape raised in `Kept.count`, which the
+    Start dialog and the cast board ask, so no story from that template
+    could be started and the board stopped refreshing."""
+    if not isinstance(card, dict):
+        return None
+    pictures = card.get("pictures")
+    kept = dict(card)
+    kept["pictures"] = (
+        [row for row in pictures if isinstance(row, dict)] if isinstance(pictures, list) else []
+    )
+    for key in ("sheet_looks", "sheet_expressions"):
+        if not isinstance(card.get(key), list):
+            kept[key] = []
+    return kept
 
 
 def keep_pictures(

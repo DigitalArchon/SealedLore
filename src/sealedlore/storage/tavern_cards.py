@@ -360,7 +360,10 @@ def _decoded(text: str, name: str) -> Any:
         return outside_json(base64.b64decode(text.strip(), validate=False).decode("utf-8"))
     except NestedTooDeep as exc:
         raise _too_deep(name) from exc
-    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except ValueError as exc:
+        # Not base64, not UTF-8, not JSON; and text that isn't ASCII at all
+        # (a card damaged on the way), which base64 refuses with a bare
+        # ValueError: no importer caught it, and nothing was said.
         raise CardError(f"{name}'s card data can't be read.") from exc
     except RecursionError as exc:
         raise _too_deep(name) from exc

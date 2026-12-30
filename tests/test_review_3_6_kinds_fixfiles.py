@@ -6,18 +6,23 @@ from __future__ import annotations
 
 import builtins
 import errno
+import io
 import json
 import os
+import struct
+import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
 
 from sealedlore.models.character import Character
 from sealedlore.models.embedding import EmbeddingCacheEntry
-from sealedlore.models.image import GeneratedImage
+from sealedlore.models.image import GeneratedImage, ImageRef
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.video import GeneratedVideo
-from sealedlore.storage import collection, folder_lock
+from sealedlore.storage import collection, collection_backup, folder_lock, tavern_cards
+from sealedlore.storage import template_pictures as kept_pictures
 from sealedlore.storage.library import story_listings
 from sealedlore.storage.paths import COLLECTION_ID, story_dir
 from sealedlore.storage.picture_store import DiskPictures
@@ -394,3 +399,95 @@ def test_a_story_with_no_messages_anywhere_is_listed_as_it_opens(tmp_path):
     assert listing.error
     with pytest.raises(ValueError, match=r"^nodes\.json can't be read"):
         load_story_bundle(bundle.story.id, root=tmp_path)
+
+
+# --- 7: three more files that raised what nothing catches --------------------------------
+
+
+def _zip_of_a_newer_version() -> bytes:
+    """A backup of characters whose directory says it needs zip 9.3."""
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({"format": "sealedlore-characters"}))
+    data = bytearray(held.getvalue())
+    struct.pack_into("<H", data, data.find(b"PK\x01\x02") + 6, 93)
+    return bytes(data)
+
+
+def test_a_zip_of_a_version_python_doesnt_read_is_no_backup_and_says_so():
+    """zipfile raises NotImplementedError for it as the zip is opened, which
+    nothing caught: File → Import… of such a .zip did nothing at all."""
+    data = _zip_of_a_newer_version()
+    assert collection_backup.is_backup(Path("theirs.zip"), data) is False
+    with pytest.raises(collection_backup.BackupError, match="isn't a backup of characters"):
+        with collection_backup.open_backup(Path("theirs.zip"), data):
+            pass
+
+
+def _png_chunk(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def test_a_card_whose_text_isnt_ascii_is_refused_in_words():
+    """A PNG card damaged on the way, one byte of its text no longer ASCII:
+    base64 says so with a bare ValueError, and every importer catches
+    CardError only."""
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + _png_chunk(b"tEXt", b"chara\0eyJzcGVjIjoi\xe9Y2hhcmE=")
+        + _png_chunk(b"IDAT", zlib.compress(b"\0\0\0\0"))
+        + _png_chunk(b"IEND", b"")
+    )
+    with pytest.raises(tavern_cards.CardError, match="card data can't be read"):
+        tavern_cards.read_card(Path("marcus.png"), png)
+    with pytest.raises(tavern_cards.CardError, match="card data can't be read"):
+        tavern_cards.tavern_from_file(io.BytesIO(png), "marcus.png")
+
+
+def _kept_for_doomsville(root: Path) -> tuple[Path, dict]:
+    john = Character(
+        id="c1",
+        name="John",
+        reference_images=[ImageRef(id="r1", file="images/refs/r1.png", look="coat")],
+        sheet_looks=["coat"],
+    )
+    kept_pictures.keep_pictures("Doomsville", "My Doomsville", [john], lambda _file: PNG, root)
+    path = next((root / "templates").iterdir()) / "pictures.json"
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+WRONG_SHAPES = {
+    "a card that is a number": lambda kept: kept["cards"].__setitem__("John", 5),
+    "a card that is a list": lambda kept: kept["cards"].__setitem__("John", []),
+    "a card with no pictures": lambda kept: kept["cards"]["John"].pop("pictures"),
+    "pictures null": lambda kept: kept["cards"]["John"].__setitem__("pictures", None),
+    "pictures a number": lambda kept: kept["cards"]["John"].__setitem__("pictures", 3),
+    "a picture that is a number": lambda kept: kept["cards"]["John"]["pictures"].append(4),
+    "sheet rows a number": lambda kept: kept["cards"]["John"].__setitem__("sheet_looks", 7),
+    "cards a list": lambda kept: kept.__setitem__("cards", ["John"]),
+}
+
+
+@pytest.mark.parametrize("shape", list(WRONG_SHAPES))
+def test_pictures_kept_for_a_template_read_as_nothing_kept_where_they_cant_be_read(tmp_path, shape):
+    """templates/<name>/pictures.json with a card of the wrong shape raised
+    as the Start dialog and the cast board counted its pictures: no story
+    from that template could be started, and the board didn't refresh."""
+    path, kept = _kept_for_doomsville(tmp_path)
+    WRONG_SHAPES[shape](kept)
+    path.write_text(json.dumps(kept), encoding="utf-8")
+
+    read = kept_pictures.read_kept("Doomsville", tmp_path)
+
+    assert read is not None
+    whole = shape in ("a picture that is a number", "sheet rows a number")
+    assert read.count == (1 if whole else 0)
+    john = Character(id="n1", name="John")
+    written: dict[str, bytes] = {}
+    added = kept_pictures.apply_kept(
+        read, [john], lambda _file: None, written.__setitem__, tmp_path
+    )
+    assert added == len(written) == len(john.reference_images) == read.count
+    no_rows = ("a card that is", "sheet rows a number", "cards a list")
+    assert john.sheet_looks == ([] if shape.startswith(no_rows) else ["coat"])

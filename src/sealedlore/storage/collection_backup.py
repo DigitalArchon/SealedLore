@@ -86,6 +86,18 @@ _DAMAGED: tuple[type[Exception], ...] = (
 )
 
 
+# What opening a file that is no zip this app reads raises: zipfile's own, a
+# file that can't be read, and a NotImplementedError (a RuntimeError) for a
+# directory that names a zip version Python doesn't read, which nothing
+# caught: File → Import… of such a .zip did nothing and said nothing.
+_NOT_A_ZIP: tuple[type[Exception], ...] = (
+    OSError,
+    zipfile.BadZipFile,
+    ValueError,
+    RuntimeError,
+)
+
+
 class BackupError(ValueError):
     """A file that isn't a backup of characters this version can read, said in
     plain words."""
@@ -112,7 +124,7 @@ def is_backup(path: Path, data: bytes | None = None) -> bool:
     try:
         with zipfile.ZipFile(path if data is None else io.BytesIO(data)) as archive:
             return _manifest(archive) is not None
-    except (OSError, zipfile.BadZipFile, ValueError, RecursionError):
+    except _NOT_A_ZIP:
         return False
 
 
@@ -225,7 +237,7 @@ def open_backup(path: Path, data: bytes | None = None) -> Iterator[Backup]:
     name = Path(path).name
     try:
         archive = zipfile.ZipFile(path if data is None else io.BytesIO(data))
-    except (OSError, zipfile.BadZipFile) as exc:
+    except _NOT_A_ZIP as exc:
         raise BackupError(f"{name} isn't a backup of characters (it isn't a zip).") from exc
     with archive:
         if len(archive.infolist()) > MAX_MEMBERS:
