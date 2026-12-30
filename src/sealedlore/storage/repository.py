@@ -1599,7 +1599,9 @@ def stories_linking(card_ids: set[str], root: Path | None = None) -> list[str]:
             cast = read_json(entry / "cast.json", [])
             supporting = read_json(entry / "supporting.json", {})
             story = read_json(entry / "story.json", {})
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
+            # RecursionError: a file nested deeper than Python reads. One
+            # such story stopped a card's Delete for every story's sake.
             continue
         cards = [*(cast if isinstance(cast, list) else [])]
         if isinstance(supporting, dict) and isinstance(supporting.get("characters"), list):
@@ -1634,7 +1636,7 @@ def stories_with_prompt_edits(
             edits = {
                 str(key): PromptEdit.model_validate(value) for key, value in (raw or {}).items()
             }
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if edits:
             found.append((entry.name, str(story.get("title") or entry.name), edits))

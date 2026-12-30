@@ -531,6 +531,18 @@ def view_prompt(
     )
 
 
+def views_of(reply: str) -> dict | None:
+    """A reply about who saw which part, as the object it is; None for one
+    that can't be read at all (no JSON in it, or none of it left: one cut
+    short is passed in empty)."""
+    from sealedlore.engine.jsonreply import extract_json
+
+    try:
+        return extract_json(reply, dict, "views")
+    except ValueError:
+        return None
+
+
 def apply_views(reply: str, node: Node, ask: Sequence[Character]) -> bool:
     """Keep what the reply says each was there for; False when it can't be
     read. Whoever was asked about and isn't in it (the reply left them out,
@@ -538,13 +550,10 @@ def apply_views(reply: str, node: Node, ask: Sequence[Character]) -> bool:
     all of it, as before, and that is kept too: the passage has been read
     for them. Left unkept, it was asked about again at every round for as
     long as it was among the newest (`passage_views`): with a scene model
-    that leaves out whoever saw nothing, up to two dozen calls a turn."""
-    from sealedlore.engine.jsonreply import extract_json
-
-    try:
-        data = extract_json(reply, dict, "views")
-    except ValueError:
-        data = None
+    that leaves out whoever saw nothing, up to two dozen calls a turn. (A
+    reply that can't be read at all is asked for once more before it is
+    brought here: engine/session_views.py.)"""
+    data = views_of(reply)
     count = len(paragraphs(node.content))
     sha = content_sha(node.content)
     kept = dict(node.meta.seen_parts or {}) if node.meta.seen_parts_of == sha else {}

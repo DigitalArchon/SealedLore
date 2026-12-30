@@ -25,6 +25,10 @@ from sealedlore.storage.formats import STORY_FORMAT, format_of, newer_story_word
 from sealedlore.storage.paths import is_safe_story_id, stories_dir
 from sealedlore.storage.repository import VISUAL_ELSEWHERE
 
+# Said of a story whose story.json or nodes.json is nested deeper than Python
+# reads: listed, so it can be looked into or deleted.
+NESTED_TOO_DEEP = "one of its files is nested far deeper than any story's"
+
 
 @dataclass(frozen=True)
 class StoryListing:
@@ -108,6 +112,10 @@ def story_listings(root: Path | None = None) -> list[StoryListing]:
         except (OSError, ValueError) as exc:
             # Read again each time: what kept it from being read may pass.
             listing = StoryListing(entry.name, entry.name, 0, "", error=str(exc))
+        except RecursionError:
+            # One file nested far deeper than any story's took the whole
+            # list with it: no story was listed, the others' included.
+            listing = StoryListing(entry.name, entry.name, 0, "", error=NESTED_TOO_DEEP)
         else:
             with _LISTED_LOCK:
                 _LISTED[key] = (*stood, listing)

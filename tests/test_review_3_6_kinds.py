@@ -24,7 +24,13 @@ import pytest
 import sealedlore.engine.session as session_module
 from sealedlore.engine.characters import ITEMS_READ_MOST, parse_suggestions
 from sealedlore.engine.plot_file import check_plot_document
-from sealedlore.engine.reactions import apply_views, content_sha, passage_views, seen_part
+from sealedlore.engine.reactions import (
+    apply_views,
+    content_sha,
+    paragraphs,
+    passage_views,
+    seen_part,
+)
 from sealedlore.models.character import Character
 from sealedlore.models.config import ProviderConfig
 from sealedlore.models.image import GeneratedImage, ImageRef
@@ -295,19 +301,28 @@ def test_json_that_is_millions_of_empty_lists_is_refused_before_it_is_read(tmp_p
 
 
 @pytest.mark.parametrize(
-    "reply", ["not json at all", "{}", '{"Somebody Else": [1]}', '{"Maela Orr": "the first"}']
+    ("reply", "asked"),
+    [
+        ("not json at all", 2),
+        ("{}", 1),
+        ('{"Somebody Else": [1]}', 1),
+        ('{"Maela Orr": "the first"}', 1),
+    ],
 )
-def test_a_passage_whose_views_cant_be_read_is_not_asked_about_again(tmp_path: Path, reply: str):
+def test_a_passage_whose_views_cant_be_read_is_not_asked_about_again(
+    tmp_path: Path, reply: str, asked: int
+):
     """With characters on their own model, a passage that moves for one is
     read once for who saw which part. When the reply couldn't be read, or left
     someone out, nothing was kept for them, and the passage was asked about
     again at every round for as long as it was among the newest twelve: up to
-    two dozen calls a turn, with nothing said."""
+    two dozen calls a turn, with nothing said. (A reply with nothing to read
+    in it at all is asked for once more, and then no more.)"""
     session, node = moved(tmp_path)
     session.provider.responses = [reply]
     for _round in range(4):
         list(session.mark_views(session.path()))
-    assert len(view_calls(session)) == 1
+    assert len(view_calls(session)) == asked
     # It counts whole for her, as before, and that is on the disk.
     assert seen_part(node, session.cast[1]) is None
     kept = load_story_bundle(session.story.id, root=tmp_path).nodes[-1]
@@ -315,10 +330,10 @@ def test_a_passage_whose_views_cant_be_read_is_not_asked_about_again(tmp_path: P
     # Changed, it is another passage: asked about again.
     node.content += "\n\nA third paragraph."
     list(session.mark_views(session.path()))
-    assert len(view_calls(session)) == 2
+    assert len(view_calls(session)) == asked + 1
 
 
-def test_a_reply_cut_short_is_not_used_and_not_asked_for_again(tmp_path: Path, monkeypatch):
+def test_a_reply_cut_short_is_not_used_and_asked_for_once_more(tmp_path: Path, monkeypatch):
     session, node = moved(tmp_path)
     real = session.provider.complete
 
@@ -327,11 +342,29 @@ def test_a_reply_cut_short_is_not_used_and_not_asked_for_again(tmp_path: Path, m
         return text, dataclasses.replace(completed, finish_reason="length")
 
     monkeypatch.setattr(session.provider, "complete", cut_short)
-    for _round in range(3):
+    for _round in range(4):
         list(session.mark_views(session.path()))
-    assert len(view_calls(session)) == 1
+    assert len(view_calls(session)) == 2
     # '{"Maela Orr": [1]}' came, cut short: none of it stands.
     assert seen_part(node, session.cast[1]) is None
+
+
+def test_one_reply_that_cant_be_read_doesnt_decide_who_saw_what_for_good(tmp_path: Path):
+    """What a reader of that fix found: one reply that wasn't JSON, or ran
+    out of room, now stamped everyone asked about as there for all of the
+    passage for as long as its text stood, where the next round used to ask
+    again and usually got an answer. The passages this read is for are the
+    ones where someone was elsewhere for a part."""
+    session, node = moved(tmp_path)
+    session.provider.responses = ["I can't tell from this.", '{"Maela Orr": [1]}']
+    said = [getattr(n, "text", "") for n in session.mark_views(session.path())]
+    assert any("once more" in text and "counts whole" in text for text in said)
+    assert seen_part(node, session.cast[1]) is None  # whole, until it is read
+    assert node.meta.seen_parts_of is None
+    list(session.mark_views(session.path()))
+    assert seen_part(node, session.cast[1]) == paragraphs(node.content)[0]
+    list(session.mark_views(session.path()))
+    assert len(view_calls(session)) == 2
 
 
 def test_someone_the_reply_leaves_out_keeps_the_others_parts():
@@ -839,3 +872,50 @@ def test_characters_put_back_beside_a_half_readable_list_have_each_picture_once(
         "img3",
     ]
     here.close(wait_seconds=1)
+
+
+# --- what a reader of the fixes found: one file takes the whole Stories list ----------------
+
+
+@pytest.mark.parametrize("file", ["story.json", "nodes.json"])
+def test_one_story_nested_too_deep_doesnt_take_the_stories_list(tmp_path: Path, file: str):
+    """A story.json or nodes.json nested deeper than Python reads raised out
+    of the whole list: no story was listed, the others' included."""
+    from sealedlore.storage.library import NESTED_TOO_DEEP, story_listings
+    from sealedlore.storage.paths import stories_dir
+
+    for name in ("good", "deep"):
+        folder = stories_dir(tmp_path) / name
+        folder.mkdir(parents=True)
+        (folder / "story.json").write_text(json.dumps({"title": name.title()}), encoding="utf-8")
+        (folder / "nodes.json").write_text("[]", encoding="utf-8")
+    levels = 200_000
+    nested = "[" * levels + "]" * levels
+    deep = stories_dir(tmp_path) / "deep"
+    (deep / file).write_text(
+        '{"title": "Deep", "x": ' + nested + "}" if file == "story.json" else nested,
+        encoding="utf-8",
+    )
+    listed = {listing.id: listing for listing in story_listings(tmp_path)}
+    assert listed["good"].title == "Good" and listed["good"].error is None
+    assert listed["deep"].error == NESTED_TOO_DEEP
+
+
+def test_one_story_nested_too_deep_doesnt_stop_a_cards_delete_question(tmp_path: Path):
+    """The same from the question that deleting one of Your characters asks
+    (which stories link to them): it raised, and the card couldn't be deleted."""
+    from sealedlore.storage.paths import stories_dir
+    from sealedlore.storage.repository import stories_linking, stories_with_prompt_edits
+
+    linked = [{"name": "Elena Ruiz", "linked": {"card_id": "card-1"}}]
+    for name in ("good", "deep"):
+        folder = stories_dir(tmp_path) / name
+        folder.mkdir(parents=True)
+        (folder / "story.json").write_text(json.dumps({"title": name.title()}), encoding="utf-8")
+        (folder / "cast.json").write_text(json.dumps(linked), encoding="utf-8")
+    levels = 200_000
+    (stories_dir(tmp_path) / "deep" / "story.json").write_text(
+        "[" * levels + "]" * levels, encoding="utf-8"
+    )
+    assert stories_linking({"card-1"}, tmp_path) == ["Good"]
+    assert stories_with_prompt_edits(tmp_path) == []
