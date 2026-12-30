@@ -118,11 +118,15 @@ def build_card_fill_messages(
 
 def _text(value: object, joiner: str = "\n") -> str | None:
     """A field's text: a list (some models give the example messages as one)
-    joined, by commas for the fields that are lists on the card."""
-    if value is None:
+    joined, by commas for the fields that are lists on the card. Only the
+    text in it: an object in the list was written out as Python writes one
+    ("{'line': 'Hello.'}") and offered to the author so. A list with no text
+    at all is no answer, as an object or true in the field's place is."""
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, list):
-        return joiner.join(str(item).strip() for item in value if str(item).strip())
+        kept = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        return joiner.join(kept) if kept or not value else None
     if isinstance(value, (str, int, float)):
         return str(value).strip()
     return None

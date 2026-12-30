@@ -26,7 +26,9 @@ from sealedlore.engine import (
 from sealedlore.engine import portraits as card_pictures
 from sealedlore.engine import session as session_module
 from sealedlore.engine.authoring import parse_generated, parse_review
+from sealedlore.engine.card_fill import parse_card_fill
 from sealedlore.engine.catalog import chat_models, model_info, short_count
+from sealedlore.engine.director import NOT_YET, parse_gap
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.plot_draft import read_reply, tidy_reply
 from sealedlore.engine.plot_file import render_plot_markdown
@@ -1150,3 +1152,55 @@ def test_links_to_more_pictures_than_any_model_makes_are_not_all_fetched():
     reply = client._gathered(links, {"id": "p"}, 0.5)
     assert len(reply.images) == len(fetched) == picture_replies.PICTURES_MOST == 32
     assert reply.raw == {"id": "p", picture_replies.LEFT_OUT: 468}
+
+
+# --- a value that isn't the text it should be -----------------------------------------------
+
+
+def test_an_account_that_isnt_text_is_no_account():
+    """An account of a skipped-over event that came back as a list or an
+    object was kept as Python writes one ("['He left at dawn.']"), and told
+    to the storyteller so."""
+    reply = {
+        "accounts": [
+            {"event": "raid", "account": ["He left at dawn.", "  Nobody saw  him go. "]},
+            {"event": "flood", "account": {"text": "The river rose."}},
+            {"event": "fire", "account": [{"text": "The barn burned."}]},
+            {"event": "frost", "account": ["The frost came.", 7]},
+            {"event": "feast", "account": 7},
+            {"event": "fair", "account": True},
+            {"event": "thaw", "account": "The thaw\ncame early."},
+            {"event": "bell", "not_yet": True},
+        ]
+    }
+    ids = ["raid", "flood", "fire", "frost", "feast", "fair", "thaw", "bell"]
+    assert parse_gap(json.dumps(reply), ids) == {
+        # Sentences given one by one are the account; anything else is none,
+        # as if the reply had left the event out.
+        "raid": "He left at dawn. Nobody saw him go.",
+        "thaw": "The thaw came early.",
+        "bell": NOT_YET,
+    }
+
+
+def test_a_profiles_field_that_isnt_text_is_not_shown_as_python_writes_it():
+    """Write with AI: a field given as a list of objects was offered to the
+    author as "{'line': 'Hello.'}"."""
+    reply = {
+        "name": "Ruth Calder",
+        "aliases": ["Ruthie", {"name": "the smuggler"}, " Cal "],
+        "examples": [{"line": "Hello."}, "<START>", "Ruth: Not here."],
+        "description": {"text": "A smuggler."},
+        "personality": [{"trait": "wary"}],
+        "voice": True,
+        "summary": 26,
+    }
+    fields = parse_card_fill(json.dumps(reply)).fields
+    assert fields == {
+        "name": "Ruth Calder",
+        "aliases": "Ruthie, Cal",
+        "examples": "<START>\nRuth: Not here.",
+        "summary": "26",
+    }
+    with pytest.raises(ValueError, match="held no profile"):
+        parse_card_fill(json.dumps({"description": [{"text": "A smuggler."}]}))

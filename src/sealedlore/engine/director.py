@@ -470,7 +470,18 @@ def parse_gap(text: str, ids: Sequence[str]) -> dict[str, str]:
         if item.get("not_yet") is True:
             accounts[event_id] = NOT_YET
             continue
-        account = " ".join(str(item.get("account") or "").split())
+        account = _account(item.get("account"))
         if account:
             accounts[event_id] = account
     return accounts
+
+
+def _account(value: object) -> str:
+    """An event's account as text: the reply's own, or the sentences it gave
+    one by one, joined. Anything else (an object, a number, a list of either)
+    is no account, as if the reply had left the event out: written out as
+    Python writes it ("['He left at dawn.']"), it was told to the
+    storyteller so."""
+    if isinstance(value, list) and value and all(isinstance(part, str) for part in value):
+        value = " ".join(value)
+    return " ".join(value.split()) if isinstance(value, str) else ""
