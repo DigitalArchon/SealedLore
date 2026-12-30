@@ -12,6 +12,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 
+from PySide6.QtWidgets import QMessageBox
+
 import sealedlore.gui.window_private as window_private
 from tests.conftest import hold_replies
 from tests.test_private_gui import MARKER, app, wait_for  # noqa: F401 - app is a fixture
@@ -112,3 +114,61 @@ def test_choices_asked_in_a_scene_that_has_ended_are_not_shown(app, scene, monke
     assert window.session.story.active_leaf_id == leaf and not window.session.in_private
     asked[0](OPTIONS)
     assert window.composer.choices.options() == []
+
+
+# --- a private scene begun in a story that is already on the phones ------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "begun", "shared"),
+    [
+        (QMessageBox.Yes, True, True),
+        (QMessageBox.No, True, False),
+        (QMessageBox.Cancel, False, True),
+    ],
+)
+def test_a_private_scene_in_a_story_on_the_phones_is_asked_about_first(  # noqa: PLR0913
+    app,  # noqa: F811
+    scene,  # noqa: F811
+    monkeypatch,
+    answer,
+    begun,
+    shared,
+):
+    """ "Share something private?" was asked only when a story that already
+    held something private was shared. Shared first, a story's first private
+    scene, a memory-only one too, went to every phone as it was written."""
+    window = scene
+    story_id = window.session.story.id
+    window.phone_share(story_id, True)
+    asked: list[str] = []
+
+    def question(_parent, title, text, *_buttons):
+        asked.append(f"{title} {text}")
+        return answer
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    window.composer.private_toggle.click()
+    assert len(asked) == 1 and "phones" in asked[0]
+    assert window.session.in_private is begun
+    assert window.phone_shared(story_id) is shared
+    assert window.composer.private_toggle.isChecked() is begun
+
+
+def test_a_story_not_on_the_phones_or_asked_about_before_begins_its_scene_unasked(
+    app,  # noqa: F811
+    scene,  # noqa: F811
+):
+    """A guard: no question where there is nothing new to ask. (An unanswered
+    box fails a test: conftest.)"""
+    window = scene
+    window.composer.private_toggle.click()  # not shared
+    assert window.session.in_private
+    private_send(app, window, "I lean close.")
+    for _event in window.session.close_private("They spoke in private."):
+        pass
+    window._after_private_ended("ended")
+    # Shared now, holding a scene: that is when it was asked about.
+    window.config.phone.shared_stories = [window.session.story.id]
+    window.composer.private_toggle.click()
+    assert window.session.in_private

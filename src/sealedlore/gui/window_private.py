@@ -384,6 +384,46 @@ class PrivateWindow:
         else:
             self.end_private()
 
+    def _phones_may_have_scene(self) -> bool:
+        """Asked before a private scene begins in a story that is on the
+        phones and holds nothing private yet; False to not begin. Something
+        private going on the phones was asked about only when a story that
+        already held it was shared: shared first, a story's first private
+        scene (a memory-only one too) went to every phone as it was written,
+        unasked. No takes the story off the phones, and the scene begins."""
+        session = self.session
+        story_id = session.story.id
+        if (
+            not self.phone_shared(story_id)
+            or session.memory_only  # asked about when it was shared
+            or self._holds_private(story_id)  # as was a story with a scene in it
+        ):
+            return True
+        from sealedlore.gui.phone_dialog import PHONE_KEEPS
+
+        answer = QMessageBox.question(
+            self,
+            self._say("A private scene, on your phones too?"),
+            self._say(
+                "This story is shared with your phones, so the private scene would be shown "
+                "there as well."
+            )
+            + f"\n\n{PHONE_KEEPS}\n\n"
+            + self._say(
+                "Keep sharing the story with your phones? No takes it off them before the "
+                "scene begins (it can be shared again afterwards)."
+            ),
+            QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+            # Enter on it shares nothing.
+            QMessageBox.No,
+        )
+        if answer == QMessageBox.No:
+            self.phone_share(story_id, False)
+            self.statusBar().showMessage(
+                self._say("The story is off your phones until you share it again."), 10000
+            )
+        return answer in (QMessageBox.Yes, QMessageBox.No)
+
     def begin_private(self) -> None:
         if self.session is None or self._busy or self.session.in_private:
             return
@@ -395,6 +435,9 @@ class PrivateWindow:
                 "Set up a private model first: Settings → Private (a local server such as "
                 "Ollama, or a NanoGPT model; TEE models are checked for you).",
             )
+            return
+        if not self._phones_may_have_scene():
+            self._sync_private_ui()  # not begun: the button says so again
             return
         keep = self.composer.keep_choice()
         # A choice the author made, remembered; not one a memory chat made for them.
