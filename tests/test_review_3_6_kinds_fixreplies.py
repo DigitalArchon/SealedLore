@@ -26,7 +26,7 @@ from sealedlore.engine import (
 )
 from sealedlore.engine import portraits as card_pictures
 from sealedlore.engine import session as session_module
-from sealedlore.engine.authoring import parse_generated, parse_review
+from sealedlore.engine.authoring import parse_generated, parse_review, settings_view
 from sealedlore.engine.card_fill import parse_card_fill
 from sealedlore.engine.catalog import chat_models, model_info, short_count
 from sealedlore.engine.director import NOT_YET, parse_gap
@@ -42,6 +42,7 @@ from sealedlore.models.character import Character
 from sealedlore.models.config import Config, ModelPrice, ModelReasoning, ProviderConfig
 from sealedlore.models.lore import LoreEntry
 from sealedlore.models.node import Usage
+from sealedlore.models.story_suggestion import StorySuggestion
 from sealedlore.models.supporting import CharacterSuggestion
 from sealedlore.providers import images as picture_replies
 from sealedlore.providers import streaming
@@ -76,6 +77,8 @@ from tests.test_background_archival import notices
 from tests.test_background_archival import session as archiving  # noqa: F401
 from tests.test_background_archival import turn as waiting_turn
 from tests.test_images import PNG, image_client
+from tests.test_plot_v2 import make_session as plot_session
+from tests.test_plot_v2 import turn as ann_says
 from tests.test_portraits import reply as portraits
 from tests.test_portraits import session_on as doomsville
 from tests.test_portraits import style_of, written
@@ -1396,3 +1399,91 @@ def test_off_the_windows_thread_what_is_learned_waits_for_the_save_as_before(
     job.join()
     saved = load_config(tmp_path)
     assert "other/model" in saved.model_prices and "other/model" in saved.model_reasoning
+
+
+# --- suggestions that name what the plot is hiding again ------------------------------------
+
+
+def _sent(request) -> str:
+    return "\n".join(part.text for message in request.messages for part in message.parts)
+
+
+def test_a_waiting_suggestion_about_someone_hidden_again_is_named_to_no_model(tmp_path):
+    """An event brought Mara in and the story suggested changes about her;
+    the turns were then taken back to before she came, so the plot hides her
+    again. Her name still went to the summarisation model, under what was
+    already suggested or turned down, and to the review, in what is waiting."""
+    session = plot_session(tmp_path, ["One."], suggest_story_changes=True)
+    mara = session.character_by_name("Mara")
+    cellar = next(entry for entry in session.bundle.lore if entry.title == "The Cellar")
+    mill = next(entry for entry in session.bundle.lore if entry.title == "The Mill")
+    list(session.send(ann_says(session, "I wait by the fire.")))
+    assert {mara.id, cellar.id} <= session.hidden_ids()
+    session.story.story_suggestions.extend(
+        [
+            StorySuggestion(kind="card_change", target_id=mara.id, title="Mara", content="Limps."),
+            StorySuggestion(kind="lore_new", title="Mara's ledger", content="Debts."),
+            StorySuggestion(kind="lore_change", target_id=cellar.id, title="The Cellar"),
+            StorySuggestion(kind="lore_new", title="Under the cellar", content="A well."),
+            StorySuggestion(kind="lore_change", target_id=mill.id, title="The Mill", content="x"),
+            StorySuggestion(kind="lore_new", title="The grain road", content="North."),
+        ]
+    )
+    session.story.suggestions_declined.extend(
+        ["lore:mara's knife", "lore:the cellar door", "lore:the millrace"]
+    )
+
+    def told() -> tuple[str, str]:
+        """What the summarisation model is told was suggested already, and
+        what the review is told is waiting."""
+        reader = _sent(session.story_suggestion_request("Ann sat by the fire at the mill."))
+        session.provider = MockChatProvider(['{"summary": "s", "changes": []}'])
+        session.review_settings("Too slow.", replies=0, model="x")
+        return reader, _sent(session.provider.requests[-1])
+
+    def waiting() -> list[str]:
+        view = settings_view(session.bundle, hidden_ids=session.hidden_ids(), path=session.path())
+        return view["playthrough"]["suggestions_waiting"]
+
+    reader, review = told()
+    assert "Mara" not in reader and "ledger" not in reader
+    assert "Cellar" not in reader and "cellar" not in reader
+    assert "- The Mill\n- The grain road\n- the millrace" in reader
+    # (The review's own instructions have a Mara of their own, in an example.)
+    for words in ("card change: Mara", "Mara's ledger", "The Cellar", "Under the cellar"):
+        assert words not in review
+    assert '"lore change: The Mill"' in review and '"lore new: The grain road"' in review
+    assert waiting() == ["lore change: The Mill", "lore new: The grain road"]
+    # Nothing is taken from the story: all six still wait for the author...
+    assert len(session.story_suggestions) == 6 and len(session.story.suggestions_declined) == 3
+    # ...and where the story has brought them in, they are named again.
+    session.bring_in(mara.id)
+    session.bring_in(cellar.id)
+    reader, review = told()
+    for title in ("- Mara\n", "- Mara's ledger", "- The Cellar", "- Under the cellar"):
+        assert title in reader
+    assert "- mara's knife" in reader and "- the cellar door" in reader
+    assert '"card change: Mara"' in review and '"lore change: The Cellar"' in review
+    assert len(waiting()) == 6
+
+
+def test_a_suggestion_about_lore_held_back_until_mentioned_waits_unsaid(tmp_path, story, cast):
+    """The same for lore the author keeps back until they name it: the
+    summarisation model isn't told its title in what was suggested."""
+    kept = LoreEntry(title="The Grey Tithe", content="A tax.", until_mentioned=True)
+    session = _session(tmp_path, story, cast, lore=[kept])
+    list(session.send(turn()))
+    assert kept.id in session.held_back_ids()
+    session.story.story_suggestions.extend(
+        [
+            StorySuggestion(kind="lore_change", target_id=kept.id, title="The Grey Tithe"),
+            StorySuggestion(kind="lore_new", title="Who pays the Grey Tithe", content="All."),
+            StorySuggestion(kind="lore_new", title="The north gate", content="Barred."),
+        ]
+    )
+    reader = _sent(session.story_suggestion_request("Serrik put his shoulder to the door."))
+    assert "Tithe" not in reader and "- The north gate" in reader
+    # Named by the author, it is no longer kept back, nor the suggestions.
+    list(session.send(turn("I ask who collects the Grey Tithe.")))
+    reader = _sent(session.story_suggestion_request("Serrik put his shoulder to the door."))
+    assert "- The Grey Tithe" in reader and "- Who pays the Grey Tithe" in reader

@@ -52,6 +52,7 @@ from sealedlore.engine.response_style import label_for
 from sealedlore.engine.rules import narration_reminder, render_history_node
 from sealedlore.engine.scene_state import move_into_cast, move_out_of_cast, rename_in_scene
 from sealedlore.engine.story_plot import plot_uses, take_out_character
+from sealedlore.engine.story_suggestions import tellable
 from sealedlore.engine.tavern_firing import (
     ENTRY_SETTINGS,
     LOGIC_NAMES,
@@ -942,6 +943,7 @@ def playthrough_view(
     *,
     path: Sequence[Node] | None = None,
     cast_fit: CastFit | None = None,
+    hidden_ids: Collection[str] = frozenset(),
 ) -> dict[str, Any]:
     """The state of the story, by name, for the reviewer: not settings, context.
 
@@ -950,7 +952,9 @@ def playthrough_view(
     which character was the author's, or that the silent one is listed as
     elsewhere. `path` is the story as models may see it (private scenes left
     out); without it the count includes them. `cast_fit` is how the cast's
-    cards go on the next turn: whole, condensed or short.
+    cards go on the next turn: whole, condensed or short. `hidden_ids`: the
+    cards and lore the plot keeps back at this point, as `settings_view`
+    leaves them out.
     """
     story = bundle.story
     scene = story.scene
@@ -996,7 +1000,7 @@ def playthrough_view(
             **({"still_open": list(scene.still_open)} if scene.still_open else {}),
         },
         **_record_view(bundle, path),
-        **_suggestions_view(bundle),
+        **_suggestions_view(bundle, hidden_ids),
     }
 
 
@@ -1009,10 +1013,18 @@ def _record_view(bundle: StoryBundle, path: Sequence[Node]) -> dict[str, Any]:
     return {"public_record": list(record_at(path).facts)}
 
 
-def _suggestions_view(bundle: StoryBundle) -> dict[str, Any]:
+def _suggestions_view(bundle: StoryBundle, hidden_ids: Collection[str]) -> dict[str, Any]:
     """Suggestions from the story still waiting for the author (Story →
-    Suggestions from the story…): lore and cards the story has outgrown."""
-    waiting = bundle.story.story_suggestions
+    Suggestions from the story…): lore and cards the story has outgrown.
+    Not those about a card or an entry in `hidden_ids`, or naming one: the
+    plot is keeping it from every model at this point (`tellable`)."""
+    waiting = tellable(
+        bundle.story.story_suggestions,
+        cards=[
+            card for card in (*bundle.cast, *bundle.supporting.characters) if card.id in hidden_ids
+        ],
+        lore=[entry for entry in bundle.lore if entry.id in hidden_ids],
+    )
     if not waiting:
         return {}
     return {
@@ -1106,7 +1118,9 @@ def settings_view(
             for entry in bundle.lore
             if entry.id not in hidden_ids
         ],
-        "playthrough": playthrough_view(bundle, path=path, cast_fit=cast_fit),
+        "playthrough": playthrough_view(
+            bundle, path=path, cast_fit=cast_fit, hidden_ids=hidden_ids
+        ),
         "app_settings": app_settings_view(config) if config is not None else None,
     }
 

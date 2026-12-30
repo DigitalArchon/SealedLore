@@ -16,7 +16,9 @@ from sealedlore.engine.session_plot import SessionNotice
 from sealedlore.engine.story_suggestions import (
     build_suggestion_messages,
     decline_key,
+    names_kept_back,
     parse_story_suggestions,
+    tellable,
     with_addition,
 )
 from sealedlore.ids import utc_now_iso
@@ -58,13 +60,23 @@ class StorySuggestionsRuntime:
         """What the reader may see, and the names a new entry may not take."""
         lore = [e for e in self.visible_lore() if e.enabled]
         cards = [*self.visible_cast(), *self.visible_supporting()]
-        shown = {id(c) for c in cards} | {id(e) for e in lore}
-        reserved = [e.title for e in self.bundle.lore if id(e) not in shown]
-        reserved += [c.name for c in (*self.cast, *self.supporting) if id(c) not in shown]
+        kept_cards, kept_lore = self._kept_from_the_reader(lore, cards)
+        reserved = [e.title for e in kept_lore] + [c.name for c in kept_cards]
         return lore, cards, reserved
+
+    def _kept_from_the_reader(self, lore, cards):  # noqa: ANN001, ANN202 - (cards, lore)
+        """The cards and the entries the reader isn't shown at this point of
+        the story: the plot's hidden ones, lore held back until mentioned,
+        lore switched off."""
+        shown = {id(c) for c in cards} | {id(e) for e in lore}
+        kept_cards = [c for c in (*self.cast, *self.supporting) if id(c) not in shown]
+        return kept_cards, [e for e in self.bundle.lore if id(e) not in shown]
 
     def story_suggestion_request(self, prose: str) -> ChatRequest:
         lore, cards, _reserved = self._suggestion_sources()
+        # Told what was suggested or turned down already, but for what names
+        # someone or something it isn't shown now (`tellable`).
+        kept_cards, kept_lore = self._kept_from_the_reader(lore, cards)
         model = self.summarization_model
         return ChatRequest(
             model=model,
@@ -74,8 +86,12 @@ class StorySuggestionsRuntime:
                 lore=lore,
                 cards=cards,
                 setting=self.story.world_bible or "",
-                pending=self.story_suggestions,
-                declined_titles=self._declined_titles(),
+                pending=tellable(self.story_suggestions, cards=kept_cards, lore=kept_lore),
+                declined_titles=[
+                    title
+                    for title in self._declined_titles()
+                    if not names_kept_back(title, kept_cards, kept_lore)
+                ],
                 texts=self.texts,
             ),
             params=self.side_params(model),
