@@ -109,10 +109,20 @@ game once they are fun to play; this app stays focused on text based roleplay.
   `sealedlore check-telemetry` reports what it sees in the copy you run. A
   run from source no longer downloads the token vocabulary, and the
   libraries with security fixes are updated.
+- **A long review, and what it fixed** (3.6.0rc3): Chutes' TEE models work
+  again, and an honest TEE reply through NanoGPT is no longer said to be
+  changed; what couldn't be saved is kept and tried again, with a note that
+  says so; a file or a network share that hangs no longer holds the window;
+  more of a video's hidden data goes, where a phone's clip was shot
+  included; and the private DeepSeek model and Chutes' plot model are the
+  ones those services offer now. **If your settings name
+  `private/deepseek-v4-1-flash` on NanoGPT, or DeepSeek V4 Flash on Chutes,
+  choose the new one in Settings → Models.**
 - Phone access runs tor 0.4.9.18 (the release notes for
   [3.6.0b1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0b1),
-  [3.6.0rc1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc1)
-  and [3.6.0rc2](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc2)
+  [3.6.0rc1](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc1),
+  [3.6.0rc2](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc2)
+  and [3.6.0rc3](https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc3)
   list everything).
 
 What versions 2, 3 and 3.5 brought is in [CHANGELOG.md](CHANGELOG.md), and every
@@ -399,7 +409,7 @@ X11 libraries Qt needs. Install them first:
 Then:
 
 ```bash
-git clone --branch v3.6.0rc2 https://github.com/DigitalArchon/SealedLore && cd SealedLore
+git clone --branch v3.6.0rc3 https://github.com/DigitalArchon/SealedLore && cd SealedLore
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
@@ -425,7 +435,7 @@ winget install -e --id Git.Git --source winget --accept-source-agreements --acce
 ```
 
 ```powershell
-git clone --branch v3.6.0rc2 https://github.com/DigitalArchon/SealedLore
+git clone --branch v3.6.0rc3 https://github.com/DigitalArchon/SealedLore
 cd SealedLore
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -e .

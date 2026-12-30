@@ -202,7 +202,7 @@ rest is the same.
 Then:
 
 ```bash
-git clone --branch v3.6.0rc2 https://github.com/DigitalArchon/SealedLore && cd SealedLore
+git clone --branch v3.6.0rc3 https://github.com/DigitalArchon/SealedLore && cd SealedLore
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
@@ -329,7 +329,7 @@ rights.
      doesn't ask for an administrator's password);
    - leave "Add python.exe to PATH" as it is;
    - click **Install Now**, and **Close** when it says it was successful.
-3. Go to <https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc2>
+3. Go to <https://github.com/DigitalArchon/SealedLore/releases/tag/v3.6.0rc3>
    (this release; the releases page lists newer ones) and, under **Assets**,
    click **Source code (zip)**.
 4. Open your **Downloads** folder, right-click the ZIP file, choose
@@ -348,7 +348,7 @@ warns at every start when that has happened, and says where they are.
 **With Git** (the quick way above). Paste these two lines:
 
 ```powershell
-git clone --branch v3.6.0rc2 https://github.com/DigitalArchon/SealedLore
+git clone --branch v3.6.0rc3 https://github.com/DigitalArchon/SealedLore
 cd SealedLore
 ```
 
