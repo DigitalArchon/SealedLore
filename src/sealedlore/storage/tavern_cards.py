@@ -50,8 +50,10 @@ from sealedlore.models.tavern import CardAsset, TavernFields
 from sealedlore.storage.atomic import (
     NestedTooDeep,
     json_for_others,
+    nests_deeper,
     outside_json,
     utf8,
+    whole_characters,
 )
 from sealedlore.storage.card_files import GreetingPictures, background_of, greeting_pictures
 from sealedlore.storage.image_meta import (
@@ -106,9 +108,6 @@ MAX_FILE_BYTES = 384 * 1024 * 1024
 # Deeper than any card's JSON nests (a lorebook entry's extensions sit a few
 # levels down): past it, copying or saving the character recursed too far.
 MAX_NESTING = 100
-# Half of a UTF-16 pair, as a broken escape in a card's JSON ("\ud800")
-# leaves it: no file holds one in UTF-8, so every save after it failed.
-_HALF_PAIR = re.compile("[\ud800-\udfff]")
 # What reading a damaged zip raises besides BadZipFile: a broken deflate
 # stream (zlib.error), a member cut short (EOFError), a way of compressing
 # zipfile can't read, deflate64 or AES (NotImplementedError, a
@@ -324,35 +323,14 @@ def _card_of(
 def _mended(data: Any, name: str) -> Any:
     """A card's (or a lorebook's) JSON as SealedLore can keep it: every half
     of a UTF-16 pair in its text made a replacement character, and refused
-    (CardError) when it nests deeper than MAX_NESTING. Walked, never
-    recursed into, so a deep one is said rather than crashed on."""
-
-    def text(value: str) -> str:
-        return _HALF_PAIR.sub("\N{REPLACEMENT CHARACTER}", value)
-
-    if isinstance(data, str):
-        return text(data)
-    stack: list[tuple[Any, int]] = [(data, 1)]
-    while stack:
-        item, depth = stack.pop()
-        if depth > MAX_NESTING:
-            raise _too_deep(name)
-        if isinstance(item, dict):
-            if any(isinstance(key, str) and _HALF_PAIR.search(key) for key in item):
-                mended = {(text(k) if isinstance(k, str) else k): v for k, v in item.items()}
-                item.clear()
-                item.update(mended)
-            children = list(item.items())
-        elif isinstance(item, list):
-            children = list(enumerate(item))
-        else:
-            continue
-        for key, value in children:
-            if isinstance(value, dict | list):
-                stack.append((value, depth + 1))
-            elif isinstance(value, str) and _HALF_PAIR.search(value):
-                item[key] = text(value)
-    return data
+    (CardError) when it nests deeper than MAX_NESTING. By the two walks that
+    read whatever comes from outside (storage/atomic.py), which copy
+    nothing: this had a walk of its own that made a list of everything it
+    went through, and was most of what a card of millions of empty lists
+    cost."""
+    if nests_deeper(data, MAX_NESTING):
+        raise _too_deep(name)
+    return whole_characters(data)
 
 
 def _decoded(text: str, name: str) -> Any:

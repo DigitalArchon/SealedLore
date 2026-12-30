@@ -36,7 +36,7 @@ from sealedlore.providers.base import ProviderError, StreamCancelled
 from sealedlore.providers.local_images import dimensions
 from sealedlore.providers.private_mode import PrivateModeProvider
 from sealedlore.providers.tee import TeeClient
-from sealedlore.storage import atomic, collection
+from sealedlore.storage import atomic, collection, collection_backup, tavern_cards
 from sealedlore.storage import scenario as scenario_module
 from sealedlore.storage.image_meta import PNG_SIGNATURE, pixels_claimed
 from sealedlore.storage.images import add_generated_images, clean_story_images
@@ -692,3 +692,47 @@ def test_the_command_lines_import_leaves_out_a_picture_of_too_many_pixels(monkey
     assert list(bundle.pending_files) == ["images/refs/small.png"]
     assert [ref.id for ref in owner.reference_images] == ["r2"]
     assert len(said) == 2 and "images/refs/big.png" in said[0] and "pixels" in said[0]
+
+
+# --- what readers of the fixes found: a card just under the limit ---------------------------
+
+
+def test_a_card_is_held_to_far_fewer_lists_and_objects_than_a_whole_backup():
+    """Four million was refused, and a card of 11 KB just under it still took
+    a gigabyte and five seconds: the limit was a whole backup's, and the card
+    reader went through what it had read a third time with a walk of its own
+    that made a list of everything."""
+    assert atomic.CONTAINERS_USUAL * 4 <= atomic.CONTAINERS_MOST
+    card = "[" + "[]," * atomic.CONTAINERS_USUAL + "[]]"
+    with pytest.raises(atomic.TooManyItems):
+        atomic.outside_json(card)
+    # A guard: a whole backup's own reader takes as many, and more.
+    assert len(atomic.loads(card)) == atomic.CONTAINERS_USUAL + 1
+
+
+def test_the_card_readers_walk_is_the_one_everything_from_outside_gets():
+    """A guard: what a card's JSON comes out as, and how deep it may nest."""
+    data = {"name": "Elena \ud83d", "data": {"tags": ["a\udc00", 1, None], "deep\ud800": {"x": []}}}
+    assert tavern_cards._mended(copy.deepcopy(data), "x.json") == {
+        "name": "Elena \ufffd",
+        "data": {"tags": ["a\ufffd", 1, None], "deep\ufffd": {"x": []}},
+    }
+    nested: list = []
+    for _level in range(tavern_cards.MAX_NESTING - 1):
+        nested = [nested]
+    assert tavern_cards._mended(nested, "x.json") is nested
+    with pytest.raises(CardError, match="nested"):
+        tavern_cards._mended([nested], "x.json")
+
+
+def test_a_line_of_a_backups_log_is_read_as_anything_from_outside_is(tmp_path: Path):
+    """The log of a backup of Your characters was read a line at a time with
+    a bare parse: a zip of 12 KB whose lines were millions of empty lists
+    took 250 MB a line as the backup was put back."""
+    backup = tmp_path / "theirs.sealedlore-characters.zip"
+    bomb = "[" + "[]," * (collection_backup.LOG_LINE_ITEMS + 5) + "[]]"
+    real = {"kind": "image_response", "id": "kept"}
+    with zipfile.ZipFile(backup, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(collection_backup.LOG, f"{bomb}\n{json.dumps(real)}\n")
+    with zipfile.ZipFile(backup) as archive:
+        assert list(collection_backup._log(archive)) == [real]

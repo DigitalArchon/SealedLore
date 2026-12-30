@@ -80,6 +80,7 @@ ROOM_SPARE = 256 * 1024 * 1024
 # One entry of the log, past any a picture's request or reply writes: a line
 # longer is passed over, as a torn one is.
 MAX_LOG_LINE = 16 * 1024 * 1024
+LOG_LINE_ITEMS = 100_000  # lists and objects in one line of the log
 # What reading a damaged member raises (zipfile's, and its decompressors'),
 # and a member past its limit (MemberTooLarge, a ValueError).
 _DAMAGED: tuple[type[Exception], ...] = (
@@ -512,7 +513,10 @@ def _log(archive: zipfile.ZipFile) -> Iterator[dict[str, Any]]:
     try:
         for line in member_lines(archive, info, MAX_MEMBER_BYTES * 4, MAX_LOG_LINE):
             try:
-                entry = json.loads(line) if line.strip() else None
+                # A line is one call's record: read as anything from outside
+                # is, and held to far fewer lists and objects than a backup
+                # (a bare parse took a zip of 12 KB to 250 MB a line).
+                entry = loads(line, LOG_LINE_ITEMS) if line.strip() else None
             except (ValueError, RecursionError):
                 # A torn line, as a log reader skips one; one that isn't
                 # text; a number of more digits than Python reads.
