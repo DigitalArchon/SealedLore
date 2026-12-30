@@ -15,8 +15,17 @@ import tracemalloc
 import httpx
 import pytest
 
-from sealedlore.engine import jsonreply, picture_shapes, places, plot_draft, session_portraits
+from sealedlore.engine import (
+    authoring,
+    jsonreply,
+    picture_shapes,
+    places,
+    plot_draft,
+    session_portraits,
+)
 from sealedlore.engine import portraits as card_pictures
+from sealedlore.engine import session as session_module
+from sealedlore.engine.authoring import parse_generated, parse_review
 from sealedlore.engine.catalog import chat_models, model_info, short_count
 from sealedlore.engine.jsonreply import extract_json
 from sealedlore.engine.plot_draft import read_reply, tidy_reply
@@ -28,10 +37,12 @@ from sealedlore.engine.video_price import pictures_worth, quote_video, seedance_
 from sealedlore.models.character import Character
 from sealedlore.models.config import Config
 from sealedlore.models.lore import LoreEntry
+from sealedlore.models.supporting import CharacterSuggestion
+from sealedlore.providers import images as picture_replies
 from sealedlore.providers import streaming
 from sealedlore.providers.base import ProviderError
 from sealedlore.providers.chutes_e2ee import listed_models
-from sealedlore.providers.images import ImageModelInfo, parse_image_models
+from sealedlore.providers.images import ImageModelInfo, build_image_payload, parse_image_models
 from sealedlore.providers.mock import MockChatProvider
 from sealedlore.providers.streaming import read_lines
 from sealedlore.providers.tee_price import Carried
@@ -47,6 +58,11 @@ from sealedlore.storage.archive import read_archive, write_archive
 from sealedlore.storage.atomic import outside_json
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, read_api_log
 from tests.test_anthropic import provider_with as anthropic_with
+from tests.test_authoring import DRAFT
+from tests.test_background_archival import notices
+from tests.test_background_archival import session as archiving  # noqa: F401
+from tests.test_background_archival import turn as waiting_turn
+from tests.test_images import PNG, image_client
 from tests.test_portraits import reply as portraits
 from tests.test_portraits import session_on as doomsville
 from tests.test_portraits import style_of, written
@@ -933,3 +949,204 @@ def test_a_number_settings_default_that_is_no_number_is_not_set():
     assert _schema_param("cfg", {"type": "number", "default": 7.5}).default == 7.5
     assert _schema_param("n", {"type": "integer", "default": 7}).default == 7
     assert VideoParam("cfg", "Cfg", "number", default=None).allows(0.5)
+
+
+# --- how many things one reply may add ------------------------------------------------------
+
+
+def _name(index: int) -> str:
+    """A name no other shares a word of."""
+    one = "".join(chr(97 + (index // 26**k) % 26) for k in range(4))
+    return f"{one.capitalize()}ren {one[::-1].capitalize()}ley"
+
+
+def _people(count: int) -> str:
+    return json.dumps(
+        [{"name": _name(i), "aliases": [], "description": "A guard."} for i in range(count)]
+    )
+
+
+def test_a_scan_that_names_hundreds_keeps_so_many_and_says_so(tmp_path, story, cast):
+    """Every name a scan for new characters gave was kept as a suggestion: a
+    reply naming 50,000 people left 50,000 on the Cast board, 12 MB saved
+    with the story, all named in each later scan's request and to be
+    dismissed one at a time."""
+    session = _session(tmp_path, story, cast)
+    list(session.send(turn()))
+    session.provider = MockChatProvider([_people(400)])
+    (said,) = list(session.scan_recent())
+    kept = session_module.SCAN_KEEPS
+    assert len(session.character_suggestions) == kept == 50
+    assert said.text.startswith(f"Found {kept} new character(s): {_name(0)}, ")
+    assert said.text.endswith(
+        " 350 more were left out: a scan suggests 50 at most, and no more once 500 are waiting."
+    )
+    assert len(load_story_bundle(story.id, root=tmp_path).supporting.suggestions) == kept
+    # A scan that finds a few says nothing of the kind.
+    session.provider = MockChatProvider([_people(403)[:-1] + ', {"name": "Corporal Patel"}]'])
+    assert len(session.scan_for_characters(session.path())) == kept
+    session.provider = MockChatProvider(['[{"name": "Dana Whitlock"}]'])
+    (said,) = list(session.scan_recent())
+    assert said.text == "Found 1 new character(s): Dana Whitlock."
+
+
+def test_with_hundreds_suggested_already_no_scan_is_made(tmp_path, story, cast):
+    """And they went on being added to, a call for each stretch archived,
+    however many waited unlooked at."""
+    session = _session(tmp_path, story, cast)
+    list(session.send(turn()))
+    most = session_module.SUGGESTED_MOST
+    waiting = [CharacterSuggestion(name=_name(i)) for i in range(most - 3)]
+    session.bundle.supporting.suggestions.extend(waiting)
+    # Room for three more: three of what a scan finds are kept.
+    session.provider = MockChatProvider([_people(most + 20)])
+    assert len(session.scan_for_characters(session.path())) == 3
+    assert len(session.character_suggestions) == most
+    # Full: neither asked for after an archive, nor at the author's word.
+    session.provider = MockChatProvider(["[]"])
+    assert list(session.suggest_characters_after_archive(session.path())) == []
+    with pytest.raises(ValueError, match="500 suggested characters are waiting already"):
+        list(session.scan_recent())
+    assert session.provider.requests == []
+    # A card asked for by name is still written from the story, and theirs.
+    session.provider = MockChatProvider(
+        ['[{"name": "Sergeant Hale", "description": "Keeps the gate."}, {"name": "Lucy Park"}]']
+    )
+    card, filled = session.card_for("Sergeant Hale")
+    assert filled and card.summary == "Keeps the gate." and card in session.supporting
+    assert len(session.character_suggestions) == most
+
+
+def test_the_scan_beside_the_chapters_keeps_no_more_either(archiving):  # noqa: F811
+    """The same on the path a story takes by itself: the scan made in the
+    background as chapters are written."""
+    session = archiving
+    background = session.provider.background
+    answered = background.complete
+
+    def complete(request):
+        text, completed = answered(request)
+        return (_people(300), completed) if background.calls[-1] == "scan" else (text, completed)
+
+    background.complete = complete
+    list(session.send(waiting_turn()))
+    job = session._archive_job
+    assert job is not None and job.done.wait(5) and job.scan is not None
+    session.story.defaults.context_token_budget = int(
+        session.assemble(waiting_turn()).full_total * 0.9
+    )
+    said = notices(session.send(waiting_turn()))
+    assert len(session.character_suggestions) == session_module.SCAN_KEEPS
+    (found,) = [text for text in said if text.startswith("New characters to consider")]
+    assert found.endswith(
+        " 250 more were left out: a scan suggests 50 at most, and no more once 500 are waiting."
+    )
+
+
+def test_with_hundreds_suggested_already_no_scan_is_started_beside_the_chapters(
+    archiving,  # noqa: F811
+):
+    session = archiving
+    session.bundle.supporting.suggestions.extend(
+        CharacterSuggestion(name=_name(i)) for i in range(session_module.SUGGESTED_MOST)
+    )
+    list(session.send(waiting_turn()))
+    job = session._archive_job
+    assert job is not None and job.done.wait(5) and job.scan is None
+    assert "scan" not in session.provider.background.calls
+    assert "summary" in session.provider.background.calls
+
+
+def test_a_draft_sets_up_only_so_many_of_each():
+    """A draft's cast, supporting characters and lore were read however many
+    the reply held: a cast of 50,000 became 50,000 cards in the system
+    block's making."""
+    draft = json.loads(json.dumps(DRAFT))
+    draft["cast"] = [{"name": _name(i), "summary": "One of many."} for i in range(400)]
+    draft["supporting"] = [{"name": _name(1000 + i), "summary": "s"} for i in range(400)]
+    draft["lore"] = [{"title": f"Place {i}", "content": "c"} for i in range(900)]
+    draft["play_as"] = _name(0)
+    draft["starting_scene"]["present"] = [_name(i) for i in range(400)]
+    draft["starting_scene"]["nearby"] = [{"name": _name(5000 + i)} for i in range(400)]
+    scenario, warnings = parse_generated(json.dumps(draft))
+    assert len(scenario.cast) == authoring.DRAFT_CAST_MOST == 50
+    assert len(scenario.supporting) == authoring.DRAFT_SUPPORTING_MOST == 100
+    assert len(scenario.lore) == authoring.DRAFT_LORE_MOST == 300
+    assert "left out 350 more of the cast: 50 at most are taken" in warnings
+    assert "left out 300 more supporting characters: 100 at most are taken" in warnings
+    assert "left out 600 more lore entries: 300 at most are taken" in warnings
+    assert "left out 250 more names in the starting scene: 150 at most are taken" in warnings
+    assert "left out 250 more people near the starting scene: 150 at most are taken" in warnings
+    assert len(warnings) < 320, "a warning for what was left out, not one for each"
+    # A draft of ordinary size is read as it was.
+    scenario, warnings = parse_generated(json.dumps(DRAFT))
+    assert [c.name for c in scenario.cast] == ["Jane Moss", "John Carver"]
+    assert not any("at most" in warning for warning in warnings)
+
+
+def test_a_review_proposes_only_so_many_changes(tmp_path, story, cast):
+    """A review of 50,000 changes took seconds to read, and each was then a
+    row of the dialog."""
+    session = _session(tmp_path, story, cast)
+    change = {"kind": "style", "field": "notes", "value": "More talk.", "reason": "r"}
+    reply = {
+        "summary": "Talk more.",
+        "changes": [change | {"value": f"Note {i}."} for i in range(1500)],
+        "cannot_fix": [f"Nothing changes thing {i}." for i in range(1500)],
+        "app_findings": [{"problem": f"Problem {i}."} for i in range(1500)],
+    }
+    review = parse_review(json.dumps(reply), session.bundle)
+    most = authoring.REVIEW_CHANGES_MOST
+    assert len(review.changes) == most == 100 and review.changes[-1].value == "Note 99."
+    assert len(review.app_findings) == authoring.REVIEW_NOTES_MOST == 100
+    assert len(review.cannot_fix) == 103
+    assert review.cannot_fix[-3:] == [
+        "The review left out 1,400 more notes: 100 at most are taken.",
+        "The review left out 1,400 more findings about SealedLore: 100 at most are taken.",
+        "The review left out 1,400 more proposed changes: 100 at most are taken.",
+    ]
+    # One of ordinary size is taken whole, with nothing said.
+    reply = {"summary": "s", "changes": [change] * 3, "cannot_fix": ["A note."]}
+    review = parse_review(json.dumps(reply), session.bundle)
+    assert len(review.changes) == 3 and review.cannot_fix == ["A note."]
+
+
+def _pictures(count: int, cost: float | None = 0.09) -> httpx.Response:
+    one = {"b64_json": __import__("base64").b64encode(PNG).decode()}
+    body: dict = {"created": 1, "data": [one] * count}
+    if cost is not None:
+        body["cost"] = cost
+    return httpx.Response(200, json=body)
+
+
+@pytest.mark.parametrize(("asked", "came"), [(1, 5), (2, 3), (4, 5000)])
+def test_no_more_pictures_are_kept_than_were_asked_for(asked, came):
+    """Every picture in a reply was kept, whatever number was asked for: an
+    endpoint that answered one request with thousands had them all put in
+    the story."""
+    client = image_client(lambda request: _pictures(came))
+    reply = client.generate(build_image_payload("m", "A lantern.", "1k", asked, []))
+    assert len(reply.images) == asked and reply.images[0] == PNG
+    assert reply.cost == 0.09 and not reply.problem
+    assert reply.raw[picture_replies.LEFT_OUT] == came - asked
+    # As many as were asked for, or fewer, are taken as they come.
+    for fewer in (asked, 1):
+        client = image_client(lambda request, fewer=fewer: _pictures(fewer))
+        reply = client.generate(build_image_payload("m", "A lantern.", "1k", asked, []))
+        assert len(reply.images) == fewer and picture_replies.LEFT_OUT not in reply.raw
+
+
+def test_links_to_more_pictures_than_any_model_makes_are_not_all_fetched():
+    """A guard: whoever answered, no reply's pictures are fetched past a
+    number no model makes at once."""
+    fetched = []
+
+    def handler(request):
+        fetched.append(str(request.url))
+        return httpx.Response(200, content=PNG)
+
+    client = image_client(handler)
+    links = [f"https://pictures.example/{i}.png" for i in range(500)]
+    reply = client._gathered(links, {"id": "p"}, 0.5)
+    assert len(reply.images) == len(fetched) == picture_replies.PICTURES_MOST == 32
+    assert reply.raw == {"id": "p", picture_replies.LEFT_OUT: 468}

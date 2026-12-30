@@ -225,7 +225,7 @@ class ArchivalRuntime:
         chunks = [[node.model_copy(deep=True) for node in chunk] for chunk in chunks]
         prose = [render_chunk(chunk, cast, texts=texts) for chunk in chunks]
         scan = None
-        if self.config.suggest_characters and not self.story.chat:
+        if self.config.suggest_characters and not self.story.chat and self.scans_have_room():
             supporting = self.bundle.supporting
             # Never a plot-hidden card's name (scan_for_characters).
             on_file = [c.name for c in (*self.visible_cast(), *self.visible_supporting())]
@@ -599,11 +599,13 @@ class ArchivalRuntime:
                 f"Couldn't check the archived turns for new characters ({exc}).", turn=turn
             )
             return
-        supporting.suggestions.extend(found)
+        found = self._keep_suggested(found)
         self.save()
         if found:
             names = ", ".join(suggestion.name for suggestion in found)
-            yield SessionNotice(f"New characters to consider, on the Cast board: {names}.")
+            yield SessionNotice(
+                f"New characters to consider, on the Cast board: {names}." + self._left_out_words()
+            )
 
     def _adopt_suggestions(
         self, call: _Call, archived: Sequence[Node], *, turn: TurnRequest | None = None

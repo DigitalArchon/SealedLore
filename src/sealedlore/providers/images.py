@@ -75,6 +75,13 @@ PATIENCE_SECONDS = 120.0
 STATUS_SECONDS = 60.0
 
 
+# The most pictures of one reply that are fetched and kept, whatever it holds:
+# more than any model makes at once (twenty, of those listed), where a reply
+# of thousands of links was a fetch for each. And how a reply's log entry
+# says that some were left out.
+PICTURES_MOST = 32
+LEFT_OUT = "pictures_left_out"
+
 # The most digits a side of a listed size has: far past any picture, and held
 # there neither `int` nor a division of the sides can fail.
 SIZE_DIGITS = 12
@@ -460,10 +467,20 @@ class ImageClient:
         if cost is None and isinstance(usage, dict):
             cost = stated_cost(usage.get("cost"))
         raw = {key: value for key, value in body.items() if key != "data"}
+        # Never more pictures than were asked for: an endpoint that answered
+        # with more had every one of them kept in the story, and counted.
+        asked = stated_count(payload.get("n")) or 1
         came: list[bytes | str] = []
+        over = 0
         for item in stated_list(body.get("data")):
-            if isinstance(item, dict) and (found := _picture_or_link(item)):
+            if not isinstance(item, dict):
+                continue
+            if len(came) >= asked:
+                over += 1
+            elif found := _picture_or_link(item):
                 came.append(found)
+        if over:
+            raw[LEFT_OUT] = over
         if not came and cost is None:
             raise ProviderError("the image reply held no pictures", body=response.text[:2000])
         return self._gathered(came, raw, cost)
@@ -542,7 +559,14 @@ class ImageClient:
         self, came: Sequence[bytes | str], raw: dict[str, Any], cost: float | None
     ) -> ImageReply:
         """The pictures of a reply, those that are links fetched. One that
-        can't be fetched costs neither the others nor what was charged."""
+        can't be fetched costs neither the others nor what was charged. No
+        more of them than `PICTURES_MOST`, whoever answered."""
+        if len(came) > PICTURES_MOST:
+            raw = {
+                **raw,
+                LEFT_OUT: len(came) - PICTURES_MOST + (stated_count(raw.get(LEFT_OUT)) or 0),
+            }
+            came = came[:PICTURES_MOST]
         images: list[bytes] = []
         left: list[str] = []
         missing = 0

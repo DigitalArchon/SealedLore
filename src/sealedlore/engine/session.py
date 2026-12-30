@@ -347,6 +347,17 @@ STOP_POLL_SECONDS = 0.1
 # The notes kept under one message (`_kept_notice`): the latest, a retake
 # or a resent turn can repeat its warnings.
 MAX_NOTES = 6
+# The most people one scan for new characters may suggest, and the most that
+# wait at once: past the second no scan is made (the author hasn't looked,
+# each is a call, and every name that waits goes into the next one's request
+# and is saved with the story). Neither is reached by a story as it is
+# played: a reply that named 50,000 people had them all kept, 12 MB of them,
+# to be dismissed one at a time.
+SCAN_KEEPS = 50
+SUGGESTED_MOST = 500
+SUGGESTED_WAITING = (
+    "suggested characters are waiting already (the Cast board): add them or dismiss them first"
+)
 # A private scene open with no model to send it to: one kept on disk, the app
 # reopened in it with nothing set under Settings → Private.
 PRIVATE_NO_MODEL = (
@@ -745,6 +756,9 @@ class StorySession(
         # for the story, on whichever thread a call comes back (the worker's, a
         # picture job's, the portrait prompt writer's second lane).
         self._closed = False
+        # How many people the last scan for new characters found and didn't
+        # keep (`_keep_suggested`), for its notice.
+        self._scan_left_out = 0
         # What waits for the log goes no further either: the story was left
         # while an entry was still being written (`let_go`, `close`).
         self._abandoned = False
@@ -4103,12 +4117,46 @@ class StorySession(
         ]
         return cards + here
 
+    def scans_have_room(self) -> bool:
+        """Whether a scan for new characters is worth making: not while as
+        many suggestions wait as anyone would go through (`SUGGESTED_MOST`)."""
+        return len(self.bundle.supporting.suggestions) < SUGGESTED_MOST
+
+    def _keep_suggested(self, found: Sequence[CharacterSuggestion]) -> list[CharacterSuggestion]:
+        """Those of a scan's `found` that are kept as suggestions, kept:
+        `SCAN_KEEPS` of them at most, and none past `SUGGESTED_MOST` waiting.
+        How many were left out is `_left_out_words`'s to say."""
+        suggestions = self.bundle.supporting.suggestions
+        room = max(0, SUGGESTED_MOST - len(suggestions))
+        kept = list(found[: min(SCAN_KEEPS, room)])
+        suggestions.extend(kept)
+        self._scan_left_out = len(found) - len(kept)
+        return kept
+
+    def _left_out_words(self) -> str:
+        """What the last scan found and didn't keep, as a sentence to follow
+        its notice ("" when it kept everyone)."""
+        left = self._scan_left_out
+        if not left:
+            return ""
+        return (
+            f" {left:,} more were left out: a scan suggests {SCAN_KEEPS} at most, and no "
+            f"more once {SUGGESTED_MOST} are waiting."
+        )
+
     def scan_for_characters(self, nodes: Sequence[Node]) -> list[CharacterSuggestion]:
-        """Ask the model who in `nodes` is new; keep them as suggestions.
+        """Ask the model who in `nodes` is new; keep them as suggestions
+        (`_keep_suggested`: not past what anyone would go through).
 
         Raises ProviderError or ValueError on failure. Callers on the turn path
         use `suggest_characters_after_archive`, which never does.
         """
+        kept = self._keep_suggested(self._characters_found(nodes))
+        self.save()
+        return kept
+
+    def _characters_found(self, nodes: Sequence[Node]) -> list[CharacterSuggestion]:
+        """Everyone new the model finds in `nodes`, kept nowhere yet."""
         self._refuse_in_private("Scanning for characters")
         prose = render_chunk(nodes, self.cast, texts=self.texts)
         if not prose.strip():
@@ -4145,10 +4193,7 @@ class StorySession(
             (*self.cast, *supporting.characters),
             [*supporting.dismissed, *(s.name for s in supporting.suggestions)],
         )
-        found = parse_suggestions(text, known=known)
-        supporting.suggestions.extend(found)
-        self.save()
-        return found
+        return parse_suggestions(text, known=known)
 
     def scene_age(self) -> int:
         """Passages written since the scene was last set, by the author or a read.
@@ -4782,7 +4827,7 @@ class StorySession(
     ) -> Iterator[SessionNotice]:
         """Look for new characters in prose that was just archived; never fails the turn."""
         self._refuse_in_private("Scanning for characters")
-        if not self.config.suggest_characters or self.story.chat:
+        if not self.config.suggest_characters or self.story.chat or not self.scans_have_room():
             return
         try:
             found = self.scan_for_characters(chunk)
@@ -4793,17 +4838,23 @@ class StorySession(
             return
         if found:
             names = ", ".join(suggestion.name for suggestion in found)
-            yield SessionNotice(f"New characters to consider, on the Cast board: {names}.")
+            yield SessionNotice(
+                f"New characters to consider, on the Cast board: {names}." + self._left_out_words()
+            )
 
     def scan_recent(self, nodes: int = 20) -> Iterator[SessionNotice]:
         """The on-demand scan: the most recent verbatim prose."""
         self._refuse_in_private("Scanning for characters")
         self._refuse_in_chat("Scanning for characters")
+        if not self.scans_have_room():
+            raise ValueError(f"{len(self.character_suggestions)} {SUGGESTED_WAITING}")
         recent = list(self.split().verbatim)[-nodes:]
         found = self.scan_for_characters(recent)
         if found:
             names = ", ".join(suggestion.name for suggestion in found)
-            yield SessionNotice(f"Found {len(found)} new character(s): {names}.")
+            yield SessionNotice(
+                f"Found {len(found)} new character(s): {names}." + self._left_out_words()
+            )
         else:
             yield SessionNotice("No new named characters in the recent story.")
 
@@ -4853,13 +4904,17 @@ class StorySession(
         )
         if suggestion is None and nodes:
             try:
-                found_now = self.scan_for_characters(nodes)
+                found_now = self._characters_found(nodes)
             except (ProviderError, ValueError):
                 found_now = []
             suggestion = next((s for s in found_now if same_person(name, _as(s))), None)
+            # Whoever was asked for is theirs whatever waits; the others it
+            # found are kept as any scan's are.
+            self._keep_suggested([s for s in found_now if s is not suggestion])
         if suggestion is not None:
             card = card_from_suggestion(suggestion)
-            self.character_suggestions.remove(suggestion)
+            if suggestion in self.character_suggestions:
+                self.character_suggestions.remove(suggestion)
             if card.name != name:
                 # The name the story uses; the scan's as an alias.
                 if card.name.lower() not in name.lower():

@@ -468,6 +468,25 @@ def _list(value: object) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
+# The most a draft may set up of each, and the most a review may propose: far
+# more than any holds (a model's own limit keeps an honest reply to a few
+# hundred things in all), where nothing held a reply to any number: a cast of
+# 50,000 was read, and a review of 50,000 changes was a row of the dialog
+# each. What is over is left out, and said with what else was dropped.
+DRAFT_CAST_MOST = 50
+DRAFT_SUPPORTING_MOST = 100
+DRAFT_LORE_MOST = 300
+REVIEW_CHANGES_MOST = 100
+REVIEW_NOTES_MOST = 100
+
+
+def _at_most(items: list[Any], most: int, what: str, said: list[str]) -> list[Any]:
+    """The first `most` of `items`, with how many more were left out said."""
+    if len(items) > most:
+        said.append(f"left out {len(items) - most:,} more {what}: {most} at most are taken")
+    return items[:most]
+
+
 def _skills(value: object, who: str, warnings: list[str]) -> dict[str, CompetenceTier]:
     if not isinstance(value, dict):
         return {}
@@ -644,7 +663,7 @@ def parse_generated(text: str) -> tuple[Scenario, list[str]]:
     warnings: list[str] = []
 
     cast: list[Character] = []
-    for item in _list(data.get("cast")):
+    for item in _at_most(_list(data.get("cast")), DRAFT_CAST_MOST, "of the cast", warnings):
         try:
             cast.append(character_from(item, warnings, playable=True))
         except ValueError as exc:
@@ -652,7 +671,8 @@ def parse_generated(text: str) -> tuple[Scenario, list[str]]:
     if not cast:
         raise ValueError("the setup had no cast")
     supporting: list[Character] = []
-    for item in _list(data.get("supporting")):
+    listed = _list(data.get("supporting"))
+    for item in _at_most(listed, DRAFT_SUPPORTING_MOST, "supporting characters", warnings):
         try:
             card = character_from(item, warnings, playable=False)
         except ValueError as exc:
@@ -679,7 +699,10 @@ def parse_generated(text: str) -> tuple[Scenario, list[str]]:
     # A supporting character is on the roster by name (`present_others`),
     # as the scene read puts one there.
     present_others: list[str] = []
-    for name in _strings(scene_data.get("present"), commas=True):
+    # No more names than there can be people to name.
+    everyone = DRAFT_CAST_MOST + DRAFT_SUPPORTING_MOST
+    named = _strings(scene_data.get("present"), commas=True)
+    for name in _at_most(named, everyone, "names in the starting scene", warnings):
         card = supporting_by_name.get(name.strip().lower())
         if card is not None and name.strip().lower() not in by_name:
             if card.name not in present_others:
@@ -689,7 +712,8 @@ def parse_generated(text: str) -> tuple[Scenario, list[str]]:
         if found and found not in present:
             present.append(found)
     nearby = []
-    for entry in _list(scene_data.get("nearby")):
+    close = _list(scene_data.get("nearby"))
+    for entry in _at_most(close, everyone, "people near the starting scene", warnings):
         name = (_text(entry.get("name")) or "").lower()
         if name in supporting_by_name and name not in by_name:
             # "nearby" is the cast's: a supporting character close at hand is
@@ -712,7 +736,7 @@ def parse_generated(text: str) -> tuple[Scenario, list[str]]:
     opening = _text(data.get("opening")) or ""
 
     lore = []
-    for item in _list(data.get("lore")):
+    for item in _at_most(_list(data.get("lore")), DRAFT_LORE_MOST, "lore entries", warnings):
         title, content = _text(item.get("title")), _text(item.get("content"))
         if title and content:
             lore.append(
@@ -2306,16 +2330,23 @@ def parse_review(
     Raises ValueError when there is no review at all.
     """
     data = extract_json(text, dict, "review")
+    # No more of anything than a review holds (`REVIEW_CHANGES_MOST`): what
+    # is over is left out, and said among what couldn't be done.
+    over: list[str] = []
+    notes = _at_most(_strings(data.get("cannot_fix")), REVIEW_NOTES_MOST, "notes", over)
+    findings = _findings(data.get("app_findings"))
+    findings = _at_most(findings, REVIEW_NOTES_MOST, "findings about SealedLore", over)
+    changes = _at_most(_list(data.get("changes")), REVIEW_CHANGES_MOST, "proposed changes", over)
     review = SettingsReview(
         summary=_text(data.get("summary")) or "",
-        cannot_fix=_strings(data.get("cannot_fix")),
-        app_findings=_findings(data.get("app_findings")),
+        cannot_fix=notes + [f"The review {said}." for said in over],
+        app_findings=findings,
         director_turn=_text(data.get("director_turn")),
         history_bound=data.get("history_bound") is True,
     )
     trial = copy.deepcopy(bundle)
     proposed: list[SettingsChange] = []
-    for item in _normalise_length(_list(data.get("changes"))):
+    for item in _normalise_length(changes):
         try:
             proposed.append(
                 SettingsChange(
