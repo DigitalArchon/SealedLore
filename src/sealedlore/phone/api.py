@@ -334,13 +334,23 @@ class Api:
             return error_response(409, OLD_PAGE)
         if row is None or story != row.id:
             return json_response(409, {"error": ANOTHER_STORY, "another_story": True})
-        # And which private scene (`scene`, or none), by a page that says:
-        # one that hadn't heard a scene had ended still showed what was typed
-        # and suggested in it, and its Send was taken as an ordinary turn, to
-        # the story's own model and the disk. Refused, the page catches up
-        # (as for another story) and lets go of the scene's text.
+        # And which private scene (`scene`, or none): a page that hadn't
+        # heard a scene had ended still showed what was typed and suggested
+        # in it, and its Send was taken as an ordinary turn, to the story's
+        # own model and the disk. Refused, the page catches up (as for
+        # another story) and lets go of the scene's text. A page that names
+        # none at all is from before this was asked: it can't let go of
+        # anything, and is asked to reload as one that names no story is
+        # (trusted, it was the one page the fault was left open for).
+        if request.path == "/api/stop":
+            # A Stop carries no text and stops only this story's job: held to
+            # the scene, a page behind on it was refused without a word while
+            # the job ran on and was paid for.
+            return None
         body = _object(request)
-        if "scene" in body and body["scene"] != self.backend.state().get("scene"):
+        if "scene" not in body:
+            return error_response(409, OLD_PAGE)
+        if body["scene"] != self.backend.state().get("scene"):
             return json_response(409, {"error": ANOTHER_SCENE, "another_story": True})
         return None
 

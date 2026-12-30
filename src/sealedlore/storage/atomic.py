@@ -332,6 +332,37 @@ def read_json(path: Path, default: Any = None, *, remember: bool = True) -> Any:
     return json.loads(data.decode("utf-8"))
 
 
+def whole_records(path: Path) -> list:
+    """The whole records a list that isn't JSON begins with: each object in
+    turn after its "[", as far as they read. A list cut short (the likeliest
+    damage: a disk that filled, a copy that stopped) kept none of them,
+    though all but the last were whole: pictures that are paid for, and a
+    video still being made, whose job was then named nowhere but in the
+    file set aside."""
+    try:
+        text = path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return []
+    at = text.find("[")
+    if at < 0 or text[:at].strip():
+        return []
+    decoder = json.JSONDecoder()
+    found: list = []
+    at += 1
+    while True:
+        while at < len(text) and text[at] in " \t\r\n,":
+            at += 1
+        if at >= len(text) or text[at] != "{":
+            return found
+        try:
+            item, at = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            return found
+        if nests_deeper(item):
+            return found  # no record SealedLore wrote
+        found.append(item)
+
+
 # What this process last wrote to each file, or read from it: a hash of its
 # bytes, and the file as it stood then (`_standing`). A save of the same bytes
 # to a file still standing as it was is skipped (`_write_atomic`): a story's

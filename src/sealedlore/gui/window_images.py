@@ -52,6 +52,7 @@ from sealedlore.models.lore import LoreEntry
 from sealedlore.models.node import Usage
 from sealedlore.providers.images import IMAGE_TIMEOUT_SECONDS, PICTURES_MOST, ImageClient
 from sealedlore.storage.image_meta import picture_kind
+from sealedlore.storage.images import UnreadRecords
 from sealedlore.storage.paths import COLLECTION_ID
 from sealedlore.storage.picture_store import PictureStore, file_name
 
@@ -263,7 +264,35 @@ class ImagesWindow:
         return self.session.pictures if self.session is not None else None
 
     def _load_images(self) -> None:
-        self._images = self.session.generated_images() if self.session is not None else []
+        self._images = (
+            self._listed(self.session.generated_images) if self.session is not None else []
+        )
+
+    def _listed(self, read):  # noqa: ANN001, ANN202 - any of the store's lists
+        """The open story's pictures or videos as `read` gives them. A list
+        that can't be read (damaged while the story is open: as it opens,
+        `_after_open` puts it right) is set aside and begun again here, and
+        said, where it raised out of the Media page, every refresh of the
+        pictures, a picture's menu and Save all…. Nothing where it can't be
+        put right either (no room to set it aside), for the next try."""
+        try:
+            return read()
+        except UnreadRecords:
+            self._mend_picture_lists()
+            try:
+                return read()
+            except UnreadRecords:
+                return []
+
+    def _mend_picture_lists(self) -> None:
+        """The open story's list of pictures or of videos that can't be read,
+        put right (`DiskPictures.mend_lists`) and said. On the window's
+        thread only, which is the one that writes them."""
+        store = self._story_pictures()
+        mend = getattr(store, "mend_lists", None)
+        if mend is not None:
+            mend()
+            self._say_begun_again(store)
 
     def _pictures_for(self, anchor: str | None) -> list:
         """The pictures and videos the story shows after a passage (`anchor`),
@@ -700,12 +729,13 @@ class ImagesWindow:
         except OSError as exc:
             self._write_later("cards", self._take_card_pictures, exc)
             return rebuilt
-        except ValueError:
+        except UnreadRecords:
             # The list of drawn pictures can't be read (put right as the
-            # story opens, `mend_lists`; damaged since, at the next picture
-            # recorded). Raised from here, it stopped the end of every job:
-            # the cost not counted, the pages not brought up to date, and a
-            # turn that waited neither sent nor given back.
+            # story opens; damaged since, here). Raised from here, it
+            # stopped the end of every job: the cost not counted, the pages
+            # not brought up to date, and a turn that waited neither sent
+            # nor given back. What it lists is taken the next time.
+            self._mend_picture_lists()
             return rebuilt
         if names:
             # The pictures only: the author may be typing on a card.
@@ -1005,7 +1035,7 @@ class ImagesWindow:
     def _image(self, image_id: str) -> GeneratedImage | None:
         if self.session is None:
             return None
-        images = self.session.pictures.images()
+        images = self._listed(self.session.pictures.images)
         return next((image for image in images if image.id == image_id), None)
 
     def _image_action(self, action: str, image_id: str) -> None:
@@ -1066,9 +1096,11 @@ class ImagesWindow:
         # card's name, not twice, and a card the plot still hides isn't
         # (its name was in the file's).
         drawn_for_cards = self._drawn_for_cards()
-        images = [i for i in session.pictures.images() if i.id not in drawn_for_cards]
+        listed = self._listed(session.pictures.images)
+        images = [i for i in listed if i.id not in drawn_for_cards]
         # Finished videos too: they are as much the story's as its pictures.
-        videos = [v for v in session.pictures.videos() if v.status == "done" and v.file]
+        made = self._listed(session.pictures.videos)
+        videos = [v for v in made if v.status == "done" and v.file]
         # And every card's pictures, named by their card (cast-john-1.jpg).
         cards: list[tuple[str, str]] = []
         shown_cast, shown_lore = self._media_cards()

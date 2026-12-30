@@ -324,7 +324,7 @@ def test_a_step_between_takes_is_a_whole_minus_one_or_one():
         status, body = answer(api, "POST", "/api/take", {"node_id": "n1", "step": step})
         assert (status, body) == (400, {"error": "step is -1 or 1"}), step
     # As a phone could write it, never as json.dumps would.
-    raw = b'{"node_id": "n1", "step": 1e0, "story": "shared"}'
+    raw = b'{"node_id": "n1", "step": 1e0, "story": "shared", "scene": null}'
     assert answer(api, "POST", "/api/take", raw)[0] == 400
     assert not [call for call in backend.calls if call[0] == "take"]
     for step in (1, -1):  # a guard

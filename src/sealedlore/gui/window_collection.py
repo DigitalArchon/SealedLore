@@ -85,7 +85,7 @@ from sealedlore.storage.image_meta import (
     strip_metadata,
     stripped_or_same,
 )
-from sealedlore.storage.images import REFS_DIR, write_bytes_atomic
+from sealedlore.storage.images import REFS_DIR, UnreadRecords, write_bytes_atomic
 from sealedlore.storage.paths import COLLECTION_ID, collection_dir
 from sealedlore.storage.picture_store import PictureStore
 from sealedlore.storage.repository import append_api_log, read_api_log, stories_linking
@@ -371,6 +371,11 @@ class CollectionWindow:
         )
         if path is None:
             return
+        # A list of their drawn pictures damaged since they were opened is
+        # put right first, and said: the backup's read of it raised.
+        session.pictures.mend_lists()
+        if said := session.pictures.take_notices():
+            self.statusBar().showMessage(" ".join(said), 30000)
         try:
             if user_files.remote(path):
                 # Streamed there by a Python of its own, off the window's
@@ -404,7 +409,9 @@ class CollectionWindow:
         except user_files.Cancelled:
             self.statusBar().showMessage("Your characters weren't backed up.", 6000)
             return
-        except OSError as exc:
+        except (OSError, UnreadRecords) as exc:
+            # UnreadRecords: the list still can't be read (no room to set it
+            # aside); raised out of the slot, nothing was said.
             self._warn_plain("Couldn't back up your characters", str(exc))
             return
         count = len(session.cast)
@@ -831,18 +838,27 @@ class CollectionWindow:
         self._added_to_collection([character], [], f"{character.name} is one of your characters.")
         self.collection_page.show_tab("Card")
 
-    def _clean_picture(self, data: bytes) -> bytes:
+    def _clean_picture(self, data: bytes, said: list[str] | None = None) -> bytes:
         """A picture whose hidden data couldn't be stripped, re-encoded, and
         one of too many pixels made smaller. Nothing for one left out
         (nothing can clean it, or it has more pixels than are read): given
-        back as it came, one past that limit was kept as it came."""
-        return clean_incoming({"picture": data}).get("picture", b"")
+        back as it came, one past that limit was kept as it came. `said`:
+        what the cleaner says of it is added, for the author."""
+        return clean_incoming({"picture": data}, said).get("picture", b"")
 
     def _kept_from_card(self, card: TavernCard, came_from: str) -> tuple[Character, list[str]]:
         session = self._collection_session()
+        # Why a picture of the card's was left out or made smaller, in the
+        # cleaner's own words: storage knows only that it wasn't kept, and
+        # called one of too many pixels "a format SealedLore doesn't keep".
+        said: list[str] = []
         character, notes = collection.kept_from_card(
-            card, session.pictures, came_from=came_from, clean=self._clean_picture
+            card,
+            session.pictures,
+            came_from=came_from,
+            clean=lambda data: self._clean_picture(data, said),
         )
+        notes += list(dict.fromkeys(said))
         if any(c.name.casefold() == character.name.casefold() for c in self._kept()):
             notes.append(f"You already had a character named {character.name}: both are kept.")
         return character, notes
@@ -1436,12 +1452,16 @@ class CollectionWindow:
             self.statusBar().showMessage(f"Saved {path.name}", 6000)
             return
         if what == "picture":
-            data = self._clean_picture(data)
+            said: list[str] = []
+            data = self._clean_picture(data, said)
             suffix = picture_kind(data)
             if suffix is None:
+                # In the cleaner's words where it left the picture out (one
+                # of too many pixels was called no JPEG, PNG or WebP).
                 self._warn_plain(
                     "Not a picture SealedLore keeps",
-                    f"{asset.name or asset.type} isn't a JPEG, PNG or WebP picture.",
+                    " ".join(said)
+                    or f"{asset.name or asset.type} isn't a JPEG, PNG or WebP picture.",
                 )
                 return
             ref_id = new_id()

@@ -335,13 +335,18 @@ def restore(
             # the records of it that can be read. Those are here already:
             # taken for none, each was in the new list twice under one id.
             known = {image.id for image in getattr(store, "readable_images", list)()}
-        drawn = [image for image in backup.images if image.id not in known]
-        for image in drawn:
+        drawn = []
+        for image in backup.images:
+            if image.id in known:
+                continue
             placed = files.put(image.file)
             if placed is None:
                 done.missing += 1
+                if files.names_nothing(image.file):
+                    continue  # no record of a picture that isn't here
             else:
                 image.file = placed
+            drawn.append(image)
         if drawn:
             store.add_images(drawn)
             # Each is on its card already, where its character came from, or
@@ -410,6 +415,8 @@ class _Files:
         self._numbers: dict[str, int] = {}
         # Every file written, to take back if the restore can't be finished.
         self.written: list[str] = []
+        # The backup's files that were left out: nothing could clean them.
+        self.refused: set[str] = set()
 
     def put(self, name: str) -> str | None:
         """The backup's file `name` into the store; the name it has there,
@@ -418,20 +425,44 @@ class _Files:
             data = self.backup.read(name)
             if data is not None:
                 data = _without_hidden_data(data, self.clean)
+                if data is None:
+                    self.refused.add(name)
             self.placed[name] = None if data is None else self._write(name, data)
         return self.placed[name]
 
+    def names_nothing(self, name: str) -> bool:
+        """Whether a record still naming the backup's `name`, which couldn't
+        be put, would name nothing of its own here: the backup's file was
+        left out (so whatever is here under that name is another's), or
+        nothing is here under it. (A backup that holds no such file, put
+        back where the file still is, names it rightly.)"""
+        return name in self.refused or self.store.read(name) is None
+
     def put_for(self, character: Character) -> int:
         """Every file `character` names, their records pointed at where each
-        went; how many couldn't be put."""
+        went; how many couldn't be put. The record of one that couldn't, and
+        that would name nothing of the character's here, is taken off them:
+        left on, the card showed a picture that wasn't there, or, where a
+        file of that name was here already, another character's."""
         missing = 0
         held = character.tavern.assets if character.tavern is not None else []
+        gone: list[int] = []
         for record in (*character.reference_images, *(a for a in held if a.held)):
             placed = self.put(record.file)
             if placed is None:
                 missing += 1
+                if self.names_nothing(record.file):
+                    gone.append(id(record))
             else:
                 record.file = placed
+        if gone:
+            character.reference_images[:] = [
+                ref for ref in character.reference_images if id(ref) not in gone
+            ]
+            if character.tavern is not None:
+                character.tavern.assets[:] = [
+                    asset for asset in character.tavern.assets if id(asset) not in gone
+                ]
         return missing
 
     def _write(self, name: str, data: bytes) -> str:

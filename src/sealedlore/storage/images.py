@@ -26,7 +26,12 @@ from pydantic import BaseModel, ValidationError
 from sealedlore.models.character import Character
 from sealedlore.models.image import GeneratedImage, ImageRef
 from sealedlore.models.video import GeneratedVideo
-from sealedlore.storage.atomic import atomic_write_bytes, atomic_write_json, read_json
+from sealedlore.storage.atomic import (
+    atomic_write_bytes,
+    atomic_write_json,
+    read_json,
+    whole_records,
+)
 from sealedlore.storage.image_meta import MetadataError, strip_metadata
 from sealedlore.storage.paths import kept_folder, story_dir
 
@@ -166,15 +171,16 @@ def _records(story_id: str, name: str, root: Path | None, *, readable: bool = Fa
     """The records in images.json or videos.json; none for no file. One that
     isn't what SealedLore writes is UnreadRecords, never the TypeError a
     `null` there used to raise past everything that catches a damaged file.
-    `readable`: what can be read of it all the same, which is nothing unless
-    it is a list, and then every record of the right shape."""
+    `readable`: what can be read of it all the same: every record of the
+    right shape of a list, and of a list cut short the whole records it
+    begins with (`atomic.whole_records`); nothing of anything else."""
     model = _RECORDS[name]
     try:
         data = read_json(story_dir(story_id, root) / name, [])
     except (ValueError, RecursionError) as exc:
-        if readable:
-            return []
-        raise UnreadRecords(name, why_unread(exc)) from exc
+        if not readable:
+            raise UnreadRecords(name, why_unread(exc)) from exc
+        data = whole_records(story_dir(story_id, root) / name)
     if not isinstance(data, list):
         if readable:
             return []
@@ -191,7 +197,7 @@ def _records(story_id: str, name: str, root: Path | None, *, readable: bool = Fa
 
 def begin_records_again(story_id: str, name: str, root: Path | None = None) -> int:
     """images.json or videos.json that can't be read, written anew with the
-    records of it that can (none of a file cut short): how many. For
+    records of it that can (of a file cut short, those before the cut): how many. For
     `DiskPictures`, which has set the file aside first: something paid for
     has to be recorded, and can't be while the file stands as it is."""
     kept = _records(story_id, name, root, readable=True)

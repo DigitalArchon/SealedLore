@@ -122,7 +122,12 @@ jobs:
         id: files
         run: |
           cd dist
-          files="$(find SealedLore-*-x86_64.AppImage* tor -type f 2>/dev/null \
+          # tor's folder only when this tag has one: named when it isn't
+          # there, find failed inside the pipe, which passed only for want
+          # of pipefail in the shell a step is given by default.
+          set -- SealedLore-*-x86_64.AppImage*
+          if [ -d tor ]; then set -- "$@" tor; fi
+          files="$(find "$@" -type f \
             | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum | cut -d' ' -f1)"
           echo "files=$files" >> "$GITHUB_OUTPUT"
 

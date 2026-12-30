@@ -115,7 +115,9 @@ class VideosWindow:
         return items
 
     def _load_videos(self) -> None:
-        self._videos = self.session.generated_videos() if self.session is not None else []
+        self._videos = (
+            self._listed(self.session.generated_videos) if self.session is not None else []
+        )
 
     def _video_path(self, video: GeneratedVideo) -> Path | None:
         store = self.session.pictures if self.session is not None else None
@@ -348,7 +350,7 @@ class VideosWindow:
         (after the app was closed, or Stop waiting)."""
         if self.session is None:
             return
-        for video in self.session.generated_videos():
+        for video in self._listed(self.session.generated_videos):
             if video.status == "pending":
                 client = self._client_for(video)
                 if client is not None:
@@ -414,7 +416,8 @@ class VideosWindow:
     def _video(self, video_id: str) -> GeneratedVideo | None:
         if self.session is None:
             return None
-        return next((v for v in self.session.pictures.videos() if v.id == video_id), None)
+        videos = self._listed(self.session.pictures.videos)
+        return next((v for v in videos if v.id == video_id), None)
 
     def _video_action(self, action: str, video_id: str) -> None:
         video = self._video(video_id)
@@ -557,4 +560,4 @@ class VideosWindow:
         """Videos of a story still being made: lost with a memory-only chat."""
         if self.session is None or self.session.story.id != story_id:
             return 0
-        return sum(1 for v in self.session.pictures.videos() if v.status == "pending")
+        return sum(1 for v in self._listed(self.session.pictures.videos) if v.status == "pending")

@@ -312,15 +312,19 @@
     return was !== null && was !== is;
   }
 
-  // What a model offered for the story left: suggestions for a turn, and a
-  // turn that came back. A private model's suggestions stood over the next
-  // story's box, a tap and Send from that story's own model. (What was typed
-  // stays, as the manual says: it is the author's own.)
+  // What the page held for the story left: a model's suggestions for a turn
+  // (a private model's stood over the next story's box, a tap and Send from
+  // that story's own model), and a turn that came back and is still held
+  // back: written in private, its kind not acknowledged yet, so never shown
+  // here. That one is the author's own words, so it is said. (What was typed
+  // in the box stays, as the manual says.)
   function dropOffers() {
+    const held = Boolean(S.returned);
     S.suggestions = null;
     S.returned = null;
     renderSuggestions();
     syncSendButton();
+    if (held) toast("Your turn that didn't go was written in private in the story before this one: it was cleared from this page.");
   }
 
   // The private scene that was open is not the one open now: it ended, or
@@ -1495,6 +1499,13 @@
         toast("It failed: " + data.error, true);
         break;
       case "queued_returned":
+        if ((data.scene || null) !== null && (data.scene || null) !== ((S.state && S.state.scene) || null)) {
+          // Written in a private scene this page has since heard the end of
+          // (by a route's answer, ahead of the stream): in the box, its Send
+          // took the scene's words to the story's own model.
+          toast("Your queued turn didn't go. It was written in a private scene that is no longer open here, and was cleared from this page.");
+          break;
+        }
         S.returned = { text: data.text, private: data.private || null };
         if (showReturned()) toast("Your queued turn didn't go: it's back in the box to send again.");
         else toast("Your queued turn didn't go: it comes back to the box once private text is shown.");

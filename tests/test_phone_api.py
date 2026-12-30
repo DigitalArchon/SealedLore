@@ -153,6 +153,10 @@ def make(backend: FakeBackend | None = None, clock: Clock | None = None):
     return api, backend
 
 
+# For `request(scene=)`: a page from before the scene was sent.
+NO_SCENE = object()
+
+
 def changes_the_story(method: str, path: str) -> bool:
     """Whether the page sends the story's id with it: what changes the open story."""
     return (
@@ -171,12 +175,18 @@ def request(
     host: str = ONION,
     content_type: str = "application/json",
     story: str | None = "shared",
+    scene: object = None,
 ) -> Request:
     """`story`: the story the page takes to be open, sent with whatever
-    changes it, as the page sends it (the stand-in opens on "shared")."""
+    changes it, as the page sends it (the stand-in opens on "shared").
+    `scene`: the private scene it takes to be open (none, as the stand-in
+    has none), sent the same way; `NO_SCENE` for a page that names none."""
     if story and isinstance(body, dict) and "story" not in body:
         if changes_the_story(method, path):
             body = {**body, "story": story}
+    if isinstance(body, dict) and "scene" not in body and scene is not NO_SCENE:
+        if changes_the_story(method, path):
+            body = {**body, "scene": scene}
     lines = [f"{method} {path} HTTP/1.1", f"Host: {host}"]
     if token is not None:
         lines.append(f"Authorization: Bearer {token}")
@@ -194,6 +204,23 @@ def answer(api: Api, *args, **kwargs) -> tuple[int, dict]:
     if response.content_type != "application/json" or not response.body:
         return response.status, {}
     return response.status, json.loads(response.body)
+
+
+# Every request a page makes that changes the open story, with a body it
+# could send: each names the story and the scene (tests/test_review_3_5_phone.py,
+# tests/test_review_3_6_kinds.py).
+CHANGES = [
+    ("/api/turn", {"text": "Hi", "speaker": "c1"}),
+    ("/api/turn", {"text": "Why?", "speaker": "question"}),
+    ("/api/stop", {}),
+    ("/api/regenerate", {}),
+    ("/api/reroll", {"node_id": "n1"}),
+    ("/api/continue", {"node_id": "n1"}),
+    ("/api/revise", {"node_id": "n1", "change": "It was raining."}),
+    ("/api/suggest", {"ask": "ask-1f"}),
+    ("/api/take", {"node_id": "n1", "step": 1}),
+    ("/api/branch", {"start_id": "n5"}),
+]
 
 
 AUTH_ROUTES = [

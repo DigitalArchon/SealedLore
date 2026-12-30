@@ -582,8 +582,19 @@ class PhoneWindow:
         written in one), tagged as a turn is."""
         device = sent_by(origin)
         if self._phone is not None and device:
+            # With the scene it comes back in: a page that has heard since
+            # that the scene ended (by a route's answer, ahead of the
+            # stream) put it in the box all the same, and its Send took the
+            # scene's words to the story's own model.
+            span = self.session.open_span if self.session is not None else None
             self._phone.api.hub.publish_to(
-                device, "queued_returned", {"text": text, "private": self._phone_private_tag()}
+                device,
+                "queued_returned",
+                {
+                    "text": text,
+                    "private": self._phone_private_tag(),
+                    "scene": span.id if span is not None else None,
+                },
             )
 
     # --- what a phone may not do now -------------------------------------------------

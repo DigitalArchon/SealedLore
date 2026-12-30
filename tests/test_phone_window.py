@@ -125,6 +125,11 @@ class Phone:
         if self.story and isinstance(body, dict) and "story" not in body:
             if changes_the_story(method, path):
                 body = {**body, "story": self.story}
+        if isinstance(body, dict) and "scene" not in body and changes_the_story(method, path):
+            # And the private scene it takes to be open, as the page was
+            # last told (here: asked for just now).
+            state = self.ask("GET", "/api/state", token=token, host=host)[1]
+            body = {**body, "scene": state.get("scene") if isinstance(state, dict) else None}
         if body is not None:
             data = json.dumps(body).encode()
             lines += ["Content-Type: application/json", f"Content-Length: {len(data)}"]

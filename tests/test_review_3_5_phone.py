@@ -41,7 +41,7 @@ from sealedlore.providers.mock import MockChatProvider  # noqa: E402
 from sealedlore.storage.repository import StoryBundle, save_story_bundle  # noqa: E402
 from tests import test_phone_window as desk  # noqa: E402
 from tests.conftest import hold_replies, make_exchange  # noqa: E402
-from tests.test_phone_api import ONION, TOKEN, FakeBackend, answer, make  # noqa: E402
+from tests.test_phone_api import CHANGES, ONION, TOKEN, FakeBackend, answer, make  # noqa: E402
 from tests.test_phone_server import CONNECTED, Client, wait_for  # noqa: E402
 
 
@@ -399,7 +399,7 @@ def test_a_queued_turn_goes_back_to_the_phone_that_queued_it_and_no_other(app, d
     desk.wait_for(app, lambda: not window._busy)
     mine.wait_for("queued_returned")
     returned = next(data for name, data in mine.events() if name == "queued_returned")
-    assert returned == {"text": "I step inside.", "private": None}
+    assert returned == {"text": "I step inside.", "private": None, "scene": None}
     for _ in range(50):
         app.processEvents()
     assert "queued_returned" not in theirs.names()
@@ -418,7 +418,8 @@ def test_a_turn_that_comes_back_in_a_private_scene_says_so(app, desktop, monkeyp
     window.queued_turn_returned.emit(window_phone.phone_origin("p1"), whisper)
     mine.wait_for("queued_returned")
     returned = next(data for name, data in mine.events() if name == "queued_returned")
-    assert returned == {"text": whisper, "private": tag}
+    # And which scene, for a page that has heard of its end since.
+    assert returned == {"text": whisper, "private": tag, "scene": window.session.open_span.id}
     for _ in range(50):
         app.processEvents()
     assert desk.MARKER.encode() not in theirs.raw()
@@ -578,20 +579,6 @@ def test_a_phone_opening_another_story_never_asks_about_a_chapters_edit(
 
 
 # --- P6: a page that is behind ------------------------------------------------------------------
-
-# Every request that changes the open story, as the page sends it but for the story.
-CHANGES = [
-    ("/api/turn", {"text": "Hi", "speaker": "c1"}),
-    ("/api/turn", {"text": "Why?", "speaker": "question"}),
-    ("/api/stop", {}),
-    ("/api/regenerate", {}),
-    ("/api/reroll", {"node_id": "n1"}),
-    ("/api/continue", {"node_id": "n1"}),
-    ("/api/revise", {"node_id": "n1", "change": "It was raining."}),
-    ("/api/suggest", {"ask": "ask-1f"}),
-    ("/api/take", {"node_id": "n1", "step": 1}),
-    ("/api/branch", {"start_id": "n5"}),
-]
 
 
 @pytest.mark.parametrize(("path", "body"), CHANGES)

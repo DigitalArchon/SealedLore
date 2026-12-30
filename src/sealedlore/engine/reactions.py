@@ -543,33 +543,62 @@ def views_of(reply: str) -> dict | None:
         return None
 
 
+def _numbers_for(data: dict | None, character: Character) -> list[int] | None:
+    """The paragraphs a reply gives for `character`, as whole numbers; None
+    when it names them with none, or with anything but a list of numbers. A
+    number written as text ("1") or as a whole decimal (1.0) is the number:
+    a model answering in the wrong dress, whose answer decided for good that
+    they saw all of it."""
+    if data is None:
+        return None
+    given = next(
+        (v for k, v in data.items() if isinstance(k, str) and named_only(k, character)), None
+    )
+    if not isinstance(given, list):
+        return None
+    numbers: list[int] = []
+    for n in given:
+        if isinstance(n, bool):
+            return None
+        if isinstance(n, int):
+            numbers.append(n)
+        elif isinstance(n, float) and n.is_integer() and abs(n) < 1e9:
+            numbers.append(int(n))
+        elif isinstance(n, str) and n.strip().isascii() and n.strip().isdigit() and len(n) < 9:
+            numbers.append(int(n.strip()))
+        else:
+            return None
+    return numbers
+
+
+def views_answer(reply: str, ask: Sequence[Character]) -> bool:
+    """Whether a reply about who saw which part says it for anyone asked
+    about. One that doesn't (no JSON in it, cut short and passed in empty,
+    an empty object, an error's object, nobody named with a list of
+    numbers) is asked for once more before it is kept
+    (engine/session_views.py)."""
+    data = views_of(reply)
+    return any(_numbers_for(data, character) is not None for character in ask)
+
+
 def apply_views(reply: str, node: Node, ask: Sequence[Character]) -> bool:
-    """Keep what the reply says each was there for; False when it can't be
-    read. Whoever was asked about and isn't in it (the reply left them out,
-    named them another way, or couldn't be read at all) is kept as there for
-    all of it, as before, and that is kept too: the passage has been read
-    for them. Left unkept, it was asked about again at every round for as
-    long as it was among the newest (`passage_views`): with a scene model
-    that leaves out whoever saw nothing, up to two dozen calls a turn. (A
-    reply that can't be read at all is asked for once more before it is
-    brought here: engine/session_views.py.)"""
+    """Keep what the reply says each was there for; False when it says it
+    for nobody asked about. Whoever was asked about and isn't in it (the
+    reply left them out, named them another way, or couldn't be read at
+    all) is kept as there for all of it, as before, and that is kept too:
+    the passage has been read for them. Left unkept, it was asked about
+    again at every round for as long as it was among the newest
+    (`passage_views`): with a scene model that leaves out whoever saw
+    nothing, up to two dozen calls a turn. (A reply that says it for nobody
+    is asked for once more before it is brought here.)"""
     data = views_of(reply)
     count = len(paragraphs(node.content))
     sha = content_sha(node.content)
     kept = dict(node.meta.seen_parts or {}) if node.meta.seen_parts_of == sha else {}
     got = False
     for character in ask:
-        numbers = (
-            None
-            if data is None
-            else next(
-                (v for k, v in data.items() if isinstance(k, str) and named_only(k, character)),
-                None,
-            )
-        )
-        if not isinstance(numbers, list) or not all(
-            isinstance(n, int) and not isinstance(n, bool) for n in numbers
-        ):
+        numbers = _numbers_for(data, character)
+        if numbers is None:
             kept.setdefault(character.id, list(range(1, count + 1)))
             continue
         kept[character.id] = sorted({n for n in numbers if 1 <= n <= count})

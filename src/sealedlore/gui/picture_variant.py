@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import html
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, QThread
@@ -168,11 +169,14 @@ class PictureVariantDialog(QDialog):
         super().__init__(parent)
         if not isinstance(subject, VariantSubject):
             assert source is not None
-            drawn = (
-                next((i for i in session.generated_images() if source.drawn_as == i.id), None)
-                if source.drawn_as
-                else None
-            )
+            drawn = None
+            if source.drawn_as:
+                # A list of drawn pictures that can't be read raised out of
+                # the dialog as it was made: then it is a picture from a file.
+                with suppress(ValueError):
+                    drawn = next(
+                        (i for i in session.generated_images() if source.drawn_as == i.id), None
+                    )
             subject = VariantSubject.of_card(subject, source, drawn)
         assert edit or subject.card is not None
         # What it was drawn from, of what is still there to send.

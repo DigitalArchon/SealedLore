@@ -19,7 +19,7 @@ from sealedlore.engine.reactions import (
     independent_cast,
     passage_views,
     view_prompt,
-    views_of,
+    views_answer,
 )
 from sealedlore.messages import ContentPart, PromptMessage
 from sealedlore.models.node import Node
@@ -81,11 +81,13 @@ class ViewsRuntime:
             self.unreported_usage.append(self.priced(completed.usage, model))
             # A reply cut short is read as one that can't be: nothing of it is used.
             reply = "" if completed.finish_reason == "length" else text
-            if views_of(reply) is None and self._views_unread_first(node):
-                # One reply that isn't JSON, or ran out of room, decided for
-                # good that everyone saw all of it: the passages this read
-                # is for are those where someone was elsewhere for a part.
-                # Asked once more at the next round, then kept whole.
+            if not views_answer(reply, ask) and self._views_unread_first(node):
+                # One reply that says it for nobody asked about (not JSON,
+                # out of room, an empty or an error's object, a name with no
+                # list of numbers) decided for good that everyone saw all of
+                # it: the passages this read is for are those where someone
+                # was elsewhere for a part. Asked once more at the next
+                # round, then kept whole.
                 yield SessionNotice(
                     "Who saw which part of a passage couldn't be read; it counts whole for "
                     "those in it for now, and is asked about once more."
@@ -102,8 +104,8 @@ class ViewsRuntime:
 
     def _views_unread_first(self, node: Node) -> bool:
         """Whether this is the first reply about `node`, as it stands, that
-        couldn't be read at all. In memory for the run: a story opened again
-        asks once more."""
+        said who saw what for nobody asked about. In memory for the run: a
+        story opened again asks once more."""
         unread: set[tuple[str, str]] = self.__dict__.setdefault("_views_unread", set())
         key = (node.id, content_sha(node.content))
         if key in unread:

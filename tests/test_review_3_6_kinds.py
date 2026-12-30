@@ -47,15 +47,14 @@ from sealedlore.storage import scenario as scenario_module
 from sealedlore.storage.image_meta import PNG_SIGNATURE, pixels_claimed
 from sealedlore.storage.images import add_generated_images, clean_story_images, readable_images
 from sealedlore.storage.paths import COLLECTION_ID, collection_dir, story_dir
-from sealedlore.storage.picture_store import DiskPictures
+from sealedlore.storage.picture_store import DiskPictures, MemoryPictures
 from sealedlore.storage.repository import StoryBundle, load_story_bundle, save_story_bundle
 from sealedlore.storage.scenario import leave_out_uncleaned
 from sealedlore.storage.tavern_cards import CardError, read_card
 from tests.test_passage_views import BOTH, moved, passage, view_calls
-from tests.test_phone_api import make
+from tests.test_phone_api import CHANGES, NO_SCENE, answer, make
 from tests.test_private import MARKER, build, enter, play, turn
 from tests.test_reactions import a_cast
-from tests.test_review_3_5_phone import CHANGES, answer
 from tests.test_review_3_6_kinds_fixfiles import _backed_up, _characters
 from tests.test_review_3_6_kinds_fixout import _jobs, _step_script
 from tests.test_tee import CHECKED, SENT, UP_TO_DATE, receipt_server, streamed
@@ -304,9 +303,10 @@ def test_json_that_is_millions_of_empty_lists_is_refused_before_it_is_read(tmp_p
     ("reply", "asked"),
     [
         ("not json at all", 2),
-        ("{}", 1),
-        ('{"Somebody Else": [1]}', 1),
-        ('{"Maela Orr": "the first"}', 1),
+        ("{}", 2),
+        ('{"Somebody Else": [1]}', 2),
+        ('{"Maela Orr": "the first"}', 2),
+        ('{"error": "no passage given"}', 2),
     ],
 )
 def test_a_passage_whose_views_cant_be_read_is_not_asked_about_again(
@@ -316,8 +316,8 @@ def test_a_passage_whose_views_cant_be_read_is_not_asked_about_again(
     read once for who saw which part. When the reply couldn't be read, or left
     someone out, nothing was kept for them, and the passage was asked about
     again at every round for as long as it was among the newest twelve: up to
-    two dozen calls a turn, with nothing said. (A reply with nothing to read
-    in it at all is asked for once more, and then no more.)"""
+    two dozen calls a turn, with nothing said. (A reply that says it for
+    nobody asked about is asked for once more, and then no more.)"""
     session, node = moved(tmp_path)
     session.provider.responses = [reply]
     for _round in range(4):
@@ -365,6 +365,23 @@ def test_one_reply_that_cant_be_read_doesnt_decide_who_saw_what_for_good(tmp_pat
     assert seen_part(node, session.cast[1]) == paragraphs(node.content)[0]
     list(session.mark_views(session.path()))
     assert len(view_calls(session)) == 2
+
+
+@pytest.mark.parametrize("reply", ['{"Maela Orr": ["1"]}', '{"Maela Orr": [1.0]}'])
+def test_a_number_in_the_wrong_dress_is_still_the_paragraph_it_names(tmp_path: Path, reply: str):
+    """And a model that answers with "1" or 1.0 has answered: read as
+    anything but whole numbers, its answer counted for nothing and she was
+    given the whole passage at every later round."""
+    session, node = moved(tmp_path)
+    session.provider.responses = [reply]
+    for _round in range(3):
+        list(session.mark_views(session.path()))
+    assert len(view_calls(session)) == 1
+    assert seen_part(node, session.cast[1]) == paragraphs(node.content)[0]
+    # A guard: what is no paragraph's number is no answer.
+    other = passage()
+    for bad in ('{"Maela Orr": [true]}', '{"Maela Orr": [1.5]}', '{"Maela Orr": ["one"]}'):
+        assert not apply_views(bad, other, [session.cast[1]])
 
 
 def test_someone_the_reply_leaves_out_keeps_the_others_parts():
@@ -573,7 +590,10 @@ def test_a_facts_value_with_a_long_gap_in_it_is_checked_at_once():
 # --- what a reader of the fixes found: the phones' page behind a private scene's end --------
 
 
-@pytest.mark.parametrize(("path", "body"), CHANGES)
+WITH_TEXT = [change for change in CHANGES if change[0] != "/api/stop"]
+
+
+@pytest.mark.parametrize(("path", "body"), WITH_TEXT)
 def test_what_a_page_sends_for_a_scene_that_has_ended_is_refused(path, body):
     """The page lets go of a private scene's text when it hears the scene has
     ended. One that hadn't heard (its tab asleep, its stream gone) still
@@ -596,6 +616,34 @@ def test_what_a_page_sends_for_a_scene_that_has_ended_is_refused(path, body):
     assert status in (200, 202) and len(backend.calls) == 1
 
 
+@pytest.mark.parametrize(("path", "body"), WITH_TEXT)
+def test_a_page_that_names_no_scene_is_asked_to_reload(path, body):
+    """What a reader of that fix found: the scene was checked only for a page
+    that named one. A page loaded before the update names the story and no
+    scene, so its Send after a scene's end was still taken as an ordinary
+    turn: the fault left open for exactly the pages that can't have the
+    page's half of the fix. It is asked to reload, as one that names no
+    story is."""
+    api, backend = make()
+    status, said = answer(api, "POST", path, {**body, "story": "shared"}, scene=NO_SCENE)
+    assert (status, said.get("error")) == (409, phone_api.OLD_PAGE)
+    assert backend.calls == []
+
+
+def test_a_stop_is_taken_whatever_scene_the_page_shows():
+    """And a Stop carries no text: held to the scene, a page behind on it was
+    refused without a word while the job ran on, and was paid for."""
+    api, backend = make()
+    backend.state = lambda: {"busy": True, "scene": "span-2"}
+    for scene in ("span-1", None, NO_SCENE):
+        status, _ = answer(api, "POST", "/api/stop", {"story": "shared"}, scene=scene)
+        assert status in (200, 202)
+    assert len(backend.calls) == 3
+    # A guard: it is still held to the story.
+    status, said = answer(api, "POST", "/api/stop", {"story": "another"})
+    assert (status, said.get("error")) == (409, phone_api.ANOTHER_STORY)
+
+
 def test_the_page_names_the_scene_and_lets_go_of_what_another_storys_model_offered():
     """Read from the page: what it sends names the scene it shows; another
     story opened drops the suggestions and the turn that came back (a private
@@ -612,6 +660,22 @@ def test_the_page_names_the_scene_and_lets_go_of_what_another_storys_model_offer
         script.index("async function refreshAll(") : script.index("function takeState(")
     ]
     assert "if (S.heard === heard) takeState(answer.data);" in refresh
+
+
+def test_the_page_keeps_no_returned_turn_of_a_scene_it_knows_has_ended():
+    """What a reader of that fix found, read from the page: a turn written in
+    a scene that comes back by the stream after the page has heard of the
+    scene's end (by a route's answer, which runs ahead of the stream) went
+    into the box, and Send took it to the story's own model. The desktop
+    says which scene it comes back in (tests/test_review_3_5_phone.py), and
+    the page keeps none of a scene it doesn't show as open. And a turn held
+    back that goes with the story left is said, where it went without a word."""
+    script = (Path(phone_api.__file__).parent / "static" / "app.js").read_text(encoding="utf-8")
+    events = script[script.index('case "queued_returned"') : script.index('case "revoked"')]
+    assert "data.scene" in events and "S.state.scene" in events
+    assert events.index("break;") < events.index("S.returned = {")
+    offers = script[script.index("function dropOffers(") : script.index("function leftScene(")]
+    assert "const held = Boolean(S.returned);" in offers and "if (held) toast(" in offers
 
 
 # --- what a reader of the fixes found: the release's other files ----------------------------
@@ -638,9 +702,9 @@ def test_the_release_holds_every_file_it_attaches_to_what_the_build_job_uploaded
         (dist / file).write_bytes(holds)
     (dist / "tor" / "tor_1.deb").write_bytes(b"tor")
 
-    def run(script: str, **env: str) -> subprocess.CompletedProcess:
+    def run(script: str, flags: str = "-euo pipefail", **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", script],
+            ["bash", *flags.split(), "-c", script],
             cwd=tmp_path,
             env={"PATH": os.environ["PATH"], **env},
             capture_output=True,
@@ -649,10 +713,41 @@ def test_the_release_holds_every_file_it_attaches_to_what_the_build_job_uploaded
         )
 
     told = tmp_path / "output"
-    assert run(_step_script(build, "What is uploaded, by its checksums"), GITHUB_OUTPUT=str(told))
+    summing = _step_script(build, "What is uploaded, by its checksums")
+    assert run(summing, GITHUB_OUTPUT=str(told)).returncode == 0
     uploaded = told.read_text(encoding="utf-8").strip().removeprefix("files=")
     assert re.fullmatch(r"[0-9a-f]{64}", uploaded)
     script = _step_script(release, check)
+    assert run(script, UPLOADED=uploaded).returncode == 0
+    # A tag with none of tor's files (every tag but the one tor falls back
+    # on, and a run by hand) has no such folder: the step passed only in the
+    # shell GitHub gives a step by default (`bash -e`), and failed without a
+    # word in one with pipefail. Both, and the same sum either way.
+    bare = tmp_path / "bare"
+    (bare / "dist").mkdir(parents=True)
+    (bare / "dist" / name).write_bytes(b"the app")
+    sums = []
+    for flags in ("-e", "-eo pipefail", "-euo pipefail"):
+        told.unlink()
+        ran = subprocess.run(
+            ["bash", *flags.split(), "-c", summing],
+            cwd=bare,
+            env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(told)},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert (ran.returncode, ran.stderr) == (0, ""), flags
+        sums.append(told.read_text(encoding="utf-8").strip().removeprefix("files="))
+    assert len(set(sums)) == 1 and re.fullmatch(r"[0-9a-f]{64}", sums[0])
+    ran = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=bare,
+        env={"PATH": os.environ["PATH"], "UPLOADED": sums[0]},
+        capture_output=True,
+        timeout=60,
+    )
+    assert ran.returncode == 0
     assert run(script, UPLOADED=uploaded).returncode == 0
     assert run(script, UPLOADED="").returncode == 1  # no sum from the build job: no release
     (dist / f"{name}.zsync").write_bytes(b"points somewhere else")
@@ -946,3 +1041,105 @@ def test_a_duration_that_is_no_whole_number_goes_as_it_is_listed_there_too(api: 
     assert sent("5.0")["duration"] == "5.0"
     assert sent("\u00b2")["duration"] == "\u00b2"
     assert sent("5")["duration"] == 5 and type(sent("5")["duration"]) is int
+
+
+# --- what a reader of the fixes found: a backup's picture left out, still named --------------
+
+
+def test_a_backups_picture_that_is_left_out_is_named_by_no_card_and_no_record(tmp_path: Path):
+    """A picture of a characters backup that the cleaner leaves out (nothing
+    can clean it, or it has more pixels than are read) wasn't written, and
+    its record stayed on the character, and in the list of drawn pictures,
+    naming a file that wasn't there."""
+    path = _backed_up(tmp_path)
+    new = _characters(tmp_path / "new")
+    with collection_backup.open_backup(path) as backup:
+        done = collection_backup.restore(
+            backup, new.bundle, new.pictures, replace=False, clean=lambda data: b""
+        )
+    assert done.missing == 6  # three on their cards, the same three as drawn
+    assert {c.name: c.reference_images for c in new.cast} == {"Marcus Hale": [], "Jane Moss": []}
+    assert new.pictures.images() == [] and new.pictures.all_files() == {}
+    new.close(wait_seconds=1)
+
+
+def test_a_backups_picture_left_out_never_shows_anothers_of_the_same_name():
+    """Where a file of that name was here already (a backup may be anyone's,
+    and can name any), it was another character's picture that showed."""
+
+    class Held:  # what `_Files` asks of a backup
+        def __init__(self, files: dict[str, bytes]) -> None:
+            self.files = files
+
+        def read(self, name: str) -> bytes | None:
+            return self.files.get(name)
+
+    def marcus() -> Character:
+        return Character(
+            id="m", name="Marcus Hale", reference_images=[ImageRef(id="r1", file="images/a.png")]
+        )
+
+    elenas = a_png(5, 5)
+    store = MemoryPictures(lambda kind, body: "id")
+    store.write("images/a.png", elenas)
+    left_out = collection_backup._Files(
+        Held({"images/a.png": a_png(9, 9)}), store, lambda data: b""
+    )
+    card = marcus()
+    assert left_out.put_for(card) == 1 and card.reference_images == []
+    assert store.read("images/a.png") == elenas
+    # A guard: a backup that holds no such file, put back where the file
+    # still is, names it rightly; where it isn't, the record goes.
+    card = marcus()
+    assert collection_backup._Files(Held({}), store, None).put_for(card) == 1
+    assert [ref.file for ref in card.reference_images] == ["images/a.png"]
+    card = marcus()
+    empty = MemoryPictures(lambda kind, body: "id")
+    assert collection_backup._Files(Held({}), empty, None).put_for(card) == 1
+    assert card.reference_images == []
+
+
+# --- what a reader of the fixes found: a list cut short kept none of its whole records -------
+
+
+def test_a_list_of_pictures_cut_short_keeps_the_records_before_the_cut(tmp_path: Path):
+    """images.json or videos.json that can't be read is set aside and begun
+    again with what of it can be read. Of a list cut short, the likeliest
+    damage, that was nothing, though every record but the last was whole:
+    pictures that are paid for, and a video still being made, whose job was
+    then named nowhere but in the file set aside."""
+    from sealedlore.models.video import GeneratedVideo
+    from sealedlore.storage.paths import story_dir
+
+    store = DiskPictures("story-1", tmp_path)
+    folder = story_dir("story-1", tmp_path)
+    folder.mkdir(parents=True)
+    store.add_images(
+        [
+            GeneratedImage(id=f"img{n}", file=f"images/{n}.png", prompt="p", model="m", size="1k")
+            for n in (1, 2, 3)
+        ]
+    )
+    store.put_video(
+        GeneratedVideo(
+            id="vid1",
+            prompt="p",
+            model="m",
+            api="nanogpt",
+            base_url="https://video.example/api/v1",
+            job_id="j",
+        )
+    )
+    for name in ("images.json", "videos.json"):
+        whole = (folder / name).read_bytes()
+        cut = whole[: whole.rindex(b'"id"') + 9] if name == "images.json" else whole + b'{"id": "v'
+        (folder / name).write_bytes(cut)
+    store.mend_lists()
+    assert [image.id for image in store.images()] == ["img1", "img2"]
+    assert [(video.id, video.job_id) for video in store.videos()] == [("vid1", "j")]
+    said = " ".join(store.take_notices())
+    assert "the 2 records of it that could be read" in said and "the one record" in said
+    # A guard: what isn't a list at its start, or holds something else, keeps nothing.
+    for junk in (b'{"id": "img1"}', b'x[{"id": "img1"}', b"[[], 5", b""):
+        (folder / "images.json").write_bytes(junk)
+        assert store.readable_images() == [], junk

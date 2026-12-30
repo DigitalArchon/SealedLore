@@ -692,3 +692,94 @@ def test_an_expression_pack_keeps_no_picture_left_out_for_its_size(  # noqa: PLR
     assert [ref.expression for ref in ben.reference_images] == ["sad"]
     kept = window._collection_store().read(ben.reference_images[0].file)
     assert ref_images.image_of(kept).width() == 50
+
+
+# --- what a second reader found beside those fixes -------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["images.json", "videos.json"])
+def test_a_list_damaged_while_the_story_is_open_is_put_right_where_it_is_read(  # noqa: PLR0913
+    app,  # noqa: F811
+    tmp_path,
+    story,
+    cast,
+    name,
+):
+    """Put right as the story opens, a list damaged after that (or one there
+    was no room to set aside) still raised out of the Media page, every
+    refresh of the pictures, a picture's or a video's menu, Save all… and
+    the videos asked after; and the end of a job passed it in silence."""
+    window = _window(tmp_path, story, cast, ["The yard is quiet.", "{}"])
+    folder = tmp_path / "stories" / story.id
+    (folder / name).write_bytes(CUT_SHORT)
+    said: list[str] = []
+    window.statusBar().showMessage = lambda text, *_args: said.append(text)
+    window.refresh_images()
+    window._resume_videos()
+    assert window._image("x") is None and window._video("x") is None
+    assert window._video_counts(story.id) == 0
+    assert (folder / f"{name}.broken").read_bytes() == CUT_SHORT
+    assert json.loads((folder / name).read_text(encoding="utf-8")) == []
+    assert sum(f"{name}.broken" in text for text in said) == 1  # said, and once
+    window.close()
+
+
+def test_your_characters_list_of_drawn_pictures_is_put_right_as_they_open(app, tmp_path):  # noqa: F811
+    """The same for Your characters, whose list a backup of them all reads."""
+    from sealedlore.storage import collection
+    from sealedlore.storage.paths import collection_dir
+    from sealedlore.storage.repository import save_story_bundle
+
+    root = tmp_path / "data"
+    bundle = collection.load_collection(root)
+    bundle.cast.append(collection.kept("Ben"))
+    save_story_bundle(bundle, root=root)
+    (collection_dir(root) / "images.json").write_bytes(CUT_SHORT)
+    window = window_module.MainWindow(root=root, use_mock=True)
+    session = window._collection_session()
+    assert (collection_dir(root) / "images.json.broken").read_bytes() == CUT_SHORT
+    assert session.pictures.images() == []
+    window.close()
+
+
+def test_a_cards_portrait_left_out_for_its_size_is_said_as_that(app, scene, monkeypatch):  # noqa: F811
+    """A card's portrait past the most pixels read isn't kept; the card
+    still joins the story, and the author is told why in the cleaner's own
+    words (it was called "a format SealedLore doesn't keep")."""
+    from sealedlore.storage.tavern_cards import TavernCard
+
+    monkeypatch.setattr(ref_images, "PIXELS_MOST", 10_000)
+    monkeypatch.setattr(ref_images, "PIXELS_READ_MOST", 20_000)
+    card = TavernCard(fields={"name": "Marcus Hale", "description": "A farmer."}, picture=_png(200))
+    monkeypatch.setattr(scene, "_ask_where_card_goes", lambda *_args: (True, False))
+    told: list[list[str]] = []
+    monkeypatch.setattr(scene, "_say_left_out", lambda _title, _lead, notes: told.append(notes))
+    before = set(scene.session.pictures.all_files())
+    scene._card_into_story(card)
+    marcus = next(c for c in scene.session.cast if c.name == "Marcus Hale")
+    assert marcus.reference_images == []
+    assert set(scene.session.pictures.all_files()) == before  # and no file, empty or not
+    [notes] = told
+    assert any("far larger than any SealedLore shows" in note for note in notes)
+    assert not any("format SealedLore doesn't keep" in note for note in notes)
+
+
+def test_a_card_kept_with_a_picture_left_out_for_its_size_says_why(  # noqa: PLR0913
+    app,  # noqa: F811
+    kept_window,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """The same in Your characters, and for a file added on the Files tab."""
+    from sealedlore.gui.window_collection import LEFT_OUT_BY_CLEANER
+    from sealedlore.storage.tavern_cards import TavernCard
+
+    monkeypatch.setattr(ref_images, "PIXELS_MOST", 10_000)
+    monkeypatch.setattr(ref_images, "PIXELS_READ_MOST", 20_000)
+    card = TavernCard(fields={"name": "Marcus Hale"}, picture=_png(200))
+    character, notes = kept_window._kept_from_card(card, "a file")
+    assert character.reference_images == []
+    assert any("far larger than any SealedLore shows" in note for note in notes)
+    assert kept_window._card_file_from(tmp_path / "big.png", _png(200)) == LEFT_OUT_BY_CLEANER
+    kept = kept_window._card_file_from(tmp_path / "small.png", _png(50))
+    assert isinstance(kept, tuple) and ref_images.image_of(kept[0]).width() == 50
