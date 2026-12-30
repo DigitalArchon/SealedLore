@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -23,12 +24,23 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
-from sealedlore.gui import window_phone  # noqa: E402
+from sealedlore.gui import phone_server, window_phone  # noqa: E402
 from sealedlore.models.config import ProviderConfig  # noqa: E402
 from sealedlore.models.node import NARRATOR_SPEAKER_ID  # noqa: E402
+from sealedlore.phone.api import Api  # noqa: E402
+from sealedlore.phone.pairing import Pairing  # noqa: E402
 from sealedlore.providers.mock import MockChatProvider  # noqa: E402
 from sealedlore.storage.repository import StoryBundle, save_story_bundle  # noqa: E402
+from tests.test_phone_api import ONION, FakeBackend  # noqa: E402
+from tests.test_phone_server import Client, state_request  # noqa: E402
+from tests.test_phone_server import wait_for as in_time  # noqa: E402
 from tests.test_phone_window import open_window, wait_for  # noqa: E402
+from tests.test_review_3_5_phone import (  # noqa: E402
+    PAGE,
+    never_reading,
+    page_request,
+    unsent,
+)
 
 
 @pytest.fixture
@@ -41,6 +53,19 @@ def sockets():
     # Short: a unix socket's path is at most 107 bytes.
     folder = Path(tempfile.mkdtemp(prefix="slk"))
     yield folder
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+@pytest.fixture
+def server(app):
+    """The phones' server alone, with the API's stand-in for the window."""
+    folder = Path(tempfile.mkdtemp(prefix="slk"))
+    api = Api(FakeBackend(), pairing=Pairing(), onion=lambda: ONION)
+    server = phone_server.PhoneServer(api)
+    server.listen(folder / "s.sock")
+    yield server
+    server.close()
+    app.processEvents()
     shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -234,3 +259,47 @@ def test_the_phones_are_told_which_private_scene_is_open(app, tmp_path, sockets,
     told = [data for name, data in events.events() if name == "state"][-1]
     assert (told["private"], told["scene"]) == (None, None)
     window.close()
+
+
+# --- the phones' server: strangers' connections --------------------------------------------------
+
+
+def test_a_phone_s_new_connection_outlasts_a_stranger_s_idle_ones(server):
+    """With every slot taken, a new connection takes the place of the oldest
+    no paired phone has used, and a phone's own is such a one until its first
+    request is answered: at 32 slots, some forty idle connections a second
+    from anyone with the address dropped it before its request arrived."""
+    phone = Client(server)
+    assert in_time(lambda: server.connection_count() == 1)
+    strangers = [Client(server) for _ in range(120)]  # they send nothing
+    assert in_time(lambda: server.connection_count() > 100)
+    phone.send(state_request(close=True))
+    assert in_time(phone.answered), "the phone's connection was dropped before it was read"
+    assert phone.status() == 200
+    assert not any(stranger.closed() for stranger in strangers)
+    # What a silent connection costs is what bounds the slots: one file of
+    # the few hundred a process may usually have open, for its 20 seconds.
+    assert 200 <= phone_server.MAX_CONNECTIONS <= 256
+
+
+def test_a_stranger_s_connection_is_owed_one_answer_at_a_time(server):
+    """What strangers can make the server hold grows with its slots: asking
+    for the page over and over without reading, each could have a megabyte of
+    answers kept for it. One no paired phone has used is answered again only
+    once it has taken the answer before."""
+    server.api._static["/big.js"] = (PAGE, "application/javascript")
+    client = never_reading(server)
+    client.send(page_request() * 50)
+    most = 0
+    until = time.monotonic() + 1.0  # the server has its chance to answer them all
+    while time.monotonic() < until:
+        in_time(lambda: False, timeout=0.02)
+        most = max(most, unsent(server))
+    assert most > 0, "nothing was answered"
+    assert most <= len(PAGE) + 1024, f"{most / 1e6:.1f} MB held unsent for a stranger"
+
+    # A guard: read, every answer comes, in order.
+    reader = Client(server)
+    reader.send(page_request() * 3)
+    assert in_time(lambda: reader.read().count(b"200 OK") == 3)
+    assert in_time(lambda: len(reader.read()) > 3 * len(PAGE))

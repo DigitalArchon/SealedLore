@@ -15,7 +15,8 @@ sending slowly: a request has REQUEST_MS from its first byte to its last,
 however the bytes come, and with every slot taken a new connection takes the
 place of the oldest no paired phone has used. Nor by not reading: with
 MAX_UNSENT of its answers still to go a connection is read and answered no
-further, and asking for more gives it no more time to take them.
+further (one no paired phone has used: with any of an answer still to go),
+and asking for more gives it no more time to take them.
 """
 
 from __future__ import annotations
@@ -32,13 +33,22 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from sealedlore.phone.api import Api
 from sealedlore.phone.http import HttpError, Request, RequestParser, error_response, render
 
-MAX_CONNECTIONS = 32
+# How many connections at once. A phone's own new connection is a stranger's
+# until its first request is answered, and goes when this many more have come
+# since it did (`_make_room`): at 32, some forty idle connections a second
+# from anyone with the address kept a paired phone from sending anything.
+# What bounds it is what a silent connection costs for its REQUEST_MS: a
+# socket, so one of the files a process may have open (1,024 by default on
+# most systems, the app's own among them), a timer, and at most the request
+# it may send and the one answer it may leave unread (`_Connection._may_owe`).
+MAX_CONNECTIONS = 256
 IDLE_MS = 20_000  # a kept-alive connection waits this long for its next request
 REQUEST_MS = 20_000  # a request, head and body, arrives whole within this
 HEARTBEAT_MS = 20_000
 # An event stream this far behind is dropped: the phone reconnects and
-# reloads what it missed. Any other connection with this much of its answers
-# unsent is read and answered no further until some has gone: whoever asks
+# reloads what it missed. Any other connection of a paired phone's with this
+# much of its answers unsent is read and answered no further until some has
+# gone, and a stranger's with any of one unsent (`_may_owe`): whoever asks
 # without reading (pipelined requests for the page need no token) otherwise
 # has every answer held here for them, a gigabyte in about a second.
 MAX_UNSENT = 1024 * 1024
@@ -111,8 +121,11 @@ class PhoneServer(QObject):
     def _make_room(self) -> bool:
         """Drop the oldest connection no paired phone has used. Refusing the
         newcomer instead let whoever opened the slots first keep them; this
-        way a stranger's connections are the ones that go, and a phone's
-        request (a second or so over Tor) is through long before its turn."""
+        way a stranger's connections are the ones that go. A phone's own new
+        connection is one of them until its first request is answered (a
+        second or so over Tor), so it goes too once MAX_CONNECTIONS more have
+        arrived since it did: there are that many slots so that it takes
+        that many new connections within that second."""
         strangers = [c for c in self._connections if not c.trusted]
         if not strangers:
             return False
@@ -171,6 +184,14 @@ class _Connection(QObject):
         except RuntimeError:  # Qt deleted the socket with its server
             return 0
 
+    def _may_owe(self) -> int:
+        """How much of its answers may be still to go before a connection is
+        read and answered no further. One no paired phone has used is owed
+        one answer at a time (the page's files and pairing, each asked for
+        once the one before has come): what strangers who never read can
+        have held here for them is this times the server's slots."""
+        return MAX_UNSENT if self.trusted else 0
+
     def _out_of_time(self) -> None:
         if self.trusted and (self._unsent() or self._waiting):
             # A paired phone still taking a picture over a slow circuit keeps
@@ -228,7 +249,7 @@ class _Connection(QObject):
         if self._handle is not None or self._closing:
             self._socket.readAll()
             return  # an event stream reads nothing more
-        if self._waiting or self._unsent() > MAX_UNSENT:
+        if self._waiting or self._unsent() > self._may_owe():
             # Left unread until what is owed has gone (`_written`): Qt's
             # buffer is bounded, so the rest waits at the other end.
             return
@@ -258,7 +279,7 @@ class _Connection(QObject):
         """Answer the requests read, in order, for as long as the answers
         are being taken."""
         answered = False
-        while self._waiting and self._unsent() <= MAX_UNSENT:
+        while self._waiting and self._unsent() <= self._may_owe():
             request = self._waiting.popleft()
             answered = True
             try:
