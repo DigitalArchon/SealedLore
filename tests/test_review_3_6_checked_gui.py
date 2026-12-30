@@ -9,6 +9,7 @@ import base64
 import io
 import json
 import os
+import sys
 import threading
 import time
 import zipfile
@@ -833,6 +834,7 @@ def test_the_characters_are_as_they_were_when_the_last_step_of_a_restore_fails(
     new.close(wait_seconds=1)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="phone access is Linux only for now")
 def test_a_phone_told_the_desktop_waits_is_told_when_it_does_no_longer(
     app,  # noqa: F811
     tmp_path,
